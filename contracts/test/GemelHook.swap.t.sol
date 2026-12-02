@@ -157,6 +157,28 @@ contract GemelHookSwapTest is GemelFixture {
         assertEq(c.hook.orders(2).deadline, T0 + 3600);
     }
 
+    function test_swap_revertsBelowMinimumSize() public {
+        bytes memory tooSmall = abi.encodeWithSelector(GemelHook.OrderTooSmall.selector);
+
+        _expectHookRevert(c, IHooks.beforeSwap.selector, tooSmall);
+        _swapExactIn(c, trader, true, 0.1e6 - 1, _hookData(recipient, 0, 0));
+
+        _expectHookRevert(c, IHooks.beforeSwap.selector, tooSmall);
+        _swapExactIn(c, trader, false, 1e14 - 1, _hookData(recipient, 0, 0));
+
+        assertEq(c.hook.nextOrderId(), 1);
+        assertEq(c.hook.custody(Asset.Quote), 0);
+        assertEq(c.hook.custody(Asset.Base), 0);
+
+        // The minimums themselves are accepted: 0.1 USDC to buy, 0.0001 gETH to sell.
+        assertEq(c.hook.MIN_BUY_IN(), 0.1e6);
+        assertEq(c.hook.MIN_SELL_IN(), 1e14);
+        _swapExactIn(c, trader, true, 0.1e6, _hookData(recipient, 0, 0));
+        _swapExactIn(c, trader, false, 1e14, _hookData(recipient, 0, 0));
+        assertEq(c.hook.orders(1).amountIn, 0.1e6);
+        assertEq(c.hook.orders(2).amountIn, 1e14);
+    }
+
     // ---------------------------------------------------------------- pool
 
     function test_init_rejectsOtherPool() public {

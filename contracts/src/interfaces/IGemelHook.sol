@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {IPausable} from "@openzeppelin/contracts/utils/IPausable.sol";
 import {Fill} from "../GemelTypes.sol";
 
 /// Hook-side events (consumed by the clearing contract) and callback entrypoints.
 /// The first argument of every callback is the clearing contract address injected by Reactive.
-interface IGemelHook {
+/// `Paused` / `Unpaused` come from `IPausable`: a pause stops new swaps and deposits, never a way out.
+interface IGemelHook is IPausable {
     event OrderPlaced(
         uint64 indexed orderId,
         address indexed recipient,
@@ -27,6 +29,10 @@ interface IGemelHook {
     event TeleportedIn(uint64 indexed teleportId, uint128 amount);
     event UsdcBridgedOut(uint64 indexed bridgeId, uint128 amount);
     event UsdcAbsorbed(uint64 indexed bridgeId, uint128 amount);
+    /// An LP payout could not be made; the op stays open so a resend can pay it.
+    event LpPayFailed(uint64 indexed opId);
+    /// The CCTP burn was refused; the USDC is back in custody and the bridge id stays open.
+    event BridgeFailed(uint64 indexed bridgeId);
 
     function settle(address rc, uint64 settleId, uint64 batchId, uint256 priceX96, Fill[] calldata fills) external;
     function payLp(address rc, uint64 opId, address lp, uint128 baseAmount, uint128 quoteAmount) external;

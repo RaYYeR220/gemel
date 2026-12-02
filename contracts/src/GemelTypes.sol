@@ -22,5 +22,6 @@ struct Fill {
 enum SkipReason {
     NotPending,
     BelowMinOut,
-    InsufficientCustody
+    InsufficientCustody,
+    PayoutFailed
 }

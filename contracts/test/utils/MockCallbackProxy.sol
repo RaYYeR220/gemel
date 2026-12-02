@@ -6,6 +6,7 @@ contract MockCallbackProxy {
     event CallbackDelivered(address indexed target, bool ok);
 
     mapping(address => uint256) public deposits;
+    mapping(address => uint256) public debts;
 
     /// @dev Mimics Reactive: first ABI word after the selector is replaced by the RC address.
     function deliver(address target, bytes memory payload, address rc, uint64 gasLimit) external returns (bool ok) {
@@ -19,13 +20,24 @@ contract MockCallbackProxy {
         emit CallbackDelivered(target, ok);
     }
 
+    /// @notice Test control: what `who` owes for callbacks already delivered.
+    function setDebt(address who, uint256 amount) external {
+        debts[who] = amount;
+    }
+
     function depositTo(address who) external payable {
         deposits[who] += msg.value;
     }
 
-    function debt(address) external pure returns (uint256) {
-        return 0;
+    function debt(address who) external view returns (uint256) {
+        return debts[who];
     }
 
-    receive() external payable {}
+    /// @dev Like Reactive, a plain transfer pays down the sender's debt first; any rest is kept as its deposit.
+    receive() external payable {
+        uint256 owed = debts[msg.sender];
+        uint256 paid = msg.value < owed ? msg.value : owed;
+        debts[msg.sender] = owed - paid;
+        deposits[msg.sender] += msg.value - paid;
+    }
 }

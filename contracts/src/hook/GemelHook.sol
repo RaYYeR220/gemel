@@ -2,11 +2,15 @@
 pragma solidity ^0.8.29;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {BaseAsyncSwap} from "@openzeppelin/uniswap-hooks/base/BaseAsyncSwap.sol";
 import {BaseHook} from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
+import {CurrencySettler} from "@openzeppelin/uniswap-hooks/utils/CurrencySettler.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -17,19 +21,36 @@ import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/Pool
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
-import {Asset, Fill} from "../GemelTypes.sol";
+import {Asset, Fill, SkipReason} from "../GemelTypes.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {GemelToken} from "../token/GemelToken.sol";
+
+/// @notice The CCTP v2 TokenMessenger entrypoint used to send USDC to the other chain.
+interface ITokenMessengerV2 {
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external;
+}
 
 /// @title Gemel hook
 /// @notice The Uniswap v4 hook behind the single gETH/USDC Gemel pool on each chain. It never prices a
 ///         swap: it takes the exact input as ERC-6909 claims held inside the PoolManager, records an order
 ///         and emits `OrderPlaced`. The clearing contract on Reactive clears the orders from both chains at
-///         one price and calls back into this hook to pay them out.
+///         one price and calls back into this hook to pay them out, pay LPs and move inventory between chains.
 /// @dev The pool has no native liquidity; the AMM inventory lives in the hook's claims. Swaps must be
 ///      exact-input and carry `abi.encode(address recipient, uint128 minOut, uint40 deadline)` as hook data.
-contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
+///      Every callback is idempotent by its id and keeps a receipt, so a resend only repeats the acknowledgement.
+contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnlockCallback, IGemelHook {
     using SafeCast for uint256;
+    using SafeERC20 for IERC20;
+    using CurrencySettler for Currency;
 
     /// @notice One swap waiting for the next clearing.
     /// @dev `isBuy` means the trader paid USDC (quote) and receives gETH (base). `deadline` 0 is a market
@@ -45,6 +66,38 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
         uint128 minOut;
     }
 
+    /// @notice What a settlement did, so a resend of the same settle id is acknowledged without paying twice.
+    struct SettleReceipt {
+        bool applied;
+        uint8 filled;
+        uint8 refunded;
+        uint8 skipped;
+    }
+
+    /// @notice What an LP payout paid.
+    struct LpReceipt {
+        bool paid;
+        address lp;
+        uint128 baseAmount;
+        uint128 quoteAmount;
+    }
+
+    /// @notice A finished inventory move (teleport, CCTP burn or USDC absorb) and its amount.
+    struct MoveReceipt {
+        bool done;
+        uint128 amount;
+    }
+
+    /// @dev What one PoolManager unlock does with the hook's claims, for both assets at once.
+    enum CustodyAction {
+        // Burn claims and send the tokens to a recipient.
+        Pay,
+        // Move the hook's own tokens into the PoolManager as claims.
+        Absorb,
+        // Burn claims and send the tokens to the hook itself, to burn or bridge them.
+        TakeToSelf
+    }
+
     uint8 public constant STATUS_NONE = 0;
     uint8 public constant STATUS_PENDING = 1;
     uint8 public constant STATUS_FILLED = 2;
@@ -56,6 +109,18 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
     int24 public constant POOL_TICK_SPACING = 1;
     /// @notice Longest a limit order may rest, in seconds.
     uint256 public constant LIMIT_MAX_TTL = 3600;
+    /// @notice Smallest buy (0.1 USDC) and smallest sell (0.0001 gETH). Dust would only crowd the clearing
+    ///         contract's bounded queue.
+    uint256 public constant MIN_BUY_IN = 0.1e6;
+    uint256 public constant MIN_SELL_IN = 1e14;
+    /// @notice `reclaim` opens at `max(placedAt + RECLAIM_DELAY, deadline) + RECLAIM_GRACE`. The clearing
+    ///         contract stops filling an order well before that, so a reclaim never races a fill.
+    uint256 public constant RECLAIM_DELAY = 300;
+    uint256 public constant RECLAIM_GRACE = 120;
+    /// @notice CCTP v2 finality threshold for a Fast Transfer.
+    uint32 public constant CCTP_MIN_FINALITY = 1000;
+    /// @notice Hook data asking Circle's Forwarding Service to complete the mint on the destination chain.
+    bytes public constant FORWARD_HOOK = hex"636374702d666f72776172640000000000000000000000000000000000000000";
     /// @dev Three ABI words: recipient, minOut, deadline.
     uint256 internal constant HOOK_DATA_LENGTH = 96;
 
@@ -75,9 +140,23 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
     address public remoteHook;
     /// @notice Id the next order will get. Ids start at 1; 0 means none.
     uint64 public nextOrderId = 1;
-
+    /// @notice Id the next deposit will get, from 1.
+    uint64 public nextDepositId = 1;
+    /// @notice Id the next withdraw request will get, from 1.
+    uint64 public nextWithdrawId = 1;
+    /// @notice Newest batch settled here. Both chains show the same batch and price.
+    uint64 public lastBatchId;
     bool internal _poolInitialized;
+    /// @notice Clearing price of `lastBatchId`: raw USDC units per raw gETH unit, times 2**96.
+    uint256 public lastPriceX96;
+
     mapping(uint64 orderId => Order) internal _orders;
+    mapping(uint64 settleId => SettleReceipt) public settlements;
+    mapping(uint64 opId => LpReceipt) public lpPayouts;
+    mapping(uint64 teleportId => MoveReceipt) public teleportsOut;
+    mapping(uint64 teleportId => MoveReceipt) public teleportsIn;
+    mapping(uint64 bridgeId => MoveReceipt) public usdcBridgesOut;
+    mapping(uint64 bridgeId => MoveReceipt) public usdcAbsorbs;
 
     error WrongPool();
     error NoNativeLiquidity();
@@ -88,7 +167,13 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
     error BadTokens();
     error ZeroAddress();
     error RemoteHookAlreadySet();
-    error NotYetSupported();
+    error RemoteHookNotSet();
+    error OrderTooSmall();
+    error NotPending();
+    error TooEarly();
+    error ZeroDeposit();
+    error ZeroShares();
+    error TooManyFills();
 
     event RemoteHookSet(address remoteHook);
 
@@ -127,10 +212,30 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
         emit RemoteHookSet(remoteHook_);
     }
 
+    /// @notice Stop new swaps and deposits. Reclaims, withdraw requests and callbacks keep working.
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    /// @notice Pay what the hook owes the callback proxy for delivered callbacks, out of the hook's ETH.
+    ///         Anyone may trigger it; fund the hook with a plain ETH transfer.
+    function coverDebt() external {
+        _coverDebt();
+    }
+
     // ------------------------------------------------------------------ views
 
     function orders(uint64 orderId) external view returns (Order memory) {
         return _orders[orderId];
+    }
+
+    /// @notice When `reclaim` opens for an order: `max(placedAt + 300, deadline) + 120`.
+    function reclaimAt(uint64 orderId) external view returns (uint256) {
+        return _reclaimAt(_orders[orderId]);
     }
 
     /// @notice The one pool this hook serves.
@@ -150,8 +255,276 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
 
     /// @notice The hook's ERC-6909 claim balance for `a`: pending order inputs plus pool inventory.
     function custody(Asset a) external view returns (uint256) {
+        return _custody(a);
+    }
+
+    // ------------------------------------------------------------------ traders and LPs
+
+    // From here to the v4 hook section, external calls go only to the PoolManager, gETH, USDC and the CCTP
+    // messenger. None of them calls back into the hook except through `unlockCallback`, and the PoolManager
+    // refuses a nested unlock, so no custody can move while another move is in flight. Each callback item makes
+    // its own payout on purpose, so one bad recipient cannot sink the batch; `unlock` returns nothing we use.
+    // forge-lint: disable-start(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst)
+
+    /// @notice Return an order's input to its recipient once the clearing contract can no longer fill it.
+    ///         Anyone may call it; the input always goes to the order's recipient.
+    function reclaim(uint64 orderId) external {
+        Order storage o = _orders[orderId];
+        if (o.status != STATUS_PENDING) revert NotPending();
+        if (block.timestamp < _reclaimAt(o)) revert TooEarly();
+        o.status = STATUS_RECLAIMED;
+        (uint256 baseAmount, uint256 quoteAmount) = _legs(!o.isBuy, o.amountIn);
+        _payOut(o.recipient, baseAmount, quoteAmount);
+        emit OrderReclaimed(orderId);
+    }
+
+    /// @notice Add liquidity on this chain; one side may be zero. The tokens become pool inventory at once,
+    ///         and the clearing contract on Reactive mints the shares once the deposit has matured.
+    function deposit(uint128 baseAmount, uint128 quoteAmount) external whenNotPaused {
+        if (baseAmount == 0 && quoteAmount == 0) revert ZeroDeposit();
+        uint64 depositId = nextDepositId++;
+        if (baseAmount > 0) IERC20(address(gEth)).safeTransferFrom(msg.sender, address(this), baseAmount);
+        if (quoteAmount > 0) usdc.safeTransferFrom(msg.sender, address(this), quoteAmount);
+        _absorb(baseAmount, quoteAmount);
+        emit LiquidityDeposited(depositId, msg.sender, baseAmount, quoteAmount);
+    }
+
+    /// @notice Ask to redeem `shares` for both assets on this chain, at no less than the given minimums.
+    ///         Shares live on Reactive, so this only records the request; the payout arrives as `LpPaid`.
+    function requestWithdraw(uint128 shares, uint128 minBase, uint128 minQuote) external {
+        if (shares == 0) revert ZeroShares();
+        uint64 withdrawId = nextWithdrawId++;
+        emit WithdrawRequested(withdrawId, msg.sender, shares, minBase, minQuote);
+    }
+
+    // ------------------------------------------------------------------ clearing callbacks
+
+    /// @notice Pay out one batch's fills and refunds on this chain. Each item stands alone: one that cannot be
+    ///         paid is skipped with `FillSkipped` and its order stays Pending, while the rest go through.
+    function settle(address rc, uint64 settleId, uint64 batchId, uint256 priceX96, Fill[] calldata fills)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(rc)
+    {
+        SettleReceipt memory receipt = settlements[settleId];
+        if (receipt.applied) {
+            emit SettlementApplied(settleId, receipt.filled, receipt.refunded, receipt.skipped);
+            return;
+        }
+        if (fills.length > type(uint8).max) revert TooManyFills();
+        settlements[settleId].applied = true;
+
+        receipt.applied = true;
+        for (uint256 i; i < fills.length; ++i) {
+            Fill calldata fill = fills[i];
+            (bool paid, SkipReason reason) = _applyFill(fill);
+            if (!paid) {
+                ++receipt.skipped;
+                emit FillSkipped(fill.orderId, settleId, uint8(reason));
+            } else if (fill.refund) {
+                ++receipt.refunded;
+            } else {
+                ++receipt.filled;
+            }
+        }
+        settlements[settleId] = receipt;
+
+        // A late resend of an older batch never rolls the shown price back.
+        if (batchId >= lastBatchId) {
+            lastBatchId = batchId;
+            lastPriceX96 = priceX96;
+        }
+        emit SettlementApplied(settleId, receipt.filled, receipt.refunded, receipt.skipped);
+    }
+
+    /// @notice Pay an LP: a withdrawal, or the unused part of a deposit. A payout that fails emits
+    ///         `LpPayFailed` and leaves the op open, so a resend can pay it.
+    function payLp(address rc, uint64 opId, address lp, uint128 baseAmount, uint128 quoteAmount)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(rc)
+    {
+        LpReceipt memory receipt = lpPayouts[opId];
+        if (receipt.paid) {
+            emit LpPaid(opId, receipt.lp, receipt.baseAmount, receipt.quoteAmount);
+            return;
+        }
+        lpPayouts[opId] = LpReceipt({paid: true, lp: lp, baseAmount: baseAmount, quoteAmount: quoteAmount});
+        try poolManager.unlock(_payCall(lp, baseAmount, quoteAmount)) {
+            emit LpPaid(opId, lp, baseAmount, quoteAmount);
+        } catch {
+            delete lpPayouts[opId];
+            emit LpPayFailed(opId);
+        }
+    }
+
+    /// @notice Send gETH inventory to the other chain: burn it here; `teleportIn` mints it there.
+    function teleportOut(address rc, uint64 teleportId, uint128 amount)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(rc)
+    {
+        MoveReceipt memory receipt = teleportsOut[teleportId];
+        if (receipt.done) {
+            emit TeleportedOut(teleportId, receipt.amount);
+            return;
+        }
+        teleportsOut[teleportId] = MoveReceipt({done: true, amount: amount});
+        _takeToSelf(amount, 0);
+        gEth.burn(address(this), amount);
+        emit TeleportedOut(teleportId, amount);
+    }
+
+    /// @notice Receive gETH inventory burned on the other chain.
+    function teleportIn(address rc, uint64 teleportId, uint128 amount)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(rc)
+    {
+        MoveReceipt memory receipt = teleportsIn[teleportId];
+        if (receipt.done) {
+            emit TeleportedIn(teleportId, receipt.amount);
+            return;
+        }
+        teleportsIn[teleportId] = MoveReceipt({done: true, amount: amount});
+        gEth.mint(address(this), amount);
+        _absorb(amount, 0);
+        emit TeleportedIn(teleportId, amount);
+    }
+
+    /// @notice Send USDC inventory to the other chain's hook over CCTP v2 (Fast Transfer, forwarded mint).
+    ///         If the messenger refuses the burn, the USDC goes back into custody, `BridgeFailed` is emitted and
+    ///         the bridge id stays open.
+    function bridgeUsdcOut(address rc, uint64 bridgeId, uint128 amount, uint128 maxFee)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(rc)
+    {
+        MoveReceipt memory receipt = usdcBridgesOut[bridgeId];
+        if (receipt.done) {
+            emit UsdcBridgedOut(bridgeId, receipt.amount);
+            return;
+        }
+        address remote = remoteHook;
+        if (remote == address(0)) revert RemoteHookNotSet();
+
+        usdcBridgesOut[bridgeId] = MoveReceipt({done: true, amount: amount});
+        _takeToSelf(0, amount);
+        usdc.forceApprove(tokenMessenger, amount);
+        try ITokenMessengerV2(tokenMessenger)
+            .depositForBurnWithHook(
+                amount,
+                remoteDomain,
+                bytes32(uint256(uint160(remote))),
+                address(usdc),
+                bytes32(0),
+                maxFee,
+                CCTP_MIN_FINALITY,
+                FORWARD_HOOK
+            ) {
+            emit UsdcBridgedOut(bridgeId, amount);
+        } catch {
+            delete usdcBridgesOut[bridgeId];
+            usdc.forceApprove(tokenMessenger, 0);
+            _absorb(0, amount);
+            emit BridgeFailed(bridgeId);
+        }
+    }
+
+    /// @notice Bring USDC that CCTP minted to this hook into custody: the whole ERC-20 balance, which may be
+    ///         zero. `UsdcAbsorbed` is the amount the clearing contract credits.
+    function absorbUsdc(address rc, uint64 bridgeId) external onlyServiceProvider onlyCallbackSender(rc) {
+        MoveReceipt memory receipt = usdcAbsorbs[bridgeId];
+        if (receipt.done) {
+            emit UsdcAbsorbed(bridgeId, receipt.amount);
+            return;
+        }
+        uint128 amount = usdc.balanceOf(address(this)).toUint128();
+        usdcAbsorbs[bridgeId] = MoveReceipt({done: true, amount: amount});
+        _absorb(0, amount);
+        emit UsdcAbsorbed(bridgeId, amount);
+    }
+
+    // ------------------------------------------------------------------ custody
+
+    /// @notice Moves custody inside a PoolManager unlock. Every action nets the hook's deltas to zero.
+    /// @dev Data is `(CustodyAction, address to, uint256 baseAmount, uint256 quoteAmount)`; only `Pay` uses `to`.
+    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
+        (CustodyAction action, address to, uint256 baseAmount, uint256 quoteAmount) =
+            abi.decode(data, (CustodyAction, address, uint256, uint256));
+        _move(currencyFor(Asset.Base), action, to, baseAmount);
+        _move(currencyFor(Asset.Quote), action, to, quoteAmount);
+        return "";
+    }
+
+    function _move(Currency currency, CustodyAction action, address to, uint256 amount) internal {
+        if (amount == 0) return;
+        if (action == CustodyAction.Absorb) {
+            currency.settle(poolManager, address(this), amount, false);
+            currency.take(poolManager, address(this), amount, true);
+        } else {
+            currency.settle(poolManager, address(this), amount, true);
+            currency.take(poolManager, action == CustodyAction.Pay ? to : address(this), amount, false);
+        }
+    }
+
+    /// @dev Burns claims and sends the tokens to `to`.
+    function _payOut(address to, uint256 baseAmount, uint256 quoteAmount) internal {
+        poolManager.unlock(_payCall(to, baseAmount, quoteAmount));
+    }
+
+    /// @dev Moves the hook's own tokens into custody as claims.
+    function _absorb(uint256 baseAmount, uint256 quoteAmount) internal {
+        if (baseAmount == 0 && quoteAmount == 0) return;
+        poolManager.unlock(abi.encode(CustodyAction.Absorb, address(0), baseAmount, quoteAmount));
+    }
+
+    /// @dev Burns claims and sends the tokens to the hook.
+    function _takeToSelf(uint256 baseAmount, uint256 quoteAmount) internal {
+        poolManager.unlock(abi.encode(CustodyAction.TakeToSelf, address(0), baseAmount, quoteAmount));
+    }
+
+    function _payCall(address to, uint256 baseAmount, uint256 quoteAmount) internal pure returns (bytes memory) {
+        return abi.encode(CustodyAction.Pay, to, baseAmount, quoteAmount);
+    }
+
+    /// @dev Pays one settlement item. The order's new status is written before the payout and put back to
+    ///      Pending if the payout fails, so a skipped item never changes the order.
+    function _applyFill(Fill calldata fill) internal returns (bool paid, SkipReason reason) {
+        Order storage o = _orders[fill.orderId];
+        if (o.status != STATUS_PENDING) return (false, SkipReason.NotPending);
+
+        uint256 amount = fill.refund ? o.amountIn : fill.amountOut;
+        if (!fill.refund && amount < o.minOut) return (false, SkipReason.BelowMinOut);
+
+        // A buy is paid in gETH and refunded in USDC; a sell the other way round.
+        bool inBase = o.isBuy != fill.refund;
+        if (_custody(inBase ? Asset.Base : Asset.Quote) < amount) return (false, SkipReason.InsufficientCustody);
+
+        o.status = fill.refund ? STATUS_REFUNDED : STATUS_FILLED;
+        (uint256 baseAmount, uint256 quoteAmount) = _legs(inBase, amount);
+        try poolManager.unlock(_payCall(o.recipient, baseAmount, quoteAmount)) {
+            paid = true;
+        } catch {
+            o.status = STATUS_PENDING;
+            reason = SkipReason.PayoutFailed;
+        }
+    }
+
+    function _legs(bool inBase, uint256 amount) internal pure returns (uint256 baseAmount, uint256 quoteAmount) {
+        return inBase ? (amount, uint256(0)) : (uint256(0), amount);
+    }
+
+    function _custody(Asset a) internal view returns (uint256) {
         return poolManager.balanceOf(address(this), currencyFor(a).toId());
     }
+
+    function _reclaimAt(Order storage o) internal view returns (uint256) {
+        uint256 earliest = uint256(o.placedAt) + RECLAIM_DELAY;
+        return (o.deadline > earliest ? o.deadline : earliest) + RECLAIM_GRACE;
+    }
+
+    // forge-lint: disable-end(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst)
 
     // ------------------------------------------------------------------ v4 hook
 
@@ -181,23 +554,26 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
     }
 
     /// @dev Takes the exact input as claims (via `BaseAsyncSwap`), leaving the AMM untouched, and records the
-    ///      order. Hook data is validated before any claim is minted.
+    ///      order. Hook data and order size are validated before any claim is minted.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata hookData)
         internal
         override
+        whenNotPaused
         returns (bytes4 selector, BeforeSwapDelta delta, uint24 lpFeeOverride)
     {
         // BaseAsyncSwap would hand exact-output swaps to the AMM; this pool has none.
         if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
         (address recipient, uint128 minOut, uint40 deadline) = _decodeHookData(hookData);
 
-        (selector, delta, lpFeeOverride) = super._beforeSwap(sender, key, params, hookData);
-
         Currency input = params.zeroForOne ? key.currency0 : key.currency1;
+        bool isBuy = Currency.unwrap(input) == address(usdc);
         // casting to 'uint256' is safe because amountSpecified is negative here
         // forge-lint: disable-next-line(unsafe-typecast)
         uint128 amountIn = uint256(-params.amountSpecified).toUint128();
-        _recordOrder(recipient, Currency.unwrap(input) == address(usdc), amountIn, minOut, deadline);
+        if (amountIn < (isBuy ? MIN_BUY_IN : MIN_SELL_IN)) revert OrderTooSmall();
+
+        (selector, delta, lpFeeOverride) = super._beforeSwap(sender, key, params, hookData);
+        _recordOrder(recipient, isBuy, amountIn, minOut, deadline);
     }
 
     function _decodeHookData(bytes calldata hookData)
@@ -230,33 +606,5 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
         // The only external call before this is the PoolManager minting claims to this hook.
         // forge-lint: disable-next-line(reentrancy-events)
         emit OrderPlaced(orderId, recipient, isBuy, amountIn, minOut, deadline, placedAt);
-    }
-
-    // ------------------------------------------------------------------ clearing callbacks
-
-    // Settlement, LP payouts and inventory moves are not accepted by this version of the hook.
-
-    function settle(address, uint64, uint64, uint256, Fill[] calldata) external pure {
-        revert NotYetSupported();
-    }
-
-    function payLp(address, uint64, address, uint128, uint128) external pure {
-        revert NotYetSupported();
-    }
-
-    function teleportOut(address, uint64, uint128) external pure {
-        revert NotYetSupported();
-    }
-
-    function teleportIn(address, uint64, uint128) external pure {
-        revert NotYetSupported();
-    }
-
-    function bridgeUsdcOut(address, uint64, uint128, uint128) external pure {
-        revert NotYetSupported();
-    }
-
-    function absorbUsdc(address, uint64) external pure {
-        revert NotYetSupported();
     }
 }
