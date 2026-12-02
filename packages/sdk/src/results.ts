@@ -15,6 +15,7 @@ export const Source = z.object({
   key: TapeSourceKey,
   chain: ChainKey,
   rpc: z.string(),
+  custom: z.boolean().optional(),
   address: z.string(),
   poolId: z.string().optional(),
   fromBlock: z.number().int(),

@@ -8,7 +8,16 @@ const RPC = {
   unichain: process.env.GEMEL_RPC_UNICHAIN_MAINNET ?? 'https://mainnet.unichain.org',
 };
 // Measured 2026-12-02: Base mainnet blocks are 200 ms, Unichain mainnet 1 s.
+/** Provenance form of an RPC URL: origin only, so keys in userinfo, path or query are never recorded. */
+export function rpcOrigin(url: string): string {
+  return new URL(url).origin;
+}
+
 const BLOCK_TIME_MS: Record<ChainKey, number> = { base: 200, unichain: 1000 };
+const CUSTOM = {
+  base: !!process.env.GEMEL_RPC_BASE_MAINNET,
+  unichain: !!process.env.GEMEL_RPC_UNICHAIN_MAINNET,
+};
 const LOG_CAP = 1000;
 
 interface Spec {
@@ -95,7 +104,7 @@ export async function fetchTape(fromSec: number, toSec: number): Promise<TapeFil
     }
     trades.push(...decoded);
     sources.push({
-      key: spec.key, chain: spec.chain, rpc: RPC[spec.chain], address: spec.address,
+      key: spec.key, chain: spec.chain, rpc: rpcOrigin(RPC[spec.chain]), ...(CUSTOM[spec.chain] ? { custom: true } : {}), address: spec.address,
       ...(spec.poolId ? { poolId: spec.poolId } : {}),
       fromBlock: blocks.from, toBlock: blocks.to, count: decoded.length,
     });

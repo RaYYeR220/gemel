@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -49,7 +50,9 @@ function main() {
   const dataDir = join(root, 'data');
   const name = readdirSync(dataDir).filter((f) => /^tape-.*\.json$/.test(f) && !f.endsWith('.meta.json')).sort().pop();
   if (!name) throw new Error('no tape file in data/ - run the fetch first');
-  const tape = TapeFile.parse(JSON.parse(readFileSync(join(dataDir, name), 'utf8')));
+  const raw = readFileSync(join(dataDir, name), 'utf8');
+  const tapeSha256 = createHash('sha256').update(raw.split('\r\n').join('\n')).digest('hex');
+  const tape = TapeFile.parse(JSON.parse(raw));
   const stats = computeGap(tape.trades, tape.window.fromSec, tape.window.toSec);
   let gitSha = 'unknown';
   try { gitSha = execSync('git rev-parse HEAD', { cwd: root }).toString().trim(); } catch { /* not a checkout */ }
@@ -57,7 +60,12 @@ function main() {
     schema: 'gemel.realgap/1',
     generatedAt: new Date().toISOString(),
     gitSha,
-    inputs: { tape: `data/${name}`, definition: '|pBase - pUni| / mean, per second, last real-pool price per chain, bps' },
+    inputs: {
+      tape: `data/${name}`,
+      tapeSha256,
+      gitShaMeaning: 'code version that produced this file',
+      definition: '|pBase - pUni| / mean, per second, bps; each chain uses its last print, and the Base v3 and v4 pools share one last-print series',
+    },
     window: tape.window,
     ...stats,
   });

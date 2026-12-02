@@ -114,3 +114,10 @@ describe('realGap', () => {
     expect(g.twGapBps).toBeCloseTo(49.75, 1);
   });
 });
+
+describe('provenance', () => {
+  it('rpcOrigin_dropsSecrets: userinfo, path key and query key are not kept', async () => {
+    const { rpcOrigin } = await import('../src/fetch/tape.ts');
+    expect(rpcOrigin('https://user:pw@rpc.example.com/v2/SECRETKEY?apikey=SECRET2')).toBe('https://rpc.example.com');
+  });
+});

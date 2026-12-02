@@ -1,10 +1,12 @@
 {
   "schema": "gemel.realgap/1",
-  "generatedAt": "2026-12-02T22:21:09.852Z",
-  "gitSha": "b3e87353e8f996bc236b672112e68625da33b1fc",
+  "generatedAt": "2026-12-02T22:25:46.062Z",
+  "gitSha": "45ce0315b565dd3b8c5bb5144a6e39f7c71f4a61",
   "inputs": {
     "tape": "data/tape-20261202T22Z.json",
-    "definition": "|pBase - pUni| / mean, per second, last real-pool price per chain, bps"
+    "tapeSha256": "00e0fdfaeeb106058c63dd4228520dc186676af687be2023cb41eca25b7d9c38",
+    "gitShaMeaning": "code version that produced this file",
+    "definition": "|pBase - pUni| / mean, per second, bps; each chain uses its last print, and the Base v3 and v4 pools share one last-print series"
   },
   "window": {
     "fromSec": 1796238000,
