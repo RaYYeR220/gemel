@@ -128,6 +128,20 @@ contract GemelHookSwapTest is GemelFixture {
         _swapExactIn(c, trader, true, 100e6, _hookData(address(0), 0, 0));
     }
 
+    function test_swap_revertsHookOrPoolManagerAsRecipient() public {
+        bytes memory bad = abi.encodeWithSelector(GemelHook.BadRecipient.selector);
+
+        _expectHookRevert(c, IHooks.beforeSwap.selector, bad);
+        _swapExactIn(c, trader, true, 100e6, _hookData(address(c.hook), 0, 0));
+
+        _expectHookRevert(c, IHooks.beforeSwap.selector, bad);
+        _swapExactIn(c, trader, false, 1e18, _hookData(address(c.manager), 0, 0));
+
+        assertEq(c.hook.nextOrderId(), 1);
+        assertEq(c.hook.custody(Asset.Quote), 0);
+        assertEq(c.hook.custody(Asset.Base), 0);
+    }
+
     function test_swap_revertsExactOutput() public {
         _expectHookRevert(
             c, IHooks.beforeSwap.selector, abi.encodeWithSelector(GemelHook.ExactOutputNotSupported.selector)

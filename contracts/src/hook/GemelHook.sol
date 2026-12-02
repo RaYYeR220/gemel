@@ -47,6 +47,12 @@ interface ITokenMessengerV2 {
 /// @dev The pool has no native liquidity; the AMM inventory lives in the hook's claims. Swaps must be
 ///      exact-input and carry `abi.encode(address recipient, uint128 minOut, uint40 deadline)` as hook data.
 ///      Every callback is idempotent by its id and keeps a receipt, so a resend only repeats the acknowledgement.
+///      The inputs of pending orders are reserved (`owed`): inventory moves and LP payouts only ever use the
+///      custody above them, so every pending order can always be refunded or reclaimed.
+///      A bad item or an aborted move never reverts a callback. What still can: a deploy misconfiguration (gETH
+///      bound to another hook, a wrong proxy or clearing address), a token that refuses every transfer (a
+///      paused USDC) and a delivery starved of gas. The clearing contract then resends the same id, and flags it
+///      Stuck after its last try.
 contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnlockCallback, IGemelHook {
     using SafeCast for uint256;
     using SafeERC20 for IERC20;
@@ -125,6 +131,9 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     bytes public constant FORWARD_HOOK = hex"636374702d666f72776172640000000000000000000000000000000000000000";
     /// @dev Three ABI words: recipient, minOut, deadline.
     uint256 internal constant HOOK_DATA_LENGTH = 96;
+    /// @dev Below this much gas after a failed payout, the payout most likely ran out of gas rather than being
+    ///      refused, so the whole settlement reverts instead of recording a skip.
+    uint256 internal constant ITEM_GAS_FLOOR = 30_000;
 
     /// @notice Base asset (18 decimals).
     GemelToken public immutable gEth;
@@ -151,6 +160,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     bool internal _poolInitialized;
     /// @notice Clearing price of `lastBatchId`: raw USDC units per raw gETH unit, times 2**96.
     uint256 public lastPriceX96;
+    /// @dev Inputs of pending orders, per input asset (indexed by `Asset`), in one slot.
+    uint128[2] internal _owed;
 
     mapping(uint64 orderId => Order) internal _orders;
     mapping(uint64 settleId => SettleReceipt) public settlements;
@@ -175,6 +186,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     error ZeroDeposit();
     error ZeroShares();
     error TooManyFills();
+    error OutOfGasForItem();
 
     event RemoteHookSet(address remoteHook);
 
@@ -259,13 +271,19 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         return _custody(a);
     }
 
+    /// @notice The inputs of all pending orders paid in `a`: custody reserved for their refunds.
+    function owed(Asset a) external view returns (uint256) {
+        return _owed[uint8(a)];
+    }
+
     // ------------------------------------------------------------------ traders and LPs
 
     // From here to the v4 hook section, external calls go only to the PoolManager, gETH, USDC and the CCTP
     // messenger. None of them calls back into the hook except through `unlockCallback`, and the PoolManager
     // refuses a nested unlock, so no custody can move while another move is in flight. Each callback item makes
-    // its own payout on purpose, so one bad recipient cannot sink the batch; `unlock` returns nothing we use.
-    // forge-lint: disable-start(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst)
+    // its own payout on purpose, so one bad recipient cannot sink the batch, and the one revert in that loop is
+    // deliberate: a delivery starved of gas must fail as a whole. `unlock` returns nothing we use.
+    // forge-lint: disable-start(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst, require-revert-in-loop)
 
     /// @notice Return an order's input to its recipient once the clearing contract can no longer fill it.
     ///         Anyone may call it; the input always goes to the order's recipient.
@@ -274,6 +292,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         if (o.status != STATUS_PENDING) revert NotPending();
         if (block.timestamp < _reclaimAt(o)) revert TooEarly();
         o.status = STATUS_RECLAIMED;
+        _owed[uint8(_inputAsset(o.isBuy))] -= o.amountIn;
         (uint256 baseAmount, uint256 quoteAmount) = _legs(!o.isBuy, o.amountIn);
         _payOut(o.recipient, baseAmount, quoteAmount);
         emit OrderReclaimed(orderId);
@@ -338,8 +357,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         emit SettlementApplied(settleId, receipt.filled, receipt.refunded, receipt.skipped);
     }
 
-    /// @notice Pay an LP: a withdrawal, or the unused part of a deposit. A payout that fails emits
-    ///         `LpPayFailed` and leaves the op open, so a resend can pay it.
+    /// @notice Pay an LP: a withdrawal, or the unused part of a deposit. A payout that fails, or that either
+    ///         leg of the free custody cannot cover, emits `LpPayFailed` and leaves the op open for a resend.
     function payLp(address rc, uint64 opId, address lp, uint128 baseAmount, uint128 quoteAmount)
         external
         onlyServiceProvider
@@ -348,6 +367,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         LpReceipt memory receipt = lpPayouts[opId];
         if (receipt.paid) {
             emit LpPaid(opId, receipt.lp, receipt.baseAmount, receipt.quoteAmount);
+            return;
+        }
+        if (baseAmount > _free(Asset.Base) || quoteAmount > _free(Asset.Quote)) {
+            emit LpPayFailed(opId);
             return;
         }
         lpPayouts[opId] = LpReceipt({paid: true, lp: lp, baseAmount: baseAmount, quoteAmount: quoteAmount});
@@ -359,9 +382,9 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         }
     }
 
-    /// @notice Send gETH inventory to the other chain: burn it here; `teleportIn` mints it there. If custody
-    ///         cannot cover it, nothing moves and `TeleportFailed` closes the id, so the clearing contract
-    ///         re-plans the move under a new one.
+    /// @notice Send gETH inventory to the other chain: burn it here; `teleportIn` mints it there. Only free
+    ///         custody may go; if it cannot cover the amount, nothing moves and `TeleportFailed` closes the id, so
+    ///         the clearing contract re-plans the move under a new one.
     function teleportOut(address rc, uint64 teleportId, uint128 amount)
         external
         onlyServiceProvider
@@ -373,7 +396,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             else emit TeleportFailed(teleportId, uint8(receipt.failure));
             return;
         }
-        if (_custody(Asset.Base) < amount) {
+        if (_free(Asset.Base) < amount) {
             teleportsOut[teleportId] = MoveReceipt({done: true, failure: MoveFailure.InsufficientCustody, amount: 0});
             emit TeleportFailed(teleportId, uint8(MoveFailure.InsufficientCustody));
             return;
@@ -402,7 +425,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     }
 
     /// @notice Send USDC inventory to the other chain's hook over CCTP v2 (Fast Transfer, forwarded mint).
-    ///         When the remote hook is unbound, custody cannot cover the amount or the messenger refuses the
+    ///         When the remote hook is unbound, free custody cannot cover the amount or the messenger refuses the
     ///         burn, custody is left as it was and `BridgeFailed` closes the id, so the clearing contract
     ///         re-plans the move under a new one.
     function bridgeUsdcOut(address rc, uint64 bridgeId, uint128 amount, uint128 maxFee)
@@ -421,7 +444,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             _bridgeFailed(bridgeId, MoveFailure.NoRemoteHook);
             return;
         }
-        if (_custody(Asset.Quote) < amount) {
+        if (_free(Asset.Quote) < amount) {
             _bridgeFailed(bridgeId, MoveFailure.InsufficientCustody);
             return;
         }
@@ -511,8 +534,9 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         return abi.encode(CustodyAction.Pay, to, baseAmount, quoteAmount);
     }
 
-    /// @dev Pays one settlement item. The order's new status is written before the payout and put back to
-    ///      Pending if the payout fails, so a skipped item never changes the order.
+    /// @dev Pays one settlement item. The order leaves Pending (and its input stops being owed) before the
+    ///      payout; if the payout fails, both are put back, so a skipped item never changes the order. A payout
+    ///      that fails for lack of gas reverts the whole call instead, so the resend finds nothing recorded.
     function _applyFill(Fill calldata fill) internal returns (bool paid, SkipReason reason) {
         Order storage o = _orders[fill.orderId];
         if (o.status != STATUS_PENDING) return (false, SkipReason.NotPending);
@@ -520,26 +544,46 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         uint256 amount = fill.refund ? o.amountIn : fill.amountOut;
         if (!fill.refund && amount < o.minOut) return (false, SkipReason.BelowMinOut);
 
-        // A buy is paid in gETH and refunded in USDC; a sell the other way round.
-        bool inBase = o.isBuy != fill.refund;
-        if (_custody(inBase ? Asset.Base : Asset.Quote) < amount) return (false, SkipReason.InsufficientCustody);
+        // A buy is paid in gETH and refunded in USDC; a sell the other way round. Settlement checks total
+        // custody: the batch's counterparty inputs legitimately fund its fills.
+        bool paysBase = o.isBuy != fill.refund;
+        if (_custody(paysBase ? Asset.Base : Asset.Quote) < amount) {
+            return (false, SkipReason.InsufficientCustody);
+        }
 
+        uint8 input = uint8(_inputAsset(o.isBuy));
         o.status = fill.refund ? STATUS_REFUNDED : STATUS_FILLED;
-        (uint256 baseAmount, uint256 quoteAmount) = _legs(inBase, amount);
+        _owed[input] -= o.amountIn;
+        (uint256 baseAmount, uint256 quoteAmount) = _legs(paysBase, amount);
         try poolManager.unlock(_payCall(o.recipient, baseAmount, quoteAmount)) {
             paid = true;
         } catch {
+            if (gasleft() < ITEM_GAS_FLOOR) revert OutOfGasForItem();
             o.status = STATUS_PENDING;
+            _owed[input] += o.amountIn;
             reason = SkipReason.PayoutFailed;
         }
     }
 
-    function _legs(bool inBase, uint256 amount) internal pure returns (uint256 baseAmount, uint256 quoteAmount) {
-        return inBase ? (amount, uint256(0)) : (uint256(0), amount);
+    function _legs(bool paysBase, uint256 amount) internal pure returns (uint256 baseAmount, uint256 quoteAmount) {
+        return paysBase ? (amount, uint256(0)) : (uint256(0), amount);
+    }
+
+    /// @dev A buy pays USDC in, a sell pays gETH in.
+    function _inputAsset(bool isBuy) internal pure returns (Asset) {
+        return isBuy ? Asset.Quote : Asset.Base;
     }
 
     function _custody(Asset a) internal view returns (uint256) {
         return poolManager.balanceOf(address(this), currencyFor(a).toId());
+    }
+
+    /// @dev Custody above what pending orders are owed: all that inventory moves and LP payouts may use.
+    ///      Settlement can spend pending inputs on the batch's fills, so this floors at zero.
+    function _free(Asset a) internal view returns (uint256) {
+        uint256 held = _custody(a);
+        uint256 reserved = _owed[uint8(a)];
+        return held > reserved ? held - reserved : 0;
     }
 
     function _reclaimAt(Order storage o) internal view returns (uint256) {
@@ -547,7 +591,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         return (o.deadline > earliest ? o.deadline : earliest) + RECLAIM_GRACE;
     }
 
-    // forge-lint: disable-end(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst)
+    // forge-lint: disable-end(reentrancy-events, reentrancy-no-eth, calls-loop, unused-return, boolean-cst, require-revert-in-loop)
 
     // ------------------------------------------------------------------ v4 hook
 
@@ -606,7 +650,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     {
         if (hookData.length != HOOK_DATA_LENGTH) revert MissingHookData();
         (recipient, minOut, deadline) = abi.decode(hookData, (address, uint128, uint40));
-        if (recipient == address(0)) revert BadRecipient();
+        // Tokens sent to the hook or the PoolManager would land outside custody and be lost to the trader.
+        if (recipient == address(0) || recipient == address(this) || recipient == address(poolManager)) {
+            revert BadRecipient();
+        }
         if (deadline != 0 && (deadline <= block.timestamp || deadline > block.timestamp + LIMIT_MAX_TTL)) {
             revert BadDeadline();
         }
@@ -614,6 +661,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
 
     function _recordOrder(address recipient, bool isBuy, uint128 amountIn, uint128 minOut, uint40 deadline) internal {
         uint64 orderId = nextOrderId++;
+        _owed[uint8(_inputAsset(isBuy))] += amountIn;
         // casting to 'uint40' is safe because timestamps fit in 40 bits for the next ~34,000 years
         // forge-lint: disable-next-line(unsafe-typecast)
         uint40 placedAt = uint40(block.timestamp);
