@@ -170,8 +170,8 @@ contract GemelClearingIngestTest is Test {
         assertEq(r.placedAt, T0);
         assertEq(r.arrivalBlock, 100);
         assertEq(r.state, Book.OPEN);
-        assertEq(r.amountOut, 0);
         assertEq(r.settleId, 0);
+        assertEq(r.flags, 0);
         assertEq(rc.openCount(), 1);
         assertEq(rc.restingCount(), 0);
 

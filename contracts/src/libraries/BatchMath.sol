@@ -169,6 +169,8 @@ library BatchMath {
                 else if (o.amountIn != 0) bk.sells[bk.ns++] = (limitPriceX96(o) << 32) | i;
             }
         }
+        // `_price` and `_x96` run unchecked and rely on this guard: with every input of the batch counted, rb + s
+        // and rq + b stay below 2^128 for any active subset, which keeps all their terms below 2^150.
         if (cv.rb + sellIn > type(uint128).max || cv.rq + bk.marketBuyIn + bk.limitBuyIn > type(uint128).max) {
             revert AmountOverflow();
         }

@@ -4,23 +4,42 @@ pragma solidity ^0.8.29;
 import {GemelClearing} from "../../src/clearing/GemelClearing.sol";
 import {Book} from "../../src/clearing/Book.sol";
 
-/// @notice GemelClearing with test-only access to its order book, standing in for the clearing step.
+/// @notice GemelClearing with test-only access to its order book and ledger.
 contract GemelClearingHarness is GemelClearing {
     using Book for Book.Data;
 
     constructor(address owner_) payable GemelClearing(owner_) {}
 
-    /// @notice Takes the oldest open order into a settlement, as the clearing step will.
+    /// @notice Sets the pool as a run of deposits would: reserves and each chain's inventory. Keep the inventory
+    ///         adding up to the reserves.
+    function seedPool(uint128 rb, uint128 rq, uint128 base0, uint128 quote0, uint128 base1, uint128 quote1) external {
+        _ledger.reserveBase = rb;
+        _ledger.reserveQuote = rq;
+        _ledger.custody[0] = [base0, quote0];
+        _ledger.custody[1] = [base1, quote1];
+    }
+
+    /// @notice Takes the oldest open order into Settling, outside any settlement.
     function popOpen() external returns (bool found, uint256 key) {
-        return _book.popFront(Book.SETTLING);
+        return _book.popFront(Book.SETTLING, type(uint256).max);
     }
 
     /// @notice Parks an open order in the resting set, as the clearing step does with an uncrossed limit order.
+    /// @dev Unlike the clearing step, this leaves the order's queue entry in place; it is skipped as stale.
     function rest(uint8 chain, uint64 orderId) external {
         _book.setState(Book.keyOf(chain, orderId), Book.RESTING);
     }
 
+    /// @notice Moves an order through the book's transition table directly.
+    function setState(uint8 chain, uint64 orderId, uint8 to) external {
+        _book.setState(Book.keyOf(chain, orderId), to);
+    }
+
     function restingKeys() external view returns (uint72[] memory) {
         return _book.resting;
+    }
+
+    function queueBounds() external view returns (uint64 head, uint64 tail) {
+        return (_book.head, _book.tail);
     }
 }

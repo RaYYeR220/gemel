@@ -2,15 +2,127 @@
 pragma solidity ^0.8.29;
 
 /// @title Gemel ledger
-/// @notice The pool's books on the clearing contract: the one curve's reserves, LP shares, and a mirror of what
-///         each hook holds in custody per asset.
+/// @notice The pool's books on the clearing contract: the one curve's reserves, LP shares, and per chain what
+///         the hook there holds for the pool, what traders there have been asking it to pay out, and what it
+///         was found to be missing.
+/// @dev Arrays indexed `[chain][asset]` hold both assets of a chain in one slot (`asset` as in `Asset`:
+///      0 gETH, 1 USDC). Flat indexes elsewhere are `chain * 2 + asset`.
+///      `custody` is the pool's inventory on a chain: the hook's custody minus the inputs of its pending
+///      orders, which belong to those orders until they are filled. A new order adds its input to both sides
+///      of the hook's books, so it leaves this figure unchanged; a fill moves the input into inventory and the
+///      payout out of it. Across the two chains it always adds up to the reserves.
 library Ledger {
+    uint256 internal constant BASE = 0;
+    uint256 internal constant QUOTE = 1;
+    /// @notice Demand averages carry 8 fractional bits.
+    uint256 internal constant DEMAND_SHIFT = 8;
+    /// @notice The demand average moves 1/8 of the way to each batch's payouts.
+    uint256 internal constant DEMAND_ALPHA_SHIFT = 3;
+
     struct Data {
-        uint256 reserveBase;
-        uint256 reserveQuote;
+        uint128 reserveBase;
+        uint128 reserveQuote;
         uint256 totalShares;
         mapping(address lp => uint256) shares;
-        /// @dev Indexed `[chain][asset]`.
-        uint256[2][2] custody;
+        /// @dev Pool inventory per chain and asset.
+        uint128[2][2] custody;
+        /// @dev Moving average of each batch's payouts per chain and asset, with `DEMAND_SHIFT` fractional bits.
+        uint128[2][2] demand;
+        /// @dev The largest inventory a chain was found missing for an asset since the inventory policy last
+        ///      acted on it.
+        uint128[2][2] shortfall;
+    }
+
+    /// @notice Moves the reserves by a batch's signed deltas.
+    function addReserves(Data storage d, int256 baseDelta, int256 quoteDelta) internal {
+        if (baseDelta == 0 && quoteDelta == 0) return;
+        d.reserveBase = _shift(d.reserveBase, baseDelta);
+        d.reserveQuote = _shift(d.reserveQuote, quoteDelta);
+    }
+
+    /// @notice Moves each chain's inventory by what a batch paid in there minus what it paid out.
+    function addCustody(Data storage d, int256[4] memory delta) internal {
+        for (uint256 chain; chain < 2; ++chain) {
+            int256 b = delta[chain * 2 + BASE];
+            int256 q = delta[chain * 2 + QUOTE];
+            if (b == 0 && q == 0) continue;
+            uint128[2] storage c = d.custody[chain];
+            c[BASE] = _shift(c[BASE], b);
+            c[QUOTE] = _shift(c[QUOTE], q);
+        }
+    }
+
+    /// @notice Starts every demand average at the smallest nonzero value, 1/256 of a raw unit, so its slot
+    ///         exists before the first batch and no clearing pays to create it.
+    function init(Data storage d) internal {
+        d.demand[0] = [uint128(1), 1];
+        d.demand[1] = [uint128(1), 1];
+    }
+
+    /// @notice Folds one batch's payouts per chain and asset into the demand averages.
+    function updateDemand(Data storage d, uint256[4] memory paid) internal {
+        for (uint256 chain; chain < 2; ++chain) {
+            uint128[2] storage m = d.demand[chain];
+            m[BASE] = _ewma(m[BASE], paid[chain * 2 + BASE]);
+            m[QUOTE] = _ewma(m[QUOTE], paid[chain * 2 + QUOTE]);
+        }
+    }
+
+    /// @notice Records that `chain` is missing `amount` of `asset`, keeping the largest such need.
+    function noteShortfall(Data storage d, uint256 chain, uint256 asset, uint256 amount) internal {
+        uint128 need = _cap(amount);
+        if (need > d.shortfall[chain][asset]) d.shortfall[chain][asset] = need;
+    }
+
+    /// @notice Undoes one fill at its batch price: the pool takes back the `amountOut` it paid and returns the
+    ///         `amountIn` it took, and on the fill's chain the input is again owed to the order rather than
+    ///         held as inventory.
+    /// @dev Never reverts. If later batches already paid that input out of the chain's inventory, the
+    ///      inventory floors at zero and the gap is recorded as that chain's shortfall.
+    function reverseFill(Data storage d, uint256 chain, bool isBuy, uint128 amountIn, uint128 amountOut) internal {
+        (uint256 inAsset, uint256 outAsset) = isBuy ? (QUOTE, BASE) : (BASE, QUOTE);
+        if (isBuy) {
+            d.reserveBase = _add(d.reserveBase, amountOut);
+            d.reserveQuote = _sub(d.reserveQuote, amountIn);
+        } else {
+            d.reserveQuote = _add(d.reserveQuote, amountOut);
+            d.reserveBase = _sub(d.reserveBase, amountIn);
+        }
+        uint128[2] storage c = d.custody[chain];
+        c[outAsset] = _add(c[outAsset], amountOut);
+        uint128 held = c[inAsset];
+        if (held >= amountIn) {
+            c[inAsset] = held - amountIn;
+        } else {
+            c[inAsset] = 0;
+            d.shortfall[chain][inAsset] = _add(d.shortfall[chain][inAsset], amountIn - held);
+        }
+    }
+
+    function _ewma(uint128 avg, uint256 x) private pure returns (uint128) {
+        // Payouts of one batch stay below 2^134, so the shifted term cannot overflow.
+        return _cap(uint256(avg) - (uint256(avg) >> DEMAND_ALPHA_SHIFT) + (x << (DEMAND_SHIFT - DEMAND_ALPHA_SHIFT)));
+    }
+
+    function _shift(uint128 x, int256 delta) private pure returns (uint128) {
+        // casting to 'uint256' is safe because the sign is checked first
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return delta >= 0 ? _add(x, uint256(delta)) : _sub(x, uint256(-delta));
+    }
+
+    function _add(uint128 x, uint256 y) private pure returns (uint128) {
+        return _cap(uint256(x) + y);
+    }
+
+    function _sub(uint128 x, uint256 y) private pure returns (uint128) {
+        // casting to 'uint128' is safe because the result is below x
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return x > y ? uint128(x - y) : 0;
+    }
+
+    function _cap(uint256 x) private pure returns (uint128) {
+        // casting to 'uint128' is safe because the value is capped first
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return x > type(uint128).max ? type(uint128).max : uint128(x);
     }
 }

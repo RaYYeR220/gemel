@@ -22,4 +22,7 @@ interface IGemelClearing {
     /// reason: 1 = insufficient shares, 2 = below minimums.
     event WithdrawRejected(uint64 indexed withdrawId, uint8 reason);
     event ClearFailed(bytes reason);
+    /// An order whose chain could not pay it out, after its retries, and that the clearing contract will no longer
+    /// settle. Its input is still held for it on that chain: the trader takes it back with `reclaim`.
+    event OrderStuck(uint8 indexed chain, uint64 indexed orderId);
 }
