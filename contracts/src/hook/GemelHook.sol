@@ -21,7 +21,7 @@ import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/Pool
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
-import {Asset, Fill, SkipReason} from "../GemelTypes.sol";
+import {Asset, Fill, MoveFailure, SkipReason} from "../GemelTypes.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {GemelToken} from "../token/GemelToken.sol";
 
@@ -82,9 +82,11 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         uint128 quoteAmount;
     }
 
-    /// @notice A finished inventory move (teleport, CCTP burn or USDC absorb) and its amount.
+    /// @notice A closed inventory move (teleport, CCTP burn or USDC absorb): how it ended and the amount it
+    ///         moved, which is 0 when it was aborted.
     struct MoveReceipt {
         bool done;
+        MoveFailure failure;
         uint128 amount;
     }
 
@@ -167,7 +169,6 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     error BadTokens();
     error ZeroAddress();
     error RemoteHookAlreadySet();
-    error RemoteHookNotSet();
     error OrderTooSmall();
     error NotPending();
     error TooEarly();
@@ -358,7 +359,9 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         }
     }
 
-    /// @notice Send gETH inventory to the other chain: burn it here; `teleportIn` mints it there.
+    /// @notice Send gETH inventory to the other chain: burn it here; `teleportIn` mints it there. If custody
+    ///         cannot cover it, nothing moves and `TeleportFailed` closes the id, so the clearing contract
+    ///         re-plans the move under a new one.
     function teleportOut(address rc, uint64 teleportId, uint128 amount)
         external
         onlyServiceProvider
@@ -366,10 +369,16 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     {
         MoveReceipt memory receipt = teleportsOut[teleportId];
         if (receipt.done) {
-            emit TeleportedOut(teleportId, receipt.amount);
+            if (receipt.failure == MoveFailure.None) emit TeleportedOut(teleportId, receipt.amount);
+            else emit TeleportFailed(teleportId, uint8(receipt.failure));
             return;
         }
-        teleportsOut[teleportId] = MoveReceipt({done: true, amount: amount});
+        if (_custody(Asset.Base) < amount) {
+            teleportsOut[teleportId] = MoveReceipt({done: true, failure: MoveFailure.InsufficientCustody, amount: 0});
+            emit TeleportFailed(teleportId, uint8(MoveFailure.InsufficientCustody));
+            return;
+        }
+        teleportsOut[teleportId] = MoveReceipt({done: true, failure: MoveFailure.None, amount: amount});
         _takeToSelf(amount, 0);
         gEth.burn(address(this), amount);
         emit TeleportedOut(teleportId, amount);
@@ -386,15 +395,16 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             emit TeleportedIn(teleportId, receipt.amount);
             return;
         }
-        teleportsIn[teleportId] = MoveReceipt({done: true, amount: amount});
+        teleportsIn[teleportId] = MoveReceipt({done: true, failure: MoveFailure.None, amount: amount});
         gEth.mint(address(this), amount);
         _absorb(amount, 0);
         emit TeleportedIn(teleportId, amount);
     }
 
     /// @notice Send USDC inventory to the other chain's hook over CCTP v2 (Fast Transfer, forwarded mint).
-    ///         If the messenger refuses the burn, the USDC goes back into custody, `BridgeFailed` is emitted and
-    ///         the bridge id stays open.
+    ///         When the remote hook is unbound, custody cannot cover the amount or the messenger refuses the
+    ///         burn, custody is left as it was and `BridgeFailed` closes the id, so the clearing contract
+    ///         re-plans the move under a new one.
     function bridgeUsdcOut(address rc, uint64 bridgeId, uint128 amount, uint128 maxFee)
         external
         onlyServiceProvider
@@ -402,13 +412,21 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     {
         MoveReceipt memory receipt = usdcBridgesOut[bridgeId];
         if (receipt.done) {
-            emit UsdcBridgedOut(bridgeId, receipt.amount);
+            if (receipt.failure == MoveFailure.None) emit UsdcBridgedOut(bridgeId, receipt.amount);
+            else emit BridgeFailed(bridgeId, uint8(receipt.failure));
             return;
         }
         address remote = remoteHook;
-        if (remote == address(0)) revert RemoteHookNotSet();
+        if (remote == address(0)) {
+            _bridgeFailed(bridgeId, MoveFailure.NoRemoteHook);
+            return;
+        }
+        if (_custody(Asset.Quote) < amount) {
+            _bridgeFailed(bridgeId, MoveFailure.InsufficientCustody);
+            return;
+        }
 
-        usdcBridgesOut[bridgeId] = MoveReceipt({done: true, amount: amount});
+        usdcBridgesOut[bridgeId] = MoveReceipt({done: true, failure: MoveFailure.None, amount: amount});
         _takeToSelf(0, amount);
         usdc.forceApprove(tokenMessenger, amount);
         try ITokenMessengerV2(tokenMessenger)
@@ -424,10 +442,9 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             ) {
             emit UsdcBridgedOut(bridgeId, amount);
         } catch {
-            delete usdcBridgesOut[bridgeId];
             usdc.forceApprove(tokenMessenger, 0);
             _absorb(0, amount);
-            emit BridgeFailed(bridgeId);
+            _bridgeFailed(bridgeId, MoveFailure.MessengerReverted);
         }
     }
 
@@ -440,7 +457,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             return;
         }
         uint128 amount = usdc.balanceOf(address(this)).toUint128();
-        usdcAbsorbs[bridgeId] = MoveReceipt({done: true, amount: amount});
+        usdcAbsorbs[bridgeId] = MoveReceipt({done: true, failure: MoveFailure.None, amount: amount});
         _absorb(0, amount);
         emit UsdcAbsorbed(bridgeId, amount);
     }
@@ -466,6 +483,12 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
             currency.settle(poolManager, address(this), amount, true);
             currency.take(poolManager, action == CustodyAction.Pay ? to : address(this), amount, false);
         }
+    }
+
+    /// @dev Closes a bridge id as aborted; a resend repeats `BridgeFailed` with the same reason.
+    function _bridgeFailed(uint64 bridgeId, MoveFailure reason) internal {
+        usdcBridgesOut[bridgeId] = MoveReceipt({done: true, failure: reason, amount: 0});
+        emit BridgeFailed(bridgeId, uint8(reason));
     }
 
     /// @dev Burns claims and sends the tokens to `to`.

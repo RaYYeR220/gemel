@@ -31,8 +31,12 @@ interface IGemelHook is IPausable {
     event UsdcAbsorbed(uint64 indexed bridgeId, uint128 amount);
     /// An LP payout could not be made; the op stays open so a resend can pay it.
     event LpPayFailed(uint64 indexed opId);
-    /// The CCTP burn was refused; the USDC is back in custody and the bridge id stays open.
-    event BridgeFailed(uint64 indexed bridgeId);
+    /// The teleport was aborted (`reason` is a `MoveFailure`: 1 = insufficient custody). Nothing moved, and the
+    /// id is closed: a resend repeats this event.
+    event TeleportFailed(uint64 indexed teleportId, uint8 reason);
+    /// The CCTP burn was aborted (`reason` is a `MoveFailure`: 1 = insufficient custody, 2 = no remote hook,
+    /// 3 = messenger reverted). Custody is unchanged, and the id is closed: a resend repeats this event.
+    event BridgeFailed(uint64 indexed bridgeId, uint8 reason);
 
     function settle(address rc, uint64 settleId, uint64 batchId, uint256 priceX96, Fill[] calldata fills) external;
     function payLp(address rc, uint64 opId, address lp, uint128 baseAmount, uint128 quoteAmount) external;

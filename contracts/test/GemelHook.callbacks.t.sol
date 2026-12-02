@@ -10,7 +10,7 @@ import {BaseHook} from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
 import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 
-import {Asset, Fill, SkipReason} from "../src/GemelTypes.sol";
+import {Asset, Fill, MoveFailure, SkipReason} from "../src/GemelTypes.sol";
 import {IGemelHook} from "../src/interfaces/IGemelHook.sol";
 import {GemelHook} from "../src/hook/GemelHook.sol";
 import {MockTokenMessenger} from "./utils/MockTokenMessenger.sol";
@@ -583,20 +583,34 @@ contract GemelHookCallbacksTest is GemelFixture {
         assertEq(c.hook.custody(Asset.Base), SEED_BASE - 2e18);
         assertEq(d.hook.custody(Asset.Base), 2e18);
         assertEq(c.gEth.totalSupply() + d.gEth.totalSupply(), supply);
+    }
 
-        // A teleport larger than custody burns nothing.
-        assertFalse(_deliver(c, abi.encodeCall(IGemelHook.teleportOut, (address(0), 2, SEED_BASE))));
-        assertEq(c.gEth.totalSupply() + d.gEth.totalSupply(), supply);
+    function test_teleportOut_insufficientCustody_emitsFailure_noRevert() public {
+        assertEq(uint8(MoveFailure.InsufficientCustody), 1);
+        uint256 supply = c.gEth.totalSupply();
+        bytes memory payload = abi.encodeCall(IGemelHook.teleportOut, (address(0), 1, SEED_BASE + 1));
+
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.TeleportFailed(1, uint8(MoveFailure.InsufficientCustody));
+        assertTrue(_deliver(c, payload));
+
+        assertEq(c.hook.custody(Asset.Base), SEED_BASE);
+        assertEq(c.gEth.totalSupply(), supply);
+        assertEq(c.gEth.balanceOf(address(c.hook)), 0);
+        _assertMove(c.hook.teleportsOut, 1, MoveFailure.InsufficientCustody, 0);
+
+        // The id is closed: even once custody would cover it, a resend repeats the failure and moves nothing.
+        _seed(c, 1e18, 0);
+        vm.recordLogs();
+        assertTrue(_deliver(c, payload));
+        _assertOnlyFailure(c, IGemelHook.TeleportFailed.selector, 1, MoveFailure.InsufficientCustody);
+        assertEq(c.hook.custody(Asset.Base), SEED_BASE + 1e18);
+        assertEq(c.gEth.totalSupply(), supply + 1e18);
     }
 
     function test_bridgeUsdcOut_callsMessengerWithForwardHook() public {
         address remote = makeAddr("remoteHook");
         bytes memory payload = abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 1, 1_000e6, 2.1e6));
-
-        // Without the remote hook there is no mint recipient, and nothing moves.
-        assertFalse(_deliver(c, payload));
-        assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
-
         c.hook.setRemoteHook(remote);
         uint256 supply = c.usdc.totalSupply();
 
@@ -664,8 +678,9 @@ contract GemelHookCallbacksTest is GemelFixture {
         uint256 supply = c.usdc.totalSupply();
 
         // The messenger refuses a fee cap that is not below the amount.
+        assertEq(uint8(MoveFailure.MessengerReverted), 3);
         vm.expectEmit(true, false, false, true, address(c.hook));
-        emit IGemelHook.BridgeFailed(1);
+        emit IGemelHook.BridgeFailed(1, uint8(MoveFailure.MessengerReverted));
         assertTrue(_deliver(c, abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 1, 1_000e6, 1_000e6))));
 
         assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
@@ -675,12 +690,70 @@ contract GemelHookCallbacksTest is GemelFixture {
         assertEq(c.messenger.burnCount(), 0);
         _assertBacked(c);
 
-        // The failed attempt is not recorded, so the same id can still go through.
-        vm.expectEmit(true, false, false, true, address(c.hook));
-        emit IGemelHook.UsdcBridgedOut(1, 1_000e6);
+        _assertMove(c.hook.usdcBridgesOut, 1, MoveFailure.MessengerReverted, 0);
+
+        // The id is closed: a resend, even with a fee the messenger would take, repeats the failure.
+        vm.recordLogs();
         assertTrue(_deliver(c, abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 1, 1_000e6, 2.1e6))));
+        _assertOnlyFailure(c, IGemelHook.BridgeFailed.selector, 1, MoveFailure.MessengerReverted);
+        assertEq(c.messenger.burnCount(), 0);
+        assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
+
+        // The clearing contract re-plans under a new id.
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.UsdcBridgedOut(2, 1_000e6);
+        assertTrue(_deliver(c, abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 2, 1_000e6, 2.1e6))));
         assertEq(c.messenger.burnCount(), 1);
         assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE - 1_000e6);
+    }
+
+    function test_bridgeUsdcOut_noRemoteHook_emitsFailure() public {
+        assertEq(uint8(MoveFailure.NoRemoteHook), 2);
+        bytes memory payload = abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 1, 1_000e6, 2.1e6));
+
+        // Without the remote hook there is no mint recipient: nothing moves and the call still succeeds.
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.BridgeFailed(1, uint8(MoveFailure.NoRemoteHook));
+        assertTrue(_deliver(c, payload));
+
+        assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
+        assertEq(c.usdc.balanceOf(address(c.hook)), 0);
+        assertEq(c.messenger.burnCount(), 0);
+        _assertMove(c.hook.usdcBridgesOut, 1, MoveFailure.NoRemoteHook, 0);
+
+        // Binding the remote hook later does not reopen the id.
+        c.hook.setRemoteHook(makeAddr("remoteHook"));
+        vm.recordLogs();
+        assertTrue(_deliver(c, payload));
+        _assertOnlyFailure(c, IGemelHook.BridgeFailed.selector, 1, MoveFailure.NoRemoteHook);
+        assertEq(c.messenger.burnCount(), 0);
+
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.UsdcBridgedOut(2, 1_000e6);
+        assertTrue(_deliver(c, abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 2, 1_000e6, 2.1e6))));
+        assertEq(c.messenger.burnCount(), 1);
+    }
+
+    function test_bridgeUsdcOut_insufficientCustody_emitsFailure() public {
+        c.hook.setRemoteHook(makeAddr("remoteHook"));
+        uint256 supply = c.usdc.totalSupply();
+        bytes memory payload = abi.encodeCall(IGemelHook.bridgeUsdcOut, (address(0), 1, uint128(SEED_QUOTE) + 1, 2.1e6));
+
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.BridgeFailed(1, uint8(MoveFailure.InsufficientCustody));
+        assertTrue(_deliver(c, payload));
+
+        assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
+        assertEq(c.usdc.balanceOf(address(c.hook)), 0);
+        assertEq(c.usdc.allowance(address(c.hook), address(c.messenger)), 0);
+        assertEq(c.usdc.totalSupply(), supply);
+        assertEq(c.messenger.burnCount(), 0);
+        _assertMove(c.hook.usdcBridgesOut, 1, MoveFailure.InsufficientCustody, 0);
+
+        vm.recordLogs();
+        assertTrue(_deliver(c, payload));
+        _assertOnlyFailure(c, IGemelHook.BridgeFailed.selector, 1, MoveFailure.InsufficientCustody);
+        assertEq(c.hook.custody(Asset.Quote), SEED_QUOTE);
     }
 
     function test_absorbUsdc_movesBalanceToClaims() public {
@@ -854,6 +927,30 @@ contract GemelHookCallbacksTest is GemelFixture {
     function _assertBacked(GemelChain memory chain) internal view {
         assertEq(chain.gEth.balanceOf(address(chain.manager)), chain.hook.custody(Asset.Base));
         assertEq(chain.usdc.balanceOf(address(chain.manager)), chain.hook.custody(Asset.Quote));
+    }
+
+    /// @dev The recorded logs hold exactly one hook log: the failure ack `selector(id, reason)`.
+    function _assertOnlyFailure(GemelChain memory chain, bytes32 selector, uint64 id, MoveFailure reason)
+        internal
+        view
+    {
+        Vm.Log[] memory logs = _hookLogs(chain);
+        assertEq(logs.length, 1);
+        assertEq(logs[0].topics[0], selector);
+        assertEq(logs[0].topics[1], bytes32(uint256(id)));
+        assertEq(logs[0].data, abi.encode(uint8(reason)));
+    }
+
+    function _assertMove(
+        function(uint64) external view returns (bool, MoveFailure, uint128) receipts,
+        uint64 id,
+        MoveFailure failure,
+        uint128 amount
+    ) internal view {
+        (bool done, MoveFailure f, uint128 a) = receipts(id);
+        assertTrue(done);
+        assertEq(uint8(f), uint8(failure));
+        assertEq(a, amount);
     }
 
     function _assertSettlement(uint64 settleId, bool applied, uint8 filled, uint8 refunded, uint8 skipped)

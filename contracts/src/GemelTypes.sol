@@ -25,3 +25,12 @@ enum SkipReason {
     InsufficientCustody,
     PayoutFailed
 }
+
+/// Why an inventory move (gETH teleport or CCTP burn) was aborted; `None` marks a move that went through.
+/// Carried as `uint8` in `TeleportFailed` / `BridgeFailed`.
+enum MoveFailure {
+    None,
+    InsufficientCustody,
+    NoRemoteHook,
+    MessengerReverted
+}
