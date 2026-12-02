@@ -1,0 +1,6 @@
+forge-std/=lib/forge-std/src/
+@uniswap/v4-core/=lib/uniswap-hooks/lib/v4-core/
+@uniswap/v4-periphery/=lib/uniswap-hooks/lib/v4-periphery/
+@openzeppelin/uniswap-hooks/=lib/uniswap-hooks/src/
+@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/
+@reactive/src/=lib/reactive-lib-omni/src/
