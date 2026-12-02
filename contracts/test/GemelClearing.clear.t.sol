@@ -55,6 +55,8 @@ contract GemelClearingClearTest is Test {
 
     MockSystem internal sys;
     GemelClearingHarness internal rc;
+    /// @dev Order ids for `_staleEntries`, clear of every id the tests use.
+    uint64 internal nextFiller = 5000;
     address internal owner;
     address internal hook0;
     address internal hook1;
@@ -602,6 +604,8 @@ contract GemelClearingClearTest is Test {
         uint256 quote0 = rc.custodyOf(0, Asset.Quote);
 
         _skip(0, 1, 1, SkipReason.InsufficientCustody);
+        // Too little custody on Base for the gETH it was to pay: that is recorded for the inventory policy.
+        assertEq(rc.shortfallOf(0, Asset.Base), out);
 
         // The pool takes back the gETH it paid and gives back the USDC it took: no value moves at P.
         (uint256 rb2, uint256 rq2) = rc.reserves();
@@ -669,6 +673,111 @@ contract GemelClearingClearTest is Test {
         _assertBooksBalance();
     }
 
+    function test_refusals_countTowardStuck() public {
+        _place(0, 1, true, 1000e6, 0, 0);
+        _tick();
+        _sent();
+        _skip(0, 1, 1, SkipReason.BelowMinOut);
+        assertEq(rc.orderOf(0, 1).state, Book.OPEN);
+        assertEq(rc.settledOut(0, 1), 0);
+
+        _tick();
+        Sent[] memory s = _sent();
+        assertEq(s[0].settleId, 2);
+        // A second refusal of any kind gives the order up; too little custody is recorded as a shortfall.
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.OrderStuck(0, 1);
+        _skip(0, 1, 2, SkipReason.InsufficientCustody);
+        assertEq(rc.orderOf(0, 1).state, Book.REVERSED);
+        assertEq(rc.shortfallOf(0, Asset.Base), s[0].fills[0].amountOut);
+        assertEq(rc.openCount(), 0);
+        _assertBooksBalance();
+    }
+
+    function test_reversalDeficit_blocksPayoutsUntilRepaid() public {
+        // Base holds none of the pool's USDC.
+        rc.seedPool(RB, RQ, HALF_B, 0, HALF_B, RQ);
+        _place(0, 1, true, 1000e6, 0, 0);
+        _place(0, 2, false, 0.5e18, 0, 0);
+        _tick();
+        Sent[] memory s = _sent();
+        assertEq(s.length, 1);
+        uint128 sellOut = s[0].fills[1].amountOut;
+        // The seller on Base is paid out of the buyer's USDC on Base.
+        assertEq(rc.custodyOf(0, Asset.Quote), 1000e6 - sellOut);
+
+        // The buy is refused after its USDC already paid the seller: Base now owes that much USDC.
+        _skip(0, 1, 1, SkipReason.NotPending);
+        assertEq(rc.custodyOf(0, Asset.Quote), 0);
+        assertEq(rc.deficitOf(0, Asset.Quote), sellOut);
+        assertEq(rc.shortfallOf(0, Asset.Quote), 0);
+        _assertBooksBalance();
+
+        // A batch that asks Base for no USDC is not held up by the debt, and does not count it as short.
+        _place(1, 1, true, 100e6, 0, 0);
+        _tick();
+        assertEq(_sent().length, 1);
+        assertEq(rc.orderOf(1, 1).state, Book.SETTLING);
+        assertEq(rc.shortfallOf(0, Asset.Quote), 0);
+
+        // A sell on Base would be paid in USDC that Base does not have: it waits, and the shortfall counts the debt.
+        _place(0, 3, false, 0.1e18, 0, 0);
+        _tick();
+        assertEq(_sent().length, 0);
+        assertEq(rc.orderOf(0, 3).state, Book.OPEN);
+        assertGt(rc.shortfallOf(0, Asset.Quote), sellOut);
+
+        // A buy on Base brings USDC in: it repays the debt first, and with it the waiting sell fits.
+        _place(0, 4, true, 1500e6, 0, 0);
+        _tick();
+        s = _sent();
+        assertEq(s.length, 1);
+        assertEq(s[0].fills.length, 2);
+        assertEq(s[0].fills[0].orderId, 3);
+        assertEq(rc.deficitOf(0, Asset.Quote), 0);
+        assertEq(rc.custodyOf(0, Asset.Quote), 1500e6 - s[0].fills[0].amountOut - sellOut);
+        _assertBooksBalance();
+    }
+
+    function test_interleavedStale_boundedPerStep() public {
+        uint256 budget = rc.MAX_STALE_PER_STEP();
+        uint64[3] memory buys = [uint64(1), 2, 3];
+        for (uint256 k; k < 3; ++k) {
+            _place(0, buys[k], true, 100e6, 0, 0);
+            _staleEntries(budget + 2);
+        }
+        // Each step passes over at most `budget` closed entries, counting those its tick skipped first, so the
+        // three buys clear one per tick.
+        for (uint256 k; k < 3; ++k) {
+            _tick();
+            Sent[] memory s = _sent();
+            assertEq(s.length, 1);
+            assertEq(s[0].fills.length, 1);
+            assertEq(s[0].fills[0].orderId, buys[k]);
+        }
+    }
+
+    function test_staleBudget_sharedWithTickSkips() public {
+        uint256 budget = rc.MAX_STALE_PER_STEP();
+        uint256 before = budget / 2;
+        // Closed entries before the first buy and, one more than the rest of the budget, between the two buys.
+        _staleEntries(before);
+        _place(0, 1, true, 100e6, 0, 0);
+        _staleEntries(budget - before + 1);
+        _place(0, 2, true, 100e6, 0, 0);
+
+        // The step only has what its tick did not spend skipping to the first buy: it stops before the second.
+        _tick();
+        Sent[] memory s = _sent();
+        assertEq(s.length, 1);
+        assertEq(s[0].fills.length, 1);
+        assertEq(s[0].fills[0].orderId, 1);
+        _tick();
+        s = _sent();
+        assertEq(s[0].fills.length, 1);
+        assertEq(s[0].fills[0].orderId, 2);
+    }
+
     function test_retry_neverFillsBelowRefusedFill() public {
         _place(0, 1, true, 1000e6, 0, 0);
         _place(1, 1, false, 0.5e18, 0, 0);
@@ -699,6 +808,8 @@ contract GemelClearingClearTest is Test {
 
         _skip(0, 1, 1, SkipReason.NotPending);
         assertEq(rc.orderOf(0, 1).state, Book.REVERSED);
+        // An undone settlement pays nothing.
+        assertEq(rc.settledOut(0, 1), 0);
         (uint256 rb2, uint256 rq2) = rc.reserves();
         assertEq(rb2, rb1 + out);
         assertEq(rq2, rq1 - 1000e6);
@@ -1018,8 +1129,41 @@ contract GemelClearingClearTest is Test {
         assertLt(used, 750_000);
     }
 
+    /// @dev The first worst shape with closed queue entries in the way: as many as a step may pass over, half
+    ///      before the first open order and half between open orders, and many more behind them.
+    function test_clearStep_worstCase_staleEntries_under750k() public {
+        uint64 maxOpen = uint64(rc.MAX_OPEN_PER_CLEAR());
+        uint64 maxRest = uint64(Book.MAX_RESTING);
+        uint256 budget = rc.MAX_STALE_PER_STEP();
+        rc.seedPool(1000e18, 2_000_000e6, 2e18, 1_996_000e6, 998e18, 4000e6);
+        _warmUp();
+        _restCrossingOrders(maxRest);
+
+        uint40 deadline = uint40(vm.getBlockTimestamp() + 600);
+        _staleEntries(budget / 2);
+        _place(0, 100, true, 20_000e6, 0, 0);
+        _staleEntries(1);
+        _place(1, 100, false, 10e18, 0, 0);
+        _staleEntries(1);
+        _place(1, 101, true, 100e6, 0.01e18, deadline);
+        _staleEntries(budget / 2 - 2);
+        _placeSmallOnBase(102, maxOpen - 3, deadline);
+        _staleEntries(50);
+        assertEq(rc.openCount(), maxOpen);
+
+        (uint256 used,) = _meteredTick();
+
+        assertGt(rc.shortfallOf(0, Asset.Base), 0);
+        assertGt(rc.shortfallOf(1, Asset.Quote), 0);
+        assertEq(rc.orderOf(0, 100).state, Book.OPEN);
+        assertEq(rc.orderOf(1, 101).state, Book.SETTLING);
+        assertEq(rc.openCount(), 2);
+        emit log_named_uint("worst clearing reaction gas, with closed queue entries", used);
+        assertLt(used, 750_000);
+    }
+
     function test_longStaleRun_clearsOnTheNextTick() public {
-        uint256 stale = rc.MAX_STALE_BEFORE_CLEAR() + 1;
+        uint256 stale = rc.MAX_STALE_PER_STEP() + 1;
         for (uint64 id = 1; id <= stale + 1; ++id) {
             _place(0, id, true, 100e6, 0, 0);
         }
@@ -1171,11 +1315,28 @@ contract GemelClearingClearTest is Test {
         assertEq(f.refund, refund, "refund");
     }
 
-    /// @dev The pool's inventory on the two chains always adds up to its reserves.
+    /// @dev The pool's inventory on the two chains, less what they owe, always adds up to its reserves.
     function _assertBooksBalance() internal view {
         (uint256 rb, uint256 rq) = rc.reserves();
-        assertEq(rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base), rb, "gETH custody != reserve");
-        assertEq(rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote), rq, "USDC custody != reserve");
+        assertEq(
+            rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base),
+            rb + rc.deficitOf(0, Asset.Base) + rc.deficitOf(1, Asset.Base),
+            "gETH custody - deficit != reserve"
+        );
+        assertEq(
+            rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote),
+            rq + rc.deficitOf(0, Asset.Quote) + rc.deficitOf(1, Asset.Quote),
+            "USDC custody - deficit != reserve"
+        );
+    }
+
+    /// @dev `n` orders on Base that are reclaimed while still queued, leaving closed entries in the queue.
+    function _staleEntries(uint256 n) internal {
+        for (uint256 i; i < n; ++i) {
+            uint64 id = nextFiller++;
+            _place(0, id, true, 100e6, 0, 0);
+            _reclaim(0, id);
+        }
     }
 
     function _expectBadTransition(uint8 chain, uint64 orderId, uint8 from, uint8 to) internal {

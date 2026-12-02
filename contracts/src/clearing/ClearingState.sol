@@ -32,17 +32,21 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     ///      is short, and writing its settlement), so 10 + 4 keeps the heaviest clearing near 715k, under the
     ///      750k budget and the 900k cap of a reactive transaction.
     uint256 public constant MAX_OPEN_PER_CLEAR = 10;
-    /// @notice Most queue entries one step looks at, so a long run of closed orders is skipped over several ticks.
+    /// @notice Most closed queue entries a tick skips while looking for the oldest open order, so a long run of
+    ///         them is passed over in several ticks.
     uint256 public constant MAX_QUEUE_SCAN = 64;
-    /// @notice A tick that had to skip more closed queue entries than this before finding an open order spends
-    ///         itself on the skipping and clears on the next tick, so the two costs never add up in one reaction.
-    uint256 public constant MAX_STALE_BEFORE_CLEAR = 8;
+    /// @notice Most closed queue entries one clearing or refund step passes over, counting those its tick already
+    ///         skipped to find the oldest open order. A tick that skipped more only skips; a step that reaches the
+    ///         limit takes fewer orders and the next tick goes on. At about 3.8k gas each, this keeps closed
+    ///         entries from adding more than about 15k to any clearing.
+    uint256 public constant MAX_STALE_PER_STEP = 4;
     uint256 public constant MAX_ITEMS_PER_CALLBACK = Outbox.MAX_ITEMS;
     /// @notice Most orders refunded per tick while paused or after repeated clearing failures.
     uint256 public constant MAX_REFUNDS_PER_TICK = 24;
     /// @notice Clearing failures in a row after which the queue is refunded.
     uint8 public constant MAX_CLEAR_FAILURES = 3;
-    /// @notice Payouts of one order its chain may fail before the order is given up as stuck.
+    /// @notice Times one order's chain may refuse its fill (a failed payout, too little custody, a limit the fill
+    ///         missed) before the order is given up as stuck.
     uint256 public constant MAX_PAYOUT_FAILURES = 2;
     /// @notice The curve's fee, on the part of a batch that trades against it: 0.30%.
     uint24 public constant FEE_PIPS = 3000;
@@ -90,6 +94,10 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     /// @notice While nonzero, ticks refund the queue up to this position (and the resting set) instead of
     ///         clearing: set after `MAX_CLEAR_FAILURES` failed clearings in a row.
     uint64 public drainUntil;
+
+    /// @dev Closed queue entries the step running in this transaction may still pass over: set by the tick
+    ///      before it starts a step, from `MAX_STALE_PER_STEP` less what the tick itself skipped.
+    uint256 internal transient _staleBudget;
 
     constructor(address owner_) Ownable(owner_) {}
 

@@ -3,14 +3,16 @@ pragma solidity ^0.8.29;
 
 /// @title Gemel ledger
 /// @notice The pool's books on the clearing contract: the one curve's reserves, LP shares, and per chain what
-///         the hook there holds for the pool, what traders there have been asking it to pay out, and what it
-///         was found to be missing.
+///         the hook there holds for the pool, what it owes, what traders there have been asking it to pay out,
+///         and what it was found to be missing.
 /// @dev Arrays indexed `[chain][asset]` hold both assets of a chain in one slot (`asset` as in `Asset`:
 ///      0 gETH, 1 USDC). Flat indexes elsewhere are `chain * 2 + asset`.
 ///      `custody` is the pool's inventory on a chain: the hook's custody minus the inputs of its pending
 ///      orders, which belong to those orders until they are filled. A new order adds its input to both sides
 ///      of the hook's books, so it leaves this figure unchanged; a fill moves the input into inventory and the
-///      payout out of it. Across the two chains it always adds up to the reserves.
+///      payout out of it. A fill is credited before its chain has paid it; if the chain then refuses it after
+///      that inventory was already paid out again, the chain owes the gap: `deficit`, which whatever the chain
+///      takes in next repays first. Across the two chains, custody less deficit always adds up to the reserves.
 library Ledger {
     uint256 internal constant BASE = 0;
     uint256 internal constant QUOTE = 1;
@@ -31,6 +33,9 @@ library Ledger {
         /// @dev The largest inventory a chain was found missing for an asset since the inventory policy last
         ///      acted on it.
         uint128[2][2] shortfall;
+        /// @dev Inventory a chain owes per asset: paid out, then taken back by an undone fill. Never both this
+        ///      and `custody` nonzero for the same chain and asset.
+        uint128[2][2] deficit;
     }
 
     /// @notice Moves the reserves by a batch's signed deltas.
@@ -42,13 +47,44 @@ library Ledger {
 
     /// @notice Moves each chain's inventory by what a batch paid in there minus what it paid out.
     function addCustody(Data storage d, int256[4] memory delta) internal {
-        for (uint256 chain; chain < 2; ++chain) {
-            int256 b = delta[chain * 2 + BASE];
-            int256 q = delta[chain * 2 + QUOTE];
-            if (b == 0 && q == 0) continue;
-            uint128[2] storage c = d.custody[chain];
-            c[BASE] = _shift(c[BASE], b);
-            c[QUOTE] = _shift(c[QUOTE], q);
+        for (uint256 i; i < 4; ++i) {
+            int256 x = delta[i];
+            // casting to 'uint256' is safe because the sign is checked first
+            // forge-lint: disable-start(unsafe-typecast)
+            if (x > 0) credit(d, i >> 1, i & 1, uint256(x));
+            else if (x < 0) debit(d, i >> 1, i & 1, uint256(-x));
+            // forge-lint: disable-end(unsafe-typecast)
+        }
+    }
+
+    /// @notice Adds `amount` of `asset` to `chain`'s inventory, repaying what the chain owes of it first.
+    function credit(Data storage d, uint256 chain, uint256 asset, uint256 amount) internal {
+        uint128 held = d.custody[chain][asset];
+        if (held == 0) {
+            // A chain owes an asset only while it holds none of it.
+            uint128 owed = d.deficit[chain][asset];
+            if (owed != 0) {
+                uint256 repay = amount < owed ? amount : owed;
+                // casting to 'uint128' is safe because repay is at most owed
+                // forge-lint: disable-next-line(unsafe-typecast)
+                d.deficit[chain][asset] = owed - uint128(repay);
+                amount -= repay;
+                if (amount == 0) return;
+            }
+        }
+        d.custody[chain][asset] = _add(held, amount);
+    }
+
+    /// @notice Takes `amount` of `asset` out of `chain`'s inventory; what the inventory cannot cover becomes debt.
+    function debit(Data storage d, uint256 chain, uint256 asset, uint256 amount) internal {
+        uint128 held = d.custody[chain][asset];
+        if (held >= amount) {
+            // casting to 'uint128' is safe because the result is below held
+            // forge-lint: disable-next-line(unsafe-typecast)
+            d.custody[chain][asset] = uint128(held - amount);
+        } else {
+            d.custody[chain][asset] = 0;
+            d.deficit[chain][asset] = _add(d.deficit[chain][asset], amount - held);
         }
     }
 
@@ -77,8 +113,8 @@ library Ledger {
     /// @notice Undoes one fill at its batch price: the pool takes back the `amountOut` it paid and returns the
     ///         `amountIn` it took, and on the fill's chain the input is again owed to the order rather than
     ///         held as inventory.
-    /// @dev Never reverts. If later batches already paid that input out of the chain's inventory, the
-    ///      inventory floors at zero and the gap is recorded as that chain's shortfall.
+    /// @dev Never reverts. If the chain already paid that input out again, its inventory runs out and the rest
+    ///      becomes the chain's deficit.
     function reverseFill(Data storage d, uint256 chain, bool isBuy, uint128 amountIn, uint128 amountOut) internal {
         (uint256 inAsset, uint256 outAsset) = isBuy ? (QUOTE, BASE) : (BASE, QUOTE);
         if (isBuy) {
@@ -88,15 +124,8 @@ library Ledger {
             d.reserveQuote = _add(d.reserveQuote, amountOut);
             d.reserveBase = _sub(d.reserveBase, amountIn);
         }
-        uint128[2] storage c = d.custody[chain];
-        c[outAsset] = _add(c[outAsset], amountOut);
-        uint128 held = c[inAsset];
-        if (held >= amountIn) {
-            c[inAsset] = held - amountIn;
-        } else {
-            c[inAsset] = 0;
-            d.shortfall[chain][inAsset] = _add(d.shortfall[chain][inAsset], amountIn - held);
-        }
+        credit(d, chain, outAsset, amountOut);
+        debit(d, chain, inAsset, amountIn);
     }
 
     function _ewma(uint128 avg, uint256 x) private pure returns (uint128) {

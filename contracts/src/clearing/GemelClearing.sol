@@ -262,8 +262,9 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///      price, then:
     ///      - `NotPending`: the order is gone on its chain (reclaimed); it closes.
     ///      - a refund that could not be paid: closes as stuck, never retried.
-    ///      - a fill whose payout failed: back to the queue, until its second failure closes it as stuck.
-    ///      - any other refusal: back to the queue for the next batch.
+    ///      - a refused fill (failed payout, too little custody, missed limit): back to the queue for the next
+    ///        batch, until its `MAX_PAYOUT_FAILURES`th refusal closes it as stuck. Too little custody also
+    ///        records that chain's shortfall of the asset the fill pays.
     ///      An item whose acknowledgement was handled first is closed the same way, with no retry.
     function _onFillSkipped(uint8 chain, uint64 orderId, uint64 settleId, uint8 reason) internal virtual {
         uint256 key = Book.keyOf(chain, orderId);
@@ -283,15 +284,16 @@ contract GemelClearing is AbstractReactive, ClearingState {
             _close(key, chain, orderId, false);
         } else if (flags & Book.REFUND != 0) {
             _close(key, chain, orderId, true);
-        } else if (reason == uint8(SkipReason.PayoutFailed)) {
+        } else {
+            if (reason == uint8(SkipReason.InsufficientCustody)) {
+                _ledger.noteShortfall(chain, r.isBuy ? Ledger.BASE : Ledger.QUOTE, r.minOut);
+            }
             if ((flags & Book.FAILS_MASK) / Book.FAIL_STEP + 1 >= MAX_PAYOUT_FAILURES) {
                 _close(key, chain, orderId, true);
             } else {
                 r.flags = flags + Book.FAIL_STEP;
                 _book.reopen(key);
             }
-        } else {
-            _book.reopen(key);
         }
     }
 
@@ -362,8 +364,10 @@ contract GemelClearing is AbstractReactive, ClearingState {
         }
         uint64 head = _book.head;
         (bool found, uint256 key) = _book.front(MAX_QUEUE_SCAN);
-        if (!found || _book.head - head > MAX_STALE_BEFORE_CLEAR) return;
+        uint256 skipped = _book.head - head;
+        if (!found || skipped > MAX_STALE_PER_STEP) return;
         if (block.number < uint256(_book.recs[key].arrivalBlock) + batchBlocks) return;
+        _staleBudget = MAX_STALE_PER_STEP - skipped;
         try this.clearStep() {
             if (consecutiveFailures != 0) consecutiveFailures = 0;
         } catch (bytes memory reason) {
@@ -380,6 +384,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     // The only external call is to this contract itself; `drainUntil` is read by the caller afterwards on purpose.
     // forge-lint: disable-next-item(reentrancy-events, reentrancy-no-eth)
     function _refundBook(uint64 endPos) internal {
+        _staleBudget = MAX_STALE_PER_STEP;
         try this.refundStep(endPos) {}
         catch (bytes memory reason) {
             emit ClearFailed(reason);
@@ -468,10 +473,14 @@ contract GemelClearing is AbstractReactive, ClearingState {
         return _book.get(chain, orderId);
     }
 
-    /// @notice What an order's current settlement pays it; 0 for a refund or when it is in none.
+    /// @notice What an order's settlement pays it, while that settlement stands (the order is Settling or Done);
+    ///         0 for a refund, an undone settlement or none.
     function settledOut(uint8 chain, uint64 orderId) external view returns (uint128) {
         Book.Rec storage r = _book.get(chain, orderId);
-        if (r.settleId == 0 || r.flags & Book.REFUND != 0) return 0;
+        uint8 state = r.state;
+        if ((state != Book.SETTLING && state != Book.DONE) || r.settleId == 0 || r.flags & Book.REFUND != 0) {
+            return 0;
+        }
         return r.minOut;
     }
 
@@ -501,6 +510,12 @@ contract GemelClearing is AbstractReactive, ClearingState {
     /// @notice How much of asset `a` `chain` was found missing to pay its batches.
     function shortfallOf(uint8 chain, Asset a) external view returns (uint256) {
         return _ledger.shortfall[chain][uint8(a)];
+    }
+
+    /// @notice How much of asset `a` `chain` owes: inventory it paid out that an undone fill took back. Whatever
+    ///         the chain takes in next repays it first. Across both chains, custody less deficit is the reserves.
+    function deficitOf(uint8 chain, Asset a) external view returns (uint256) {
+        return _ledger.deficit[chain][uint8(a)];
     }
 
     function sharesOf(address lp) external view returns (uint256) {

@@ -37,7 +37,7 @@ library Book {
 
     /// @notice `flags`: the order's current settlement item is a refund of its input, not a fill.
     uint8 internal constant REFUND = 1;
-    /// @notice `flags`: payouts of this order that its chain could not make, counted in bits 1–2.
+    /// @notice `flags`: fills of this order that its chain refused, counted in bits 1–2.
     uint8 internal constant FAIL_STEP = 2;
     uint8 internal constant FAILS_MASK = 6;
 
@@ -206,28 +206,32 @@ library Book {
         }
     }
 
-    /// @notice Takes up to `maxTake` open orders off the front of the queue, oldest first, looking at no more than
-    ///         `maxScan` entries and none at or past position `endPos`. It stops at the first open order that
-    ///         arrived in block `arrivedBefore` or later.
+    /// @notice Takes up to `maxTake` open orders off the front of the queue, oldest first, passing over at most
+    ///         `maxStale` closed entries and nothing at or past position `endPos`. It stops at the first open order
+    ///         that arrived in block `arrivedBefore` or later, and at a closed entry beyond its budget, which the
+    ///         next call passes over instead.
     /// @dev A taken order is still Open but has no queue entry: the caller must move it out of Open or `requeue`
     ///      it before its step ends.
-    function take(Data storage b, uint256 maxTake, uint256 maxScan, uint64 endPos, uint32 arrivedBefore)
+    function take(Data storage b, uint256 maxTake, uint256 maxStale, uint64 endPos, uint32 arrivedBefore)
         internal
         returns (uint256[] memory keys)
     {
         keys = new uint256[](maxTake);
         uint256 n = 0;
+        uint256 stale = 0;
         uint64 pos = b.head;
         uint64 end = b.tail;
         if (endPos < end) end = endPos;
-        for (uint256 scanned = 0; pos < end && n < maxTake && scanned < maxScan; ++scanned) {
+        for (; pos < end && n < maxTake; ++pos) {
             uint256 key = b.queue[pos / 3][pos % 3];
             Rec storage r = b.recs[key];
             if (r.state == OPEN) {
                 if (r.arrivalBlock >= arrivedBefore) break;
                 keys[n++] = key;
+            } else {
+                if (stale == maxStale) break;
+                ++stale;
             }
-            ++pos;
         }
         if (pos != b.head) b.head = pos;
         assembly ("memory-safe") {

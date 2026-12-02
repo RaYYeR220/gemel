@@ -128,7 +128,7 @@ contract ClearingEngine is ClearingState {
             _addItem(o, _refundCand(set[len - 1]), true);
             --budget;
         }
-        uint256[] memory keys = _book.take(budget, MAX_QUEUE_SCAN, endPos, type(uint32).max);
+        uint256[] memory keys = _book.take(budget, _staleBudget, endPos, type(uint32).max);
         for (uint256 i; i < keys.length; ++i) {
             _addItem(o, _refundCand(keys[i]), true);
         }
@@ -146,7 +146,7 @@ contract ClearingEngine is ClearingState {
         uint256 nr = set.length;
         // A Reactive block number fits 32 bits for well over a century.
         // forge-lint: disable-next-line(unsafe-typecast)
-        uint256[] memory open = _book.take(MAX_OPEN_PER_CLEAR, MAX_QUEUE_SCAN, type(uint64).max, uint32(block.number));
+        uint256[] memory open = _book.take(MAX_OPEN_PER_CLEAR, _staleBudget, type(uint64).max, uint32(block.number));
         cands = new Cand[](nr + open.length);
         uint256 j = 0;
         for (uint256 i = nr; i != 0;) {
@@ -198,19 +198,22 @@ contract ClearingEngine is ClearingState {
             return p;
         }
         uint256[4] memory free;
+        uint256[4] memory owed;
         for (uint256 i; i < 4; ++i) {
             free[i] = _ledger.custody[i >> 1][i & 1];
+            // A chain owes an asset only while it holds none of it.
+            if (free[i] == 0) owed[i] = _ledger.deficit[i >> 1][i & 1];
         }
 
         p.cleared = true;
         _clear(cands, rb, rq, p);
         (uint256[4] memory paid, uint256[4] memory paidIn) = _flows(cands);
         p.demand = paid;
-        if (_deferShort(cands, paid, paidIn, free)) {
+        if (_deferShort(cands, paid, paidIn, free, owed)) {
             _unfill(cands);
             _clear(cands, rb, rq, p);
             (paid, paidIn) = _flows(cands);
-            if (_noteShort(paid, paidIn, free)) {
+            if (_noteShort(paid, paidIn, free, owed)) {
                 // Still does not fit: everything waits for the inventory to arrive.
                 _unfill(cands);
                 _noTrade(p, rb, rq);
@@ -302,18 +305,23 @@ contract ClearingEngine is ClearingState {
         }
     }
 
-    /// @dev For each chain and asset whose payouts exceed its free custody plus what the batch pays in there,
-    ///      records the shortfall and makes that chain's largest such payouts wait until the rest fits.
+    /// @dev For each chain and asset whose payouts exceed its free custody plus what the batch pays in there, less
+    ///      any deficit the chain carries, records the shortfall and makes that chain's largest such payouts wait
+    ///      until the rest fits. A chain asked to pay out nothing of an asset is never short of it: what the batch
+    ///      pays in there only repays its deficit.
     /// @return short Whether any order was made to wait.
-    function _deferShort(Cand[] memory cands, uint256[4] memory paid, uint256[4] memory paidIn, uint256[4] memory free)
-        internal
-        returns (bool short)
-    {
+    function _deferShort(
+        Cand[] memory cands,
+        uint256[4] memory paid,
+        uint256[4] memory paidIn,
+        uint256[4] memory free,
+        uint256[4] memory owed
+    ) internal returns (bool short) {
         uint256 n = cands.length;
         for (uint256 i; i < 4; ++i) {
             uint256 room = free[i] + paidIn[i];
-            if (paid[i] <= room) continue;
-            uint256 need = paid[i] - room;
+            if (paid[i] == 0 || paid[i] + owed[i] <= room) continue;
+            uint256 need = paid[i] + owed[i] - room;
             _ledger.noteShortfall(i >> 1, i & 1, need);
             short = true;
             // casting to 'uint8' is safe because a flat index is below 4
@@ -340,14 +348,16 @@ contract ClearingEngine is ClearingState {
 
     /// @dev Records every shortfall left after the second clearing.
     /// @return short Whether any chain is still short.
-    function _noteShort(uint256[4] memory paid, uint256[4] memory paidIn, uint256[4] memory free)
-        internal
-        returns (bool short)
-    {
+    function _noteShort(
+        uint256[4] memory paid,
+        uint256[4] memory paidIn,
+        uint256[4] memory free,
+        uint256[4] memory owed
+    ) internal returns (bool short) {
         for (uint256 i; i < 4; ++i) {
             uint256 room = free[i] + paidIn[i];
-            if (paid[i] <= room) continue;
-            _ledger.noteShortfall(i >> 1, i & 1, paid[i] - room);
+            if (paid[i] == 0 || paid[i] + owed[i] <= room) continue;
+            _ledger.noteShortfall(i >> 1, i & 1, paid[i] + owed[i] - room);
             short = true;
         }
     }
