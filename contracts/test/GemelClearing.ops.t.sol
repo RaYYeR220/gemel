@@ -15,6 +15,7 @@ import {GemelClearing} from "../src/clearing/GemelClearing.sol";
 import {Outbox} from "../src/clearing/Outbox.sol";
 import {Operations} from "../src/clearing/Operations.sol";
 import {MockSystem, MockSystemLib, VmEtch} from "./utils/MockSystem.sol";
+import {MockTokenMessenger} from "./utils/MockTokenMessenger.sol";
 import {GemelClearingHarness} from "./utils/GemelClearingHarness.sol";
 import {GemelFixture} from "./utils/GemelFixture.sol";
 
@@ -96,6 +97,8 @@ contract GemelClearingOpsTest is GemelFixture {
     address internal usdcToken;
     /// @dev Order ids for `_staleEntries`, clear of every id the tests use.
     uint64 internal nextFiller = 5000;
+    /// @dev USDC `_serveNow` has minted into each chain's hook and not yet absorbed.
+    uint256[2] internal unabsorbed;
 
     function setUp() public {
         vm.warp(T0);
@@ -114,6 +117,8 @@ contract GemelClearingOpsTest is GemelFixture {
         vm.startPrank(owner);
         rc.configureChain(0, BASE_ID, hook0, messenger0);
         rc.configureChain(1, UNI_ID, hook1, messenger1);
+        rc.setUsdc(0, usdcToken);
+        rc.setUsdc(1, usdcToken);
         vm.stopPrank();
         maturity = rc.MATURITY_BLOCKS();
     }
@@ -232,6 +237,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(_calls().length, 0);
         _lpPaid(0, 1);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        _assertBooksBalance();
     }
 
     // ---------------------------------------------------------------- deposits
@@ -435,10 +441,10 @@ contract GemelClearingOpsTest is GemelFixture {
         (uint256 rb, uint256 rq) = rc.reserves();
 
         vm.expectEmit(address(rc));
-        emit IGemelClearing.WithdrawRejected(1, 1);
+        emit IGemelClearing.WithdrawRejected(0, 1, 1);
         _withdraw(0, 1, lp1, uint128(held + 1), 0, 0);
         vm.expectEmit(address(rc));
-        emit IGemelClearing.WithdrawRejected(2, 1);
+        emit IGemelClearing.WithdrawRejected(0, 2, 1);
         _withdraw(0, 2, lp2, 1, 0, 0);
 
         assertEq(rc.sharesOf(lp1), held);
@@ -474,6 +480,9 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(logs.length, 2);
         for (uint256 i; i < 2; ++i) {
             assertEq(logs[i].topics[0], IGemelClearing.WithdrawRejected.selector);
+            // Ids repeat across chains; the event says which chain refused.
+            assertEq(uint256(logs[i].topics[1]), i);
+            assertEq(uint256(logs[i].topics[2]), 1);
             assertEq(abi.decode(logs[i].data, (uint8)), 2);
         }
 
@@ -720,6 +729,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertGt(rc.shortfallOf(0, Asset.Base), 0);
         _ticks(2);
         assertEq(_only(_calls(), IGemelHook.teleportOut.selector).length, 0);
+        _assertBooksBalance();
     }
 
     function test_inventory_targetFollowsDemand_clamped() public {
@@ -741,6 +751,7 @@ contract GemelClearingOpsTest is GemelFixture {
         c = _calls();
         assertEq(c.length, 1);
         _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 2, 25e18 - 10e18);
+        _assertBooksBalance();
     }
 
     function test_teleportFailed_replansNewId() public {
@@ -864,6 +875,7 @@ contract GemelClearingOpsTest is GemelFixture {
         }
         assertEq(rc.lpPayoutOf(2).lp, address(0));
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_STUCK);
+        _assertBooksBalance();
     }
 
     // ---------------------------------------------------------------- scheduler
@@ -935,6 +947,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(c.length, 1);
         assertEq(c[0].selector, IGemelHook.settle.selector);
         assertEq(rc.orderOf(0, 20).state, Book.SETTLING);
+        _assertBooksBalance();
     }
 
     function test_scheduler_waitingOrdersDontStarveTheMove() public {
@@ -1078,10 +1091,11 @@ contract GemelClearingOpsTest is GemelFixture {
         _teleportedOut(1, tid, tAmount);
         _assertBooksBalance();
         // The USDC mint and its absorb land before the burn is reported.
-        _minted(0, bAmount - 3e6, 3e6);
+        uint128 cctpFee = bAmount / 10_000;
+        _minted(0, bAmount - cctpFee, cctpFee);
         _tick();
-        _calls();
-        _absorbed(0, bid, bAmount - 3e6);
+        _assertAbsorb(_calls()[0], 0, bid);
+        _absorbed(0, bid, bAmount - cctpFee);
         _assertBooksBalance();
         _ticks(maturity);
         _calls();
@@ -1208,7 +1222,7 @@ contract GemelClearingOpsTest is GemelFixture {
         used = _meteredReact(_hookLog(mq.from, USDC_BRIDGED_OUT, mq.id, 0, abi.encode(mq.amount)));
         emit log_named_uint("UsdcBridgedOut", used);
         assertLt(used, 750_000);
-        used = _meteredReact(_mintLog(mq.to, mq.amount - 1e6, 1e6));
+        used = _meteredReact(_mintLog(mq.to, mq.amount - mq.amount / 10_000, mq.amount / 10_000));
         emit log_named_uint("MintAndWithdraw", used);
         assertLt(used, 750_000);
         _ticks(maturity);
@@ -1216,7 +1230,7 @@ contract GemelClearingOpsTest is GemelFixture {
         used = _meteredReact(_hookLog(mb.to, TELEPORTED_IN, mb.id, 0, abi.encode(mb.amount)));
         emit log_named_uint("TeleportedIn", used);
         assertLt(used, 750_000);
-        used = _meteredReact(_hookLog(mq.to, USDC_ABSORBED, mq.id, 0, abi.encode(mq.amount - 1e6)));
+        used = _meteredReact(_hookLog(mq.to, USDC_ABSORBED, mq.id, 0, abi.encode(mq.amount - mq.amount / 10_000)));
         emit log_named_uint("UsdcAbsorbed", used);
         assertLt(used, 750_000);
 
@@ -1361,9 +1375,372 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBridge(_calls()[0], 0, 1, 4e6);
     }
 
-    function test_stuckAbsorb_rebindsSameMove() public {
+    // ---------------------------------------------------------------- review regressions
+
+    /// @dev A Stuck absorb for the move, sent once more by the owner, lands the move exactly once; the hook's
+    ///      later replay of the same receipt and a fresh absorb after it each count only what they add.
+    function test_stuckAbsorb_lateLandingCountedOnce() public {
+        uint128 amount = _stuckUsdcAbsorb();
+        uint128 fee = 8e6;
+
+        vm.prank(owner);
+        rc.retryStuck(Outbox.ABSORB, 1);
+        _assertAbsorb(_calls()[0], 1, 1);
+        _absorbed(1, 1, amount - fee);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ - fee);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.moveOf(Asset.Quote).phase, 0);
+        assertEq(rc.custodyOf(1, Asset.Quote), 20_000e6 + amount - fee);
+        _assertBooksBalance();
+
+        // A later mint is absorbed under a fresh id; a replay of the old receipt changes nothing.
+        _minted(1, 1e6, 0);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 2);
+        _absorbed(1, 1, amount - fee);
+        _absorbed(1, 2, 1e6);
+        (, rq) = rc.reserves();
+        assertEq(rq, RQ - fee + 1e6);
+        assertEq(rc.custodyOf(1, Asset.Quote), 20_000e6 + amount - fee + 1e6);
+        _assertBooksBalance();
+    }
+
+    /// @dev The Stuck absorb never ran. A later absorb takes the hook's whole balance, the move's USDC with it,
+    ///      and lands the move; the old absorb, when it finally runs, finds nothing and adds nothing.
+    function test_stuckAbsorb_sweptByLaterAbsorb_landsOnce() public {
+        uint128 amount = _stuckUsdcAbsorb();
+        uint128 fee = 8e6;
+
+        _minted(1, 2e6, 0);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 2);
+        _absorbed(1, 2, amount - fee + 2e6);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ - fee + 2e6);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.moveOf(Asset.Quote).phase, 0);
+        _assertBooksBalance();
+
+        vm.prank(owner);
+        rc.retryStuck(Outbox.ABSORB, 1);
+        _calls();
+        _absorbed(1, 1, 0);
+        (, uint256 rq2) = rc.reserves();
+        assertEq(rq2, rq);
+        assertEq(rc.custodyOf(1, Asset.Quote), 20_000e6 + amount - fee + 2e6);
+        _assertBooksBalance();
+    }
+
+    /// @dev Anyone can relay a CCTP transfer into a hook. Only the move's own mint (that lane's USDC, the burned
+    ///      amount in gross, a fee within its `maxFee`) is taken for the move; others are gifts or dust.
+    function test_mintNotTheMovesOwn_cannotLandIt() public {
         rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
         uint128 amount = HALF_Q - 20_000e6;
+        uint128 fee = 8e6;
+        _tick();
+        _calls();
+
+        // Dust, before and after the burn is reported, and the right gross in another token: nothing to absorb.
+        _minted(1, 1, 0);
+        _bridgedOut(0, 1, amount);
+        _minted(1, 1, 0);
+        _react(
+            _log(
+                UNI_ID,
+                messenger1,
+                MINT_AND_WITHDRAW,
+                uint160(hook1),
+                uint160(makeAddr("eurc")),
+                abi.encode(amount - fee, fee)
+            )
+        );
+        // The right token and net amount, but a fee beyond the move's `maxFee`: not the move's own either.
+        _minted(1, amount - 20e6, 20e6);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 2);
+        assertEq(rc.moveOf(Asset.Quote).flags & Operations.MINTED, 0);
+
+        // That absorb ran before the move's mint and took the third party's USDC: a gift to the pool. The move
+        // is still in flight, and no second move goes out.
+        _absorbed(1, 2, amount - 20e6 + 2);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ + amount - 20e6 + 2);
+        assertEq(rc.inFlightOf(Asset.Quote), amount);
+        assertEq(rc.moveOf(Asset.Quote).phase, Operations.MOVE_BURNED);
+        _assertBooksBalance();
+        _ticks(3);
+        assertEq(_calls().length, 0);
+
+        // The move's own mint binds it; its absorb lands it.
+        _minted(1, amount - fee, fee);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 1);
+        _absorbed(1, 1, amount - fee);
+        (, rq) = rc.reserves();
+        assertEq(rq, RQ + amount - 20e6 + 2 - fee);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.moveOf(Asset.Quote).phase, 0);
+        _assertBooksBalance();
+    }
+
+    /// @dev A chain found short of an asset still sends what it holds beyond that need, so an old shortfall
+    ///      cannot hold back a payout owed on the other chain.
+    function test_shortSource_stillSendsItsSpare() public {
+        _seedLp(1);
+        rc.setShortfall(1, Asset.Base, 0.5e18);
+        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
+        uint256 owed = rc.deficitOf(0, Asset.Base);
+        assertGt(owed, 0);
+
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        (, uint64 id, uint128 amount) = abi.decode(_args(c[0].payload), (address, uint64, uint128));
+        assertEq(c[0].selector, IGemelHook.teleportOut.selector);
+        assertEq(c[0].chain, 1);
+        assertEq(id, 1);
+        assertGe(amount, owed);
+        assertLe(amount, SEED_B - 0.5e18);
+        // Acting on gETH answered both chains' shortfalls of it.
+        assertEq(rc.shortfallOf(1, Asset.Base), 0);
+
+        _serve(4 * maturity, [false, false]);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.deficitOf(0, Asset.Base) + rc.deficitOf(0, Asset.Quote), 0);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    function test_bothShort_moveStillPlanned() public {
+        rc.seedPool(RB, RQ, 10e18, HALF_Q, 90e18, HALF_Q);
+        rc.setShortfall(0, Asset.Base, 1e18);
+        rc.setShortfall(1, Asset.Base, 1e18);
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        // Base gets up to its target; Unichain keeps what it is short.
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 40e18);
+        assertEq(rc.shortfallOf(0, Asset.Base), 0);
+        assertEq(rc.shortfallOf(1, Asset.Base), 0);
+        _assertBooksBalance();
+    }
+
+    /// @dev A payout waiting on a move whose callbacks went Stuck has nothing for a tick to do: Cron1 goes off.
+    ///      The owner's retry brings the move, and with it the payout, back.
+    function test_stuckMove_letsCronDrop_untilRetried() public {
+        _seedLp(1);
+        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
+        // Unichain's hook answers nothing: both moves out of it go Stuck.
+        _serve(rc.ACK_TIMEOUT_BLOCKS() * (2 + rc.MAX_RESENDS()), [false, true]);
+        assertEq(rc.outboxOf(Outbox.TELEPORT_OUT, 1).attempts & Outbox.STUCK, Outbox.STUCK);
+        assertEq(rc.outboxOf(Outbox.BRIDGE_OUT, 2).attempts & Outbox.STUCK, Outbox.STUCK);
+        assertEq(rc.outboxLive(), 0);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
+        assertFalse(rc.cronActive());
+        _ticks(5);
+        assertFalse(rc.cronActive());
+
+        vm.startPrank(owner);
+        rc.retryStuck(Outbox.TELEPORT_OUT, 1);
+        rc.retryStuck(Outbox.BRIDGE_OUT, 2);
+        vm.stopPrank();
+        _serveNow([false, false]);
+        _serve(4 * maturity, [false, false]);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    /// @dev A move burned on one chain whose landing never comes is written off by the owner; if it lands after
+    ///      all, it is found inventory again.
+    function test_abortMove_writesOffInFlight_lateLandingRecovered() public {
+        rc.seedPool(RB, RQ, 10e18, 180_000e6, 90e18, 20_000e6);
+        _tick();
+        _tick();
+        _calls();
+        vm.expectRevert(Operations.NotInFlight.selector);
+        vm.prank(owner);
+        rc.abortMove(Asset.Base);
+
+        // gETH: burned on Unichain, its teleportIn to Base never answered.
+        _teleportedOut(1, 1, 40e18);
+        _ticks(maturity);
+        assertEq(_only(_calls(), IGemelHook.teleportIn.selector).length, 1);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.prank(alice);
+        rc.abortMove(Asset.Base);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.MoveAborted(uint8(Asset.Base), 1, 40e18);
+        vm.prank(owner);
+        rc.abortMove(Asset.Base);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        assertEq(rb, RB - 40e18);
+        assertEq(rc.inFlightOf(Asset.Base), 0);
+        assertEq(rc.moveOf(Asset.Base).phase, 0);
+        assertEq(rc.outboxOf(Outbox.TELEPORT_IN, 1).attempts & Outbox.STUCK, Outbox.STUCK);
+        _assertBooksBalance();
+
+        // USDC: burned on Base, CCTP's mint never seen.
+        _bridgedOut(0, 2, 80_000e6);
+        vm.prank(owner);
+        rc.abortMove(Asset.Quote);
+        (, rq) = rc.reserves();
+        assertEq(rq, RQ - 80_000e6);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.outboxLive(), 0);
+        _assertBooksBalance();
+        // The written-off teleportIn is not sent again.
+        _ticks(rc.ACK_TIMEOUT_BLOCKS() + 1);
+        assertEq(_only(_calls(), IGemelHook.teleportIn.selector).length, 0);
+
+        // Both land after all: credited back as found inventory.
+        _teleportedIn(0, 1, 40e18);
+        uint256 fee = 8e6;
+        _minted(1, 80_000e6 - fee, fee);
+        _ticks(1);
+        Call[] memory c = _only(_calls(), IGemelHook.absorbUsdc.selector);
+        assertEq(c.length, 1);
+        (, uint64 aid) = abi.decode(_args(c[0].payload), (address, uint64));
+        _absorbed(1, aid, 80_000e6 - fee);
+        (rb, rq) = rc.reserves();
+        assertEq(rb, RB);
+        assertEq(rq, RQ - fee);
+        _assertBooksBalance();
+    }
+
+    /// @dev Payouts acknowledged at the front of the line let the next one through: a payout beyond the ones a
+    ///      tick looks at still keeps Cron1 on once those are paid.
+    function test_paidPayouts_letTheNextOneThrough() public {
+        _seedLp(1);
+        uint128 slice = uint128(rc.sharesOf(lp1) / 20);
+        for (uint64 id = 1; id <= 5; ++id) {
+            _withdraw(0, id, lp1, slice, 0, 0);
+        }
+        // One payout a tick; the fifth is beyond the four a tick looks at while those wait for their answers.
+        _ticks(5);
+        Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 4);
+        assertEq(rc.lpPayoutOf(5).state, Operations.LP_QUEUED);
+        for (uint64 id = 1; id <= 4; ++id) {
+            _lpPaid(0, id);
+        }
+        assertEq(rc.outboxLive(), 0);
+        assertTrue(rc.cronActive());
+        _tick();
+        c = _calls();
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 0, 5, lp1, rc.lpPayoutOf(5).baseAmount, rc.lpPayoutOf(5).quoteAmount);
+        _lpPaid(0, 5);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    function test_ownerSettings_usdcAndShortfall() public {
+        GemelClearingHarness fresh = new GemelClearingHarness(owner);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.prank(alice);
+        fresh.setUsdc(0, usdcToken);
+        vm.startPrank(owner);
+        vm.expectRevert(GemelClearing.BadChainIndex.selector);
+        fresh.setUsdc(2, usdcToken);
+        vm.expectRevert(GemelClearing.ZeroAddress.selector);
+        fresh.setUsdc(0, address(0));
+        vm.expectEmit(address(fresh));
+        emit GemelClearing.UsdcSet(0, usdcToken);
+        fresh.setUsdc(0, usdcToken);
+        assertEq(fresh.usdcOf(0), usdcToken);
+        vm.expectRevert(Operations.UsdcAlreadySet.selector);
+        fresh.setUsdc(0, usdcToken);
+        vm.stopPrank();
+
+        rc.setShortfall(0, Asset.Quote, 5e6);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.prank(alice);
+        rc.clearShortfall(0, Asset.Quote);
+        vm.startPrank(owner);
+        vm.expectRevert(GemelClearing.BadChainIndex.selector);
+        rc.clearShortfall(2, Asset.Quote);
+        vm.expectEmit(address(rc));
+        emit GemelClearing.ShortfallCleared(0, Asset.Quote);
+        rc.clearShortfall(0, Asset.Quote);
+        vm.stopPrank();
+        assertEq(rc.shortfallOf(0, Asset.Quote), 0);
+    }
+
+    /// @dev No USDC moves until both lanes' USDC is known: a CCTP mint could never be recognised.
+    function test_noUsdcMoveBeforeUsdcSet() public {
+        GemelClearingHarness fresh = new GemelClearingHarness(owner);
+        vm.startPrank(owner);
+        fresh.configureChain(0, BASE_ID, hook0, messenger0);
+        fresh.configureChain(1, UNI_ID, hook1, messenger1);
+        vm.stopPrank();
+        rc = fresh;
+        rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
+        _ticks(3);
+        assertEq(_calls().length, 0);
+        vm.startPrank(owner);
+        rc.setUsdc(0, usdcToken);
+        rc.setUsdc(1, usdcToken);
+        vm.stopPrank();
+        _tick();
+        _assertBridge(_calls()[0], 0, 1, 80_000e6);
+    }
+
+    /// @dev The clearing contract against two real hooks: a deposit on Base, the inventory spread to Unichain, a
+    ///      withdrawal on Unichain larger than Unichain holds. At every rest point each hook's free custody (custody
+    ///      less what pending orders are owed) is exactly what the clearing contract counts for that chain.
+    function test_mirrorMatchesHooks_throughLpAndMoves() public {
+        GemelClearingHarness live = new GemelClearingHarness(owner);
+        GemelChain memory a = _deployChain(0, address(live), 10);
+        GemelChain memory b = _deployChain(1, address(live), 6);
+        a.hook.setRemoteHook(address(b.hook));
+        b.hook.setRemoteHook(address(a.hook));
+        vm.startPrank(owner);
+        live.configureChain(0, BASE_ID, address(a.hook), address(a.messenger));
+        live.configureChain(1, UNI_ID, address(b.hook), address(b.messenger));
+        live.setUsdc(0, address(a.usdc));
+        live.setUsdc(1, address(b.usdc));
+        vm.stopPrank();
+        rc = live;
+        GemelChain[2] memory ch = [a, b];
+        vm.recordLogs();
+
+        a.gEth.ownerMint(lp1, 10e18);
+        a.usdc.mint(lp1, 20_000e6);
+        vm.startPrank(lp1);
+        a.gEth.approve(address(a.hook), type(uint256).max);
+        a.usdc.approve(address(a.hook), type(uint256).max);
+        a.hook.deposit(10e18, 20_000e6);
+        vm.stopPrank();
+        _pump(ch, 6 * maturity);
+        assertGt(rc.sharesOf(lp1), 0);
+        // The policy spread the inventory to Unichain: half the gETH, half the USDC less CCTP's fee.
+        assertEq(rc.custodyOf(1, Asset.Base), 5e18);
+        assertGt(rc.custodyOf(1, Asset.Quote), 9_990e6);
+        _assertMirror(ch);
+
+        uint256 t = rc.totalShares();
+        uint128 shares = uint128(rc.sharesOf(lp1) * 9 / 10);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        uint256 outB = FullMath.mulDiv(rb, shares, t);
+        uint256 outQ = FullMath.mulDiv(rq, shares, t);
+        vm.prank(lp1);
+        b.hook.requestWithdraw(shares, 0, 0);
+        _pump(ch, 6 * maturity);
+        assertEq(b.gEth.balanceOf(lp1), outB);
+        assertEq(b.usdc.balanceOf(lp1), outQ);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.outboxLive(), 0);
+        _assertMirror(ch);
+    }
+
+    // ---------------------------------------------------------------- review helpers
+
+    /// @dev A USDC move to Unichain, burned and minted, whose absorb goes Stuck unanswered.
+    function _stuckUsdcAbsorb() internal returns (uint128 amount) {
+        rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
+        amount = HALF_Q - 20_000e6;
         uint128 fee = 8e6;
         _tick();
         _calls();
@@ -1371,28 +1748,104 @@ contract GemelClearingOpsTest is GemelFixture {
         _minted(1, amount - fee, fee);
         _tick();
         _assertAbsorb(_calls()[0], 1, 1);
-
-        // The absorb is never acknowledged: three resends, then Stuck.
-        uint256 timeout = rc.ACK_TIMEOUT_BLOCKS();
-        _ticks(timeout * (1 + rc.MAX_RESENDS()));
+        _ticks(rc.ACK_TIMEOUT_BLOCKS() * (1 + rc.MAX_RESENDS()));
         assertEq(_only(_calls(), IGemelHook.absorbUsdc.selector).length, rc.MAX_RESENDS());
         assertEq(rc.outboxOf(Outbox.ABSORB, 1).attempts & Outbox.STUCK, Outbox.STUCK);
         assertEq(rc.outboxLive(), 0);
         assertEq(rc.inFlightOf(Asset.Quote), amount);
+    }
 
-        // The next mint there asks again for the same move, under its id, rather than taking its USDC as a gift.
-        _minted(1, 1e6, 0);
-        _tick();
-        _assertAbsorb(_calls()[0], 1, 1);
-        assertEq(rc.outboxOf(Outbox.ABSORB, 1).attempts, 1);
-        assertEq(rc.outboxLive(), 1);
-        _absorbed(1, 1, amount - fee + 1e6);
-        assertEq(rc.inFlightOf(Asset.Quote), 0);
-        assertEq(rc.moveOf(Asset.Quote).phase, 0);
-        (, uint256 rq) = rc.reserves();
-        assertEq(rq, RQ - fee + 1e6);
-        assertEq(rc.custodyOf(1, Asset.Quote), 20_000e6 + amount - fee + 1e6);
-        assertEq(rc.outboxLive(), 0);
+    /// @dev Ticks `n` times, answering every callback as a healthy pair of hooks would; see `_serveNow`.
+    function _serve(uint256 n, bool[2] memory down) internal {
+        for (uint256 i; i < n; ++i) {
+            _tick();
+            _serveNow(down);
+        }
+    }
+
+    /// @dev Answers every queued callback as a healthy hook would: burns, mints, CCTP's mint on the other chain at
+    ///      1 bps, absorbs of all that was minted there, payouts, settlements. A chain marked down answers nothing.
+    function _serveNow(bool[2] memory down) internal {
+        Call[] memory c = _calls();
+        for (uint256 j; j < c.length; ++j) {
+            uint8 chain = c[j].chain;
+            if (down[chain]) continue;
+            bytes4 sel = c[j].selector;
+            bytes memory args = _args(c[j].payload);
+            if (sel == IGemelHook.teleportOut.selector) {
+                (, uint64 id, uint128 amount) = abi.decode(args, (address, uint64, uint128));
+                _teleportedOut(chain, id, amount);
+            } else if (sel == IGemelHook.teleportIn.selector) {
+                (, uint64 id, uint128 amount) = abi.decode(args, (address, uint64, uint128));
+                _teleportedIn(chain, id, amount);
+            } else if (sel == IGemelHook.bridgeUsdcOut.selector) {
+                (, uint64 id, uint128 amount,) = abi.decode(args, (address, uint64, uint128, uint128));
+                _bridgedOut(chain, id, amount);
+                uint256 fee = amount / 10_000;
+                unabsorbed[1 - chain] += amount - fee;
+                _minted(1 - chain, amount - fee, fee);
+            } else if (sel == IGemelHook.absorbUsdc.selector) {
+                (, uint64 id) = abi.decode(args, (address, uint64));
+                uint256 all = unabsorbed[chain];
+                unabsorbed[chain] = 0;
+                _absorbed(chain, id, all);
+            } else if (sel == IGemelHook.payLp.selector) {
+                (, uint64 opId,,,) = abi.decode(args, (address, uint64, address, uint128, uint128));
+                _lpPaid(chain, opId);
+            } else if (sel == IGemelHook.settle.selector) {
+                (, uint64 settleId,,,) = abi.decode(args, (address, uint64, uint64, uint256, Fill[]));
+                _ack(chain, settleId);
+            }
+        }
+    }
+
+    /// @dev Runs the two real hooks and the clearing contract together for `rounds` Reactive blocks: hook and
+    ///      messenger logs become reactions, callbacks are delivered through each chain's proxy, and a CCTP burn
+    ///      is minted on the other chain at 1 bps.
+    function _pump(GemelChain[2] memory ch, uint256 rounds) internal {
+        for (uint256 r; r < rounds; ++r) {
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 i; i < logs.length; ++i) {
+                Vm.Log memory g = logs[i];
+                for (uint8 c; c < 2; ++c) {
+                    bool fromHook = g.emitter == address(ch[c].hook);
+                    bool fromMessenger = g.emitter == address(ch[c].messenger);
+                    if (!fromHook && !fromMessenger) continue;
+                    if (fromMessenger && g.topics[0] == MockTokenMessenger.DepositForBurn.selector) {
+                        (uint256 burned) = abi.decode(g.data, (uint256));
+                        ch[1 - c].messenger.mintTo(address(ch[1 - c].hook), burned, burned / 10_000);
+                        continue;
+                    }
+                    if (fromMessenger && g.topics[0] != bytes32(MINT_AND_WITHDRAW)) continue;
+                    _react(
+                        _log(
+                            _chainId(c),
+                            g.emitter,
+                            uint256(g.topics[0]),
+                            g.topics.length > 1 ? uint256(g.topics[1]) : 0,
+                            g.topics.length > 2 ? uint256(g.topics[2]) : 0,
+                            g.data
+                        )
+                    );
+                }
+            }
+            ISystemContract.CallbackConfiguration_V_1_0[] memory q = sys.drain();
+            for (uint256 i; i < q.length; ++i) {
+                GemelChain memory to = ch[q[i].chainId == BASE_ID ? 0 : 1];
+                assertTrue(to.proxy.deliver(address(to.hook), q[i].payload, address(rc), q[i].gasLimit));
+            }
+            _tick();
+        }
+    }
+
+    /// @dev Each hook's free custody of each asset equals the clearing contract's count for that chain.
+    function _assertMirror(GemelChain[2] memory ch) internal view {
+        for (uint8 c; c < 2; ++c) {
+            for (uint8 a; a < 2; ++a) {
+                uint256 free = ch[c].hook.custody(Asset(a)) - ch[c].hook.owed(Asset(a));
+                assertEq(free + rc.deficitOf(c, Asset(a)), rc.custodyOf(c, Asset(a)), "hook free custody != mirror");
+            }
+        }
         _assertBooksBalance();
     }
 

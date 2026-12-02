@@ -53,4 +53,9 @@ contract GemelClearingHarness is GemelClearing {
     function setOrderStreak(uint8 streak) external {
         _outbox.orderStreak = streak;
     }
+
+    /// @notice Records that `chain` was found short of asset `a`, as a batch that could not pay would.
+    function setShortfall(uint8 chain, Asset a, uint128 value) external {
+        _ledger.shortfall[chain][uint8(a)] = value;
+    }
 }

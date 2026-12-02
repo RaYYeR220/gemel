@@ -34,6 +34,8 @@ library Operations {
     using Outbox for Outbox.Data;
 
     error NotStuck();
+    error NotInFlight();
+    error UsdcAlreadySet();
 
     /// @notice A deposit, keyed by its chain and the hook's deposit id.
     struct Deposit {
@@ -90,6 +92,9 @@ library Operations {
         mapping(uint64 opId => LpOp) lpOps;
         /// @dev Withdraw request (by chain and the hook's id) to the payout it became, or `REJECTED`.
         mapping(uint256 key => uint64) withdrawals;
+        /// @dev Per chain, the USDC its CCTP messenger mints. Mints of anything else are ignored, and no USDC
+        ///      moves until both are set.
+        address[2] usdc;
     }
 
     uint8 internal constant DEPOSIT_PENDING = 1;
@@ -109,10 +114,13 @@ library Operations {
     /// @notice gETH: `teleportIn` sent.
     uint8 internal constant MOVE_LANDING = 3;
 
-    /// @notice A USDC move an absorb was requested for, under the move's id.
+    /// @notice A USDC move an absorb was requested for, under the move's id. It is never bound twice.
     uint8 internal constant BOUND = 1;
-    /// @notice A USDC move whose absorb landed before its burn was reported.
+    /// @notice A USDC move whose USDC landed before its burn was reported.
     uint8 internal constant ABSORBED = 2;
+    /// @notice A USDC move whose own CCTP mint was seen: the right token, the burned amount in gross, a fee within
+    ///         its `maxFee`. Only then is an absorb bound to it.
+    uint8 internal constant MINTED = 4;
 
     /// @dev `wake` bits: bit `chain` asks for an absorb on that chain; this one, a matured burn's teleportIn.
     uint8 internal constant WAKE_TELEPORT_IN = 4;
@@ -145,6 +153,11 @@ library Operations {
     uint256 internal constant MIN_FREE_ABSORB = 1e6;
 
     ISystemContract private constant SYSTEM = ISystemContract(payable(0x8888888888888888888888888888888888888888));
+    /// @dev Reactive's wildcard topic.
+    uint256 private constant IGNORE = 0xa65f96fc951c35ead38878e0f0b7a3c744a6f5ccc1476b313353ce31712313ad;
+    /// @dev CCTP v2 `MintAndWithdraw(address indexed mintRecipient, uint256 amount, address indexed mintToken,
+    ///      uint256 feeCollected)`.
+    uint256 private constant MINT_AND_WITHDRAW = 0x50c55e915134d457debfa58eb6f4342956f8b0616d51a89a3659360178e1ab63;
 
     function init(Data storage s) internal {
         s.depositHead = 1;
@@ -156,9 +169,36 @@ library Operations {
         s.bridgeFeeFlat = 70_000;
     }
 
-    /// @notice Whether a deposit, an LP payout or a step of a move needs a tick.
-    function pending(Data storage s) internal view returns (bool) {
+    /// @notice Whether a deposit, a queued LP payout or a step of a move is waiting, from one slot. Cheap, and on
+    ///         the generous side: a queued payout may be unable to move on yet (see `payoutsCanMove`).
+    function waiting(Data storage s) internal view returns (bool) {
         return s.depositHead != s.depositTail || s.lpQueued != 0 || s.wake != 0;
+    }
+
+    /// @notice Whether a deposit or a step of a move needs a tick. Queued LP payouts are checked apart, by
+    ///         `payoutsCanMove`.
+    function due(Data storage s) internal view returns (bool) {
+        return s.depositHead != s.depositTail || s.wake != 0;
+    }
+
+    /// @notice Whether a tick can move a queued LP payout on: its chain covers it now, or a move that would repay
+    ///         what its chain owes can be planned (if only after an aborted move's pause). A payout waiting on a
+    ///         move already under way, or on inventory no chain can spare, needs no tick: whatever changes that
+    ///         arrives in a reaction of its own.
+    function payoutsCanMove(Data storage s, Ledger.Data storage l) external view returns (bool) {
+        uint64 id = s.lpHead;
+        uint64 end = s.nextLpOp;
+        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
+            LpOp storage op = s.lpOps[id++];
+            if (op.state != LP_QUEUED) continue;
+            if (_covered(l, op)) return true;
+            uint128[2] storage owed = l.deficit[op.chain];
+            if (op.baseAmount != 0 && owed[Ledger.BASE] != 0 && _canStart(s, l, Ledger.BASE, op.chain)) return true;
+            if (op.quoteAmount != 0 && owed[Ledger.QUOTE] != 0 && _canStart(s, l, Ledger.QUOTE, op.chain)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// @notice What is burned on one chain and not yet credited on the other.
@@ -209,7 +249,7 @@ library Operations {
         uint256 held = l.shares[lp];
         if (shares == 0 || held < shares) {
             s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(withdrawId, 1);
+            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 1);
             return;
         }
         uint256 total = l.totalShares;
@@ -217,7 +257,7 @@ library Operations {
         uint256 quoteAmount = FullMath.mulDiv(l.reserveQuote, shares, total);
         if (baseAmount < minBase || quoteAmount < minQuote || baseAmount + quoteAmount == 0) {
             s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(withdrawId, 2);
+            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 2);
             return;
         }
         l.shares[lp] = held - shares;
@@ -233,6 +273,7 @@ library Operations {
     function onLpPaid(Data storage s, Outbox.Data storage o, uint8 chain, uint64 opId) external {
         if (!_ack(o, Outbox.PAY_LP, opId, chain)) return;
         s.lpOps[opId].state = LP_PAID;
+        _advanceLpHead(s);
     }
 
     // ---------------------------------------------------------------- inventory events
@@ -269,17 +310,21 @@ library Operations {
         uint128 amount
     ) external {
         if (!_ack(o, Outbox.TELEPORT_IN, id, chain)) return;
-        Move storage m = s.moves[Ledger.BASE];
-        if (m.id != id || m.phase != MOVE_LANDING) return;
         l.credit(chain, Ledger.BASE, amount);
-        _landed(s, l, Ledger.BASE, chain);
+        Move storage m = s.moves[Ledger.BASE];
+        if (m.id == id && m.phase == MOVE_LANDING) {
+            _landed(s, l, Ledger.BASE, chain);
+        } else {
+            // A move written off with `abort` landed after all: found inventory, the pool's again.
+            l.addReserves(int256(uint256(amount)), 0);
+        }
     }
 
     /// @notice The sending chain refused the teleport and burned nothing: the move is dropped, to be planned again
     ///         later under a new id.
     function onTeleportFailed(Data storage s, Outbox.Data storage o, uint8 chain, uint64 id) external {
         if (!_ack(o, Outbox.TELEPORT_OUT, id, chain)) return;
-        _abort(s, Ledger.BASE, id);
+        _abort(s, Ledger.BASE, id, MOVE_SENT);
     }
 
     /// @notice The USDC is burned on the sending chain for CCTP. It leaves that chain's books and is in flight
@@ -310,22 +355,38 @@ library Operations {
     ///         planned again later under a new id.
     function onBridgeFailed(Data storage s, Outbox.Data storage o, uint8 chain, uint64 id) external {
         if (!_ack(o, Outbox.BRIDGE_OUT, id, chain)) return;
-        _abort(s, Ledger.QUOTE, id);
+        _abort(s, Ledger.QUOTE, id, MOVE_SENT);
     }
 
-    /// @notice CCTP minted USDC into `chain`'s hook. The mint carries no id: it is absorbed for the USDC move
-    ///         headed there, if there is one, or on its own if it is worth an absorb.
-    function onUsdcMinted(Data storage s, uint8 chain, uint256 amount) external {
+    /// @notice CCTP minted `amount` USDC (net of `fee`) into `chain`'s hook. The mint carries no id. It is the
+    ///         move's own mint only if it is that lane's USDC, its gross is exactly what the move burned and its fee
+    ///         is within the move's `maxFee`; anyone can relay a CCTP transfer to the hook, so nothing else is
+    ///         taken for the move. Any other mint of at least `MIN_FREE_ABSORB` is absorbed on its own; smaller
+    ///         ones wait for the next absorb.
+    function onUsdcMinted(Data storage s, uint8 chain, address token, uint256 amount, uint256 fee) external {
+        if (token == address(0) || token != s.usdc[chain]) return;
         Move storage m = s.moves[Ledger.QUOTE];
-        bool ours = m.phase != MOVE_NONE && m.to == chain && m.flags & BOUND == 0;
+        uint8 flags = m.flags;
+        if (
+            m.phase != MOVE_NONE && m.to == chain && flags & (MINTED | ABSORBED) == 0 && amount + fee == m.amount
+                && fee <= _maxFee(s, m.amount)
+        ) {
+            m.flags = flags | MINTED;
+        } else if (amount < MIN_FREE_ABSORB) {
+            return;
+        }
         // casting to 'uint8' is safe because a chain index is 0 or 1
         // forge-lint: disable-next-line(unsafe-typecast)
-        if (ours || amount >= MIN_FREE_ABSORB) s.wake |= uint8(1 << chain);
+        s.wake |= uint8(1 << chain);
     }
 
-    /// @notice The hook absorbed `amount` USDC: the authoritative credit to its chain. For the move it was
-    ///         requested for, what CCTP kept on the way comes out of the pool's USDC reserve; any other USDC that
-    ///         arrives this way is added to it.
+    /// @notice The hook absorbed `amount` USDC, its whole balance: the authoritative credit to its chain. It holds
+    ///         the USDC move headed there when it was requested for that move (same id; move and absorb ids share
+    ///         one counter), or when the move's own mint was seen and this absorb took at least the burn less its
+    ///         `maxFee`, as an absorb that ran after the mint does. Then the move lands, once: what CCTP kept on the
+    ///         way comes out of the pool's USDC reserve. Any other USDC arriving this way is added to the reserve.
+    ///         Every unit absorbed is credited once and every unit burned taken off once, in any order, so a Stuck
+    ///         absorb that lands late, or is sent again, still lands the move exactly once.
     function onUsdcAbsorbed(
         Data storage s,
         Ledger.Data storage l,
@@ -338,13 +399,17 @@ library Operations {
         if (s.absorbing[chain] == id) s.absorbing[chain] = 0;
         l.credit(chain, Ledger.QUOTE, amount);
         Move storage m = s.moves[Ledger.QUOTE];
-        if (m.id == id && m.flags & BOUND != 0) {
+        uint8 flags = m.flags;
+        if (
+            m.phase != MOVE_NONE && m.to == chain && flags & ABSORBED == 0
+                && (m.id == id || (flags & MINTED != 0 && uint256(amount) + _maxFee(s, m.amount) >= m.amount))
+        ) {
             if (m.phase == MOVE_BURNED) {
                 l.addReserves(0, int256(uint256(amount)) - int256(uint256(m.amount)));
                 _landed(s, l, Ledger.QUOTE, chain);
                 return;
             }
-            m.flags |= ABSORBED;
+            m.flags = flags | ABSORBED;
         }
         l.addReserves(0, int256(uint256(amount)));
     }
@@ -386,6 +451,63 @@ library Operations {
         emit IGemelClearing.CallbackSent(kind, id, e.chain, sends);
     }
 
+    /// @notice Writes off a move whose landing never came: burned on its sending chain, never credited on the
+    ///         other. Its in-flight amount leaves the reserve, and the asset may move again after a pause. Should
+    ///         it land after all, it is credited as found inventory (a late absorb or teleport is still applied).
+    function abort(Data storage s, Ledger.Data storage l, Outbox.Data storage o, uint256 asset) external {
+        Move storage m = s.moves[asset];
+        uint8 phase = m.phase;
+        if (phase != MOVE_BURNED && phase != MOVE_LANDING) revert NotInFlight();
+        (uint64 id, uint128 amount) = (m.id, m.amount);
+        if (phase == MOVE_LANDING) {
+            // Stop waiting for the teleportIn; a late acknowledgement is still applied.
+            Outbox.Entry storage e = o.get(Outbox.TELEPORT_IN, id);
+            if (Outbox.isLive(e)) o.markStuck(e);
+        }
+        if (asset == Ledger.BASE) {
+            s.wake &= ~WAKE_TELEPORT_IN;
+            l.addReserves(-int256(uint256(amount)), 0);
+        } else {
+            l.addReserves(0, -int256(uint256(amount)));
+        }
+        _abort(s, asset, id, phase);
+        // casting to 'uint8' is safe because an asset index is 0 or 1
+        // forge-lint: disable-next-line(unsafe-typecast)
+        emit IGemelClearing.MoveAborted(uint8(asset), id, amount);
+    }
+
+    /// @notice Subscribes to every event of a chain's hook, and to CCTP mints into that hook.
+    // Each subscription is a call of its own on purpose.
+    // forge-lint: disable-next-item(calls-loop)
+    function subscribeLane(uint256 chainId, address hook, address messenger) external {
+        bytes32[14] memory topics = [
+            IGemelHook.OrderPlaced.selector,
+            IGemelHook.OrderReclaimed.selector,
+            IGemelHook.SettlementApplied.selector,
+            IGemelHook.FillSkipped.selector,
+            IGemelHook.LiquidityDeposited.selector,
+            IGemelHook.WithdrawRequested.selector,
+            IGemelHook.LpPaid.selector,
+            IGemelHook.LpPayFailed.selector,
+            IGemelHook.TeleportedOut.selector,
+            IGemelHook.TeleportedIn.selector,
+            IGemelHook.TeleportFailed.selector,
+            IGemelHook.UsdcBridgedOut.selector,
+            IGemelHook.UsdcAbsorbed.selector,
+            IGemelHook.BridgeFailed.selector
+        ];
+        for (uint256 i; i < topics.length; ++i) {
+            SYSTEM.subscribe(chainId, hook, uint256(topics[i]), IGNORE, IGNORE, IGNORE);
+        }
+        SYSTEM.subscribe(chainId, messenger, MINT_AND_WITHDRAW, uint256(uint160(hook)), IGNORE, IGNORE);
+    }
+
+    /// @notice Sets the USDC a lane's CCTP messenger mints, once.
+    function setUsdc(Data storage s, uint8 chain, address token) external {
+        if (s.usdc[chain] != address(0)) revert UsdcAlreadySet();
+        s.usdc[chain] = token;
+    }
+
     // ---------------------------------------------------------------- resend
 
     /// @dev Where a resend scan stands: resends left this tick, the earliest block another entry falls due, and
@@ -425,18 +547,13 @@ library Operations {
         // More settlements than the scan reached: look again on the next tick.
         if (id < end) sc.next = block.number + 1;
 
+        _advanceLpHead(s);
         id = s.lpHead;
-        head = id;
         end = s.nextLpOp;
-        front = true;
         for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
-            uint8 state = s.lpOps[id].state;
-            if (state == LP_SENT) _visitId(s, o, b, lanes, sc, Outbox.PAY_LP, id);
-            if (state == LP_SENT || state == LP_QUEUED) front = false;
-            if (front) head = id + 1;
+            if (s.lpOps[id].state == LP_SENT) _visitId(s, o, b, lanes, sc, Outbox.PAY_LP, id);
             ++id;
         }
-        if (head != s.lpHead) s.lpHead = head;
 
         Move storage m = s.moves[Ledger.BASE];
         if (m.phase == MOVE_SENT) _visitId(s, o, b, lanes, sc, Outbox.TELEPORT_OUT, m.id);
@@ -476,9 +593,9 @@ library Operations {
         uint8 kind,
         uint64 id
     ) private {
-        uint256 due = uint256(e.sentBlock) + Outbox.ACK_TIMEOUT_BLOCKS;
-        if (block.number < due) {
-            if (due < sc.next) sc.next = due;
+        uint256 dueAt = uint256(e.sentBlock) + Outbox.ACK_TIMEOUT_BLOCKS;
+        if (block.number < dueAt) {
+            if (dueAt < sc.next) sc.next = dueAt;
             return;
         }
         if (e.attempts >= 1 + Outbox.MAX_RESENDS) {
@@ -486,13 +603,10 @@ library Operations {
             emit IGemelClearing.CallbackStuck(kind, id);
             if (kind == Outbox.PAY_LP) {
                 s.lpOps[id].state = LP_STUCK;
-            } else if (kind == Outbox.ABSORB) {
-                // The next mint there asks again: for the move this absorb was for, under the same id, so its
-                // USDC is never taken for a fresh absorb while the move waits for it. This one is still credited
-                // if it ever lands.
-                if (s.absorbing[e.chain] == id) s.absorbing[e.chain] = 0;
-                Move storage m = s.moves[Ledger.QUOTE];
-                if (m.id == id) m.flags &= ~BOUND;
+            } else if (kind == Outbox.ABSORB && s.absorbing[e.chain] == id) {
+                // Later mints there may be absorbed again. This one still lands its move once if it ever does; so
+                // does any later absorb that sweeps the move's USDC.
+                s.absorbing[e.chain] = 0;
             }
             return;
         }
@@ -570,9 +684,10 @@ library Operations {
     function _absorb(Data storage s, Outbox.Data storage o, ClearingState.Lane[2] storage lanes, uint8 chain) private {
         Move storage m = s.moves[Ledger.QUOTE];
         uint64 id;
-        if (m.phase != MOVE_NONE && m.to == chain && m.flags & BOUND == 0) {
+        uint8 flags = m.flags;
+        if (m.phase != MOVE_NONE && m.to == chain && flags & (MINTED | BOUND | ABSORBED) == MINTED) {
             id = m.id;
-            m.flags |= BOUND;
+            m.flags = flags | BOUND;
         } else {
             id = s.nextMoveId++;
         }
@@ -652,27 +767,31 @@ library Operations {
         returns (bool)
     {
         if (s.lpQueued == 0) return false;
-        uint64 head = s.lpHead;
-        uint64 id = head;
+        _advanceLpHead(s);
+        uint64 id = s.lpHead;
         uint64 end = s.nextLpOp;
-        bool front = true;
         for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
             LpOp storage op = s.lpOps[id];
-            uint8 state = op.state;
-            if (state == LP_PAID || state == LP_STUCK) {
-                if (front) head = id + 1;
-            } else {
-                front = false;
-                if (state == LP_QUEUED && _covered(l, op)) {
-                    if (head != s.lpHead) s.lpHead = head;
-                    _sendPayout(s, o, lanes, op, id);
-                    return true;
-                }
+            if (op.state == LP_QUEUED && _covered(l, op)) {
+                _sendPayout(s, o, lanes, op, id);
+                return true;
             }
             ++id;
         }
-        if (head != s.lpHead) s.lpHead = head;
         return false;
+    }
+
+    /// @dev Moves the LP head past payouts already paid or given up, a bounded number at a time.
+    function _advanceLpHead(Data storage s) private {
+        uint64 head = s.lpHead;
+        uint64 end = s.nextLpOp;
+        uint64 id = head;
+        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
+            uint8 state = s.lpOps[id].state;
+            if (state != LP_PAID && state != LP_STUCK) break;
+            ++id;
+        }
+        if (id != head) s.lpHead = id;
     }
 
     function _covered(Ledger.Data storage l, LpOp storage op) private view returns (bool) {
@@ -713,13 +832,31 @@ library Operations {
         Move storage m = s.moves[asset];
         if (m.phase != MOVE_NONE || block.number < m.readyBlock) return false;
         for (uint256 to; to < 2; ++to) {
-            uint256 amount = _moveSize(l, asset, to);
-            // CCTP refuses a burn whose fee is not below its amount.
-            if (amount == 0 || (asset == Ledger.QUOTE && _maxFee(s, amount) >= amount)) continue;
-            _startMove(s, o, lanes, asset, uint8(1 - to), uint8(to), amount);
+            uint256 amount = _plannable(s, l, asset, to);
+            if (amount == 0) continue;
+            _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount);
             return true;
         }
         return false;
+    }
+
+    /// @dev The move of `asset` to chain `to` the policy would start now, by size; 0 for none. USDC moves only
+    ///      once both lanes' USDC is known, and never for an amount CCTP would refuse (its fee not below it).
+    function _plannable(Data storage s, Ledger.Data storage l, uint256 asset, uint256 to)
+        private
+        view
+        returns (uint256 amount)
+    {
+        amount = _moveSize(l, asset, to);
+        if (amount != 0 && asset == Ledger.QUOTE) {
+            if (s.usdc[0] == address(0) || s.usdc[1] == address(0) || _maxFee(s, amount) >= amount) return 0;
+        }
+    }
+
+    /// @dev Whether a move of `asset` to chain `to` can be planned: none of that asset under way, and one worth
+    ///      sending. An aborted move's pause does not count against it; the tick waits it out.
+    function _canStart(Data storage s, Ledger.Data storage l, uint256 asset, uint256 to) private view returns (bool) {
+        return s.moves[asset].phase == MOVE_NONE && _plannable(s, l, asset, to) != 0;
     }
 
     /// @dev The CCTP `maxFee` offered for a burn of `amount`, at most what an outbox entry can hold.
@@ -731,9 +868,8 @@ library Operations {
     /// @dev How much of `asset` chain `to` should get from the other chain now; 0 for none. A chain below the
     ///      watermark (a quarter of the asset's inventory across both chains, net of what they owe), one that owes
     ///      the asset, or one found short of it, gets enough to repay what it owes and reach its target share, and
-    ///      at least what it was found short. It never takes more than the other chain holds, nor from a chain short
-    ///      of the asset itself. A chain that owes or is short gets at least the minimum move; a watermark move
-    ///      smaller than that waits.
+    ///      at least what it was found short. The sending chain gives only what it holds beyond its own shortfall.
+    ///      A chain that owes or is short gets at least the minimum move; a watermark move smaller than that waits.
     function _moveSize(Ledger.Data storage l, uint256 asset, uint256 to) private view returns (uint256 want) {
         uint256 have = l.custody[to][asset];
         uint256 source = l.custody[1 - to][asset];
@@ -744,7 +880,9 @@ library Operations {
         uint256 debts = owed + l.deficit[1 - to][asset];
         total = total > debts ? total - debts : 0;
         if (!forced && have * 4 >= total) return 0;
-        if (source == 0 || l.shortfall[1 - to][asset] != 0) return 0;
+        uint256 keep = l.shortfall[1 - to][asset];
+        source = source > keep ? source - keep : 0;
+        if (source == 0) return 0;
         want = _target(l, to, asset, total) + owed;
         want = want > have ? want - have : 0;
         if (short > want) want = short;
@@ -770,6 +908,7 @@ library Operations {
     // forge-lint: disable-next-item(unsafe-typecast)
     function _startMove(
         Data storage s,
+        Ledger.Data storage l,
         Outbox.Data storage o,
         ClearingState.Lane[2] storage lanes,
         uint256 asset,
@@ -777,6 +916,9 @@ library Operations {
         uint8 to,
         uint256 amount
     ) private {
+        // The policy has acted on both chains' shortfalls of the asset; batches still short record them again.
+        l.shortfall[0][asset] = 0;
+        l.shortfall[1][asset] = 0;
         uint64 id = s.nextMoveId++;
         s.moves[asset] = Move(uint128(amount), id, 0, from, to, MOVE_SENT, 0);
         if (asset == Ledger.BASE) {
@@ -820,12 +962,12 @@ library Operations {
         return true;
     }
 
-    /// @dev Drops a move whose burn was refused, and holds the asset's next move back for a while.
+    /// @dev Drops move `id` if it is in `phase`, and holds the asset's next move back for a while.
     // A Reactive block number fits 32 bits for well over a century.
     // forge-lint: disable-next-item(unsafe-typecast)
-    function _abort(Data storage s, uint256 asset, uint64 id) private {
+    function _abort(Data storage s, uint256 asset, uint64 id, uint8 phase) private {
         Move storage m = s.moves[asset];
-        if (m.id != id || m.phase != MOVE_SENT) return;
+        if (m.id != id || m.phase != phase) return;
         s.moves[asset] = Move(0, 0, uint32(block.number + MOVE_RETRY_BLOCKS), 0, 0, MOVE_NONE, 0);
     }
 

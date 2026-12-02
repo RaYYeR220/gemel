@@ -43,6 +43,8 @@ contract GemelClearing is AbstractReactive, ClearingState {
     event BatchBlocksSet(uint8 batchBlocks);
     event PausedSet(bool paused);
     event BridgeFeeSet(uint16 bps, uint32 flat);
+    event UsdcSet(uint8 indexed chain, address usdc);
+    event ShortfallCleared(uint8 indexed chain, Asset asset);
     /// @notice The system contract refused a Cron1 subscribe or unsubscribe; the next reaction tries again.
     event CronSyncFailed(bool subscribe, bytes reason);
 
@@ -105,7 +107,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     // ---------------------------------------------------------------- owner
 
     // The only external calls here go to the Reactive system contract; `chainId` is range-checked before its cast.
-    // forge-lint: disable-start(calls-loop, reentrancy-events, unsafe-typecast)
+    // forge-lint: disable-start(reentrancy-events, unsafe-typecast)
     /// @notice Binds chain `idx` to its hook and CCTP messenger and subscribes to all of the hook's events and to
     ///         USDC mints into it. Each index is configured once.
     function configureChain(uint8 idx, uint256 chainId, address hook, address tokenMessenger) external onlyOwner {
@@ -116,32 +118,10 @@ contract GemelClearing is AbstractReactive, ClearingState {
 
         lanes[idx] = Lane(uint64(chainId), hook, tokenMessenger);
         _routeOf[chainId] = Route(hook, idx);
-
-        uint256[14] memory topics = [
-            ORDER_PLACED,
-            ORDER_RECLAIMED,
-            SETTLEMENT_APPLIED,
-            FILL_SKIPPED,
-            LIQUIDITY_DEPOSITED,
-            WITHDRAW_REQUESTED,
-            LP_PAID,
-            LP_PAY_FAILED,
-            TELEPORTED_OUT,
-            TELEPORTED_IN,
-            TELEPORT_FAILED,
-            USDC_BRIDGED_OUT,
-            USDC_ABSORBED,
-            BRIDGE_FAILED
-        ];
-        for (uint256 i; i < topics.length; ++i) {
-            SYSTEM.subscribe(chainId, hook, topics[i], REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE);
-        }
-        SYSTEM.subscribe(
-            chainId, tokenMessenger, MINT_AND_WITHDRAW_TOPIC, uint256(uint160(hook)), REACTIVE_IGNORE, REACTIVE_IGNORE
-        );
+        Operations.subscribeLane(chainId, hook, tokenMessenger);
         emit ChainConfigured(idx, chainId, hook, tokenMessenger);
     }
-    // forge-lint: disable-end(calls-loop, reentrancy-events, unsafe-typecast)
+    // forge-lint: disable-end(reentrancy-events, unsafe-typecast)
 
     function setBatchBlocks(uint8 n) external onlyOwner {
         if (n == 0 || n > MAX_BATCH_BLOCKS) revert BadBatchBlocks();
@@ -170,6 +150,29 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///         the callback proxy was paid. Its acknowledgement is applied as usual.
     function retryStuck(uint8 kind, uint64 id) external onlyOwner {
         Operations.retry(_ops, _outbox, _book, lanes, kind, id);
+    }
+
+    /// @notice The USDC that chain `idx`'s CCTP messenger mints into its hook. Set once per chain; until both are
+    ///         set, no USDC moves between the chains and CCTP mints are ignored.
+    function setUsdc(uint8 idx, address usdc) external onlyOwner {
+        if (idx > 1) revert BadChainIndex();
+        if (usdc == address(0)) revert ZeroAddress();
+        emit UsdcSet(idx, usdc);
+        Operations.setUsdc(_ops, idx, usdc);
+    }
+
+    /// @notice Writes off the move of asset `a` whose landing never came; see `Operations.abort`.
+    function abortMove(Asset a) external onlyOwner {
+        Operations.abort(_ops, _ledger, _outbox, uint8(a));
+        _syncCron();
+    }
+
+    /// @notice Forgets what `chain` was found short of asset `a`, for a need that is gone. Batches still short
+    ///         record it again.
+    function clearShortfall(uint8 chain, Asset a) external onlyOwner {
+        if (chain > 1) revert BadChainIndex();
+        _ledger.shortfall[chain][uint8(a)] = 0;
+        emit ShortfallCleared(chain, a);
     }
 
     // ---------------------------------------------------------------- reactions
@@ -401,9 +404,9 @@ contract GemelClearing is AbstractReactive, ClearingState {
         Operations.onBridgeFailed(_ops, _outbox, chain, bridgeId);
     }
 
-    /// @dev CCTP minted `amount` USDC (net of `feeCollected`) to this chain's hook.
-    function _onUsdcMinted(uint8 chain, address, uint256 amount, uint256) internal virtual {
-        Operations.onUsdcMinted(_ops, chain, amount);
+    /// @dev CCTP minted `amount` of `mintToken` (net of `feeCollected`) to this chain's hook.
+    function _onUsdcMinted(uint8 chain, address mintToken, uint256 amount, uint256 feeCollected) internal virtual {
+        Operations.onUsdcMinted(_ops, chain, mintToken, amount, feeCollected);
     }
 
     // ---------------------------------------------------------------- Cron1 and clearing
@@ -473,12 +476,16 @@ contract GemelClearing is AbstractReactive, ClearingState {
         return true;
     }
 
-    /// @dev Whether work besides the order flow is likely waiting: a callback due for a resend, a deposit, an LP
-    ///      payout or a step of a move, or a chain short of or owing an asset. Cheap enough to check before a
-    ///      clearing: six slot reads, some of which the clearing makes anyway.
+    /// @dev Whether work besides the order flow is likely waiting: a callback due for a resend, a deposit, a
+    ///      queued LP payout or a step of a move, or a chain short of or owing an asset. Six slot reads, some of
+    ///      which the clearing makes anyway, so it can be checked before a clearing.
+    ///      It errs on the side of yes. A tick that yields on it may find nothing it can do yet: a move already
+    ///      under way while the shortfall it answers is recorded again, a deposit not yet matured, a payout waiting
+    ///      on a move. That tick is spent and its batch clears one block later; with orders due on every tick this
+    ///      happens at most once every `MAX_ORDER_STREAK + 1` ticks.
     function _otherWorkLikely() internal view returns (bool) {
         if (_outbox.live != 0 && block.number >= _outbox.resendAt) return true;
-        if (Operations.pending(_ops)) return true;
+        if (Operations.waiting(_ops)) return true;
         for (uint256 c; c < 2; ++c) {
             uint128[2] storage short = _ledger.shortfall[c];
             uint128[2] storage owed = _ledger.deficit[c];
@@ -528,11 +535,13 @@ contract GemelClearing is AbstractReactive, ClearingState {
     // ---------------------------------------------------------------- Cron1 subscription
 
     /// @dev Whether anything needs a tick: queued orders, callbacks awaiting acknowledgement (Stuck ones are not),
-    ///      resting orders to refund while paused or draining, or a deposit, an LP payout or a step of a move.
-    ///      Resting orders alone never do: they are looked at again only when a clearing runs for other work.
+    ///      resting orders to refund while paused or draining, a deposit or a step of a move, or an LP payout a
+    ///      tick can move on. Resting orders alone never do: they are looked at again only when a clearing runs for
+    ///      other work. Nor does a payout that waits on a move already under way or on inventory no chain can
+    ///      spare: whatever changes that arrives in a reaction, which checks again.
     function _hasWork() internal view virtual returns (bool) {
         return _book.openCount != 0 || _outbox.live != 0 || ((paused || drainUntil != 0) && _book.resting.length != 0)
-            || Operations.pending(_ops);
+            || Operations.due(_ops) || (_ops.lpQueued != 0 && Operations.payoutsCanMove(_ops, _ledger));
     }
 
     /// @dev Runs at the end of every reaction: subscribes to Cron1 when work appears and unsubscribes in the
@@ -655,6 +664,11 @@ contract GemelClearing is AbstractReactive, ClearingState {
     /// @notice The CCTP `maxFee` offered when moving USDC: `amount * bps / 10_000 + flat`.
     function bridgeFee() external view returns (uint16 bps, uint32 flat) {
         return (_ops.bridgeFeeBps, _ops.bridgeFeeFlat);
+    }
+
+    /// @notice The USDC chain `idx`'s CCTP messenger mints; zero until set.
+    function usdcOf(uint8 idx) external view returns (address) {
+        return _ops.usdc[idx];
     }
 
     function totalShares() external view returns (uint256) {
