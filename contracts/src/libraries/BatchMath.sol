@@ -48,6 +48,7 @@ struct Clearing {
 library BatchMath {
     error EmptyBatch();
     error NoLiquidity();
+    error FeeTooHigh();
     error AmountOverflow();
 
     uint256 internal constant Q96 = 1 << 96;
@@ -96,14 +97,18 @@ library BatchMath {
     /// or the lowest price a sell accepts (rounded up). Market buys accept any price, market
     /// sells any price above zero.
     function limitPriceX96(MathOrder memory o) internal pure returns (uint256) {
+        // Amounts are below 2^128, so shifting one by 96 bits cannot overflow.
         if (o.isBuy) {
             if (o.minOut == 0) return type(uint256).max;
-            return FullMath.mulDiv(o.amountIn, Q96, o.minOut);
+            return (uint256(o.amountIn) << 96) / o.minOut;
         }
         if (o.minOut == 0) return 0;
         // Selling nothing can never pay a positive minOut.
         if (o.amountIn == 0) return type(uint256).max;
-        return FullMath.mulDivRoundingUp(o.minOut, Q96, o.amountIn);
+        uint256 x = uint256(o.minOut) << 96;
+        unchecked {
+            return x / o.amountIn + (x % o.amountIn == 0 ? 0 : 1);
+        }
     }
 
     /// @notice Clears `orders` against the curve (`reserveBase`, `reserveQuote`, `feePips`, the pool
@@ -120,13 +125,16 @@ library BatchMath {
     /// active limit holds. The final price is always the closed form of the final active set,
     /// which keeps the pool on its curve.
     ///
-    /// Cost: O(n log n). Sorting is once; each bracket step is O(1) from per-level totals; each
+    /// Cost: the search is O(n log n): each bracket step is O(1) from per-level totals, and each
     /// drop round removes at least one order by moving a pointer, so all drops together are O(n).
+    /// The one-time insertion sort of the books is O(n²) in the worst case, which is cheaper than
+    /// an O(n log n) sort for the n ≤ 32 orders a batch holds.
     function clear(MathOrder[] memory orders, uint256 reserveBase, uint256 reserveQuote, uint24 feePips)
         internal
         pure
         returns (Clearing memory c)
     {
+        if (feePips >= PIPS) revert FeeTooHigh();
         if (orders.length == 0) revert EmptyBatch();
         if (reserveBase == 0 || reserveQuote == 0) revert NoLiquidity();
         if (reserveBase > type(uint128).max || reserveQuote > type(uint128).max) revert AmountOverflow();
@@ -168,17 +176,20 @@ library BatchMath {
         _sort(bk.sells, bk.ns);
     }
 
-    /// Insertion sort of a[0..len), ascending. Books hold at most a few dozen orders.
+    /// Insertion sort of a[0..len), ascending. Books hold at most a few dozen orders. Every index
+    /// touched is below len ≤ a.length, so elements are read and written without bounds checks.
     function _sort(uint256[] memory a, uint256 len) private pure {
-        unchecked {
-            for (uint256 i = 1; i < len; ++i) {
-                uint256 x = a[i];
-                uint256 j = i;
-                while (j > 0 && a[j - 1] > x) {
-                    a[j] = a[j - 1];
-                    --j;
+        assembly ("memory-safe") {
+            let data := add(a, 0x20)
+            for { let i := 1 } lt(i, len) { i := add(i, 1) } {
+                let x := mload(add(data, shl(5, i)))
+                let j := i
+                for {} gt(j, 0) { j := sub(j, 1) } {
+                    let prev := mload(add(data, shl(5, sub(j, 1))))
+                    if iszero(gt(prev, x)) { break }
+                    mstore(add(data, shl(5, j)), prev)
                 }
-                a[j] = x;
+                mstore(add(data, shl(5, j)), x)
             }
         }
     }
@@ -193,18 +204,21 @@ library BatchMath {
         uint256 k = 0;
         uint256 buyBelow = 0;
         uint256 sellAtOrBelow = 0;
-        while (i < bk.nb || k < bk.ns) {
-            uint256 l = i < bk.nb ? bk.buys[i] >> 32 : type(uint256).max;
-            if (k < bk.ns && bk.sells[k] >> 32 < l) l = bk.sells[k] >> 32;
-            lv.buyIn[lv.m] = bk.limitBuyIn - buyBelow;
-            for (; i < bk.nb && bk.buys[i] >> 32 == l; ++i) {
-                buyBelow += orders[bk.buys[i] & INDEX_MASK].amountIn;
+        // Counters stay below the book sizes and the running sums below the batch totals.
+        unchecked {
+            while (i < bk.nb || k < bk.ns) {
+                uint256 l = i < bk.nb ? bk.buys[i] >> 32 : type(uint256).max;
+                if (k < bk.ns && bk.sells[k] >> 32 < l) l = bk.sells[k] >> 32;
+                lv.buyIn[lv.m] = bk.limitBuyIn - buyBelow;
+                for (; i < bk.nb && bk.buys[i] >> 32 == l; ++i) {
+                    buyBelow += orders[bk.buys[i] & INDEX_MASK].amountIn;
+                }
+                for (; k < bk.ns && bk.sells[k] >> 32 == l; ++k) {
+                    sellAtOrBelow += orders[bk.sells[k] & INDEX_MASK].amountIn;
+                }
+                lv.sellIn[lv.m] = sellAtOrBelow;
+                lv.price[lv.m++] = l;
             }
-            for (; k < bk.ns && bk.sells[k] >> 32 == l; ++k) {
-                sellAtOrBelow += orders[bk.sells[k] & INDEX_MASK].amountIn;
-            }
-            lv.sellIn[lv.m] = sellAtOrBelow;
-            lv.price[lv.m++] = l;
         }
     }
 
@@ -219,19 +233,23 @@ library BatchMath {
         Levels memory lv = _levels(orders, bk);
         uint256 lo = 0;
         uint256 hi = lv.m;
-        while (lo < hi) {
-            uint256 mid = (lo + hi + 1) >> 1;
-            (uint256 num, uint256 den) =
-                _price(bk.marketBuyIn + lv.buyIn[mid - 1], bk.marketSellIn + lv.sellIn[mid - 1], cv);
-            if (FullMath.mulDiv(num, Q96, den) >= lv.price[mid - 1]) lo = mid;
-            else hi = mid - 1;
-        }
-        a.b = bk.marketBuyIn + (lo < lv.m ? lv.buyIn[lo] : 0);
-        a.s = bk.marketSellIn + (lo > 0 ? lv.sellIn[lo - 1] : 0);
-        if (lo > 0) {
-            uint256 l = lv.price[lo - 1];
-            while (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 <= l) ++a.bLo;
-            while (a.sHi < bk.ns && bk.sells[a.sHi] >> 32 <= l) ++a.sHi;
+        // Indexes stay within [0, m] and totals below the batch totals.
+        unchecked {
+            while (lo < hi) {
+                uint256 mid = (lo + hi + 1) >> 1;
+                (uint256 num, uint256 den) =
+                    _price(bk.marketBuyIn + lv.buyIn[mid - 1], bk.marketSellIn + lv.sellIn[mid - 1], cv);
+                (uint256 pDown,) = _x96(num, den);
+                if (pDown >= lv.price[mid - 1]) lo = mid;
+                else hi = mid - 1;
+            }
+            a.b = bk.marketBuyIn + (lo < lv.m ? lv.buyIn[lo] : 0);
+            a.s = bk.marketSellIn + (lo > 0 ? lv.sellIn[lo - 1] : 0);
+            if (lo > 0) {
+                uint256 l = lv.price[lo - 1];
+                while (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 <= l) ++a.bLo;
+                while (a.sHi < bk.ns && bk.sells[a.sHi] >> 32 <= l) ++a.sHi;
+            }
         }
     }
 
@@ -244,43 +262,60 @@ library BatchMath {
         pure
         returns (uint256 num, uint256 den)
     {
-        while (true) {
-            (num, den) = _price(a.b, a.s, cv);
-            uint256 pDown = FullMath.mulDiv(num, Q96, den);
-            uint256 pUp = mulmod(num, Q96, den) == 0 ? pDown : pDown + 1;
-            // Active buy limits all sit above active sell limits, so at most one side is priced out.
-            if (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 < pUp) {
-                uint256 l = bk.buys[a.bLo] >> 32;
-                do {
-                    a.b -= orders[bk.buys[a.bLo] & INDEX_MASK].amountIn;
-                    ++a.bLo;
-                } while (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 == l);
-            } else if (a.sHi > 0 && bk.sells[a.sHi - 1] >> 32 > pDown) {
-                uint256 l = bk.sells[a.sHi - 1] >> 32;
-                do {
-                    --a.sHi;
-                    a.s -= orders[bk.sells[a.sHi] & INDEX_MASK].amountIn;
-                } while (a.sHi > 0 && bk.sells[a.sHi - 1] >> 32 == l);
-            } else {
-                return (num, den);
+        // Pointers stay within the books and each total only loses amounts it contains.
+        unchecked {
+            while (true) {
+                (num, den) = _price(a.b, a.s, cv);
+                (uint256 pDown, uint256 pUp) = _x96(num, den);
+                // Active buy limits all sit above active sell limits, so at most one side is priced out.
+                if (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 < pUp) {
+                    uint256 l = bk.buys[a.bLo] >> 32;
+                    do {
+                        a.b -= orders[bk.buys[a.bLo] & INDEX_MASK].amountIn;
+                        ++a.bLo;
+                    } while (a.bLo < bk.nb && bk.buys[a.bLo] >> 32 == l);
+                } else if (a.sHi > 0 && bk.sells[a.sHi - 1] >> 32 > pDown) {
+                    uint256 l = bk.sells[a.sHi - 1] >> 32;
+                    do {
+                        --a.sHi;
+                        a.s -= orders[bk.sells[a.sHi] & INDEX_MASK].amountIn;
+                    } while (a.sHi > 0 && bk.sells[a.sHi - 1] >> 32 == l);
+                } else {
+                    return (num, den);
+                }
             }
         }
     }
 
     /// The exact batch price num/den (quote per base) for totals b, s. With nothing to trade it is
-    /// the curve's mid price.
+    /// the curve's mid price. Inside the domain rb + s and rq + b are below 2^128 and g, PIPS below
+    /// 2^20, so every term here, num and den included, is below 2^150.
     function _price(uint256 b, uint256 s, Curve memory cv) private pure returns (uint256 num, uint256 den) {
         uint256 rb = cv.rb;
         uint256 rq = cv.rq;
         uint256 g = cv.g;
         if (b == 0 && s == 0) return (rq, rb);
-        // Net buy: the coincidence price B/S sits above the pool's ask Rq/(γRb).
-        if (_mulGt(g * b, rb, PIPS * rq, s)) return (PIPS * rq + g * b, g * (rb + s));
-        // Net sell: B/S sits below the pool's bid γRq/Rb.
-        if (_mulGt(g * s, rq, PIPS * b, rb)) return (g * (rq + b), PIPS * rb + g * s);
+        unchecked {
+            uint256 gb = g * b;
+            uint256 pq = PIPS * rq;
+            // Net buy: the coincidence price B/S sits above the pool's ask Rq/(γRb).
+            if (_mulGt(gb, rb, pq, s)) return (pq + gb, g * (rb + s));
+            uint256 gs = g * s;
+            // Net sell: B/S sits below the pool's bid γRq/Rb.
+            if (_mulGt(gs, rq, PIPS * b, rb)) return (g * (rq + b), PIPS * rb + gs);
+        }
         // Inside the pool's spread: buys and sells match each other, the pool does not trade.
         // Reaching here means b > 0 and s > 0.
         return (b, s);
+    }
+
+    /// floor and ceil of num/den × 2^96. num < 2^150 (see `_price`), so the shift cannot overflow.
+    function _x96(uint256 num, uint256 den) private pure returns (uint256 down, uint256 up) {
+        uint256 shifted = num << 96;
+        down = shifted / den;
+        unchecked {
+            up = shifted % den == 0 ? down : down + 1;
+        }
     }
 
     /// Marks the active set and pays it at the exact price num/den. Payouts are floors, so
@@ -296,7 +331,7 @@ library BatchMath {
         uint256 den
     ) private pure {
         uint256 n = orders.length;
-        c.priceX96 = FullMath.mulDiv(num, Q96, den);
+        (c.priceX96,) = _x96(num, den);
         c.active = new bool[](n);
         c.amountOut = new uint128[](n);
         for (uint256 i = a.bLo; i < bk.nb; ++i) {
@@ -336,17 +371,15 @@ library BatchMath {
     }
 
     /// a·b > c·d over full 512-bit products.
-    function _mulGt(uint256 a, uint256 b, uint256 c, uint256 d) private pure returns (bool) {
-        (uint256 hi1, uint256 lo1) = _mul512(a, b);
-        (uint256 hi2, uint256 lo2) = _mul512(c, d);
-        return hi1 > hi2 || (hi1 == hi2 && lo1 > lo2);
-    }
-
-    function _mul512(uint256 a, uint256 b) private pure returns (uint256 hi, uint256 lo) {
+    function _mulGt(uint256 a, uint256 b, uint256 c, uint256 d) private pure returns (bool r) {
         assembly ("memory-safe") {
-            let mm := mulmod(a, b, not(0))
-            lo := mul(a, b)
-            hi := sub(sub(mm, lo), lt(mm, lo))
+            let lo1 := mul(a, b)
+            let mm1 := mulmod(a, b, not(0))
+            let hi1 := sub(sub(mm1, lo1), lt(mm1, lo1))
+            let lo2 := mul(c, d)
+            let mm2 := mulmod(c, d, not(0))
+            let hi2 := sub(sub(mm2, lo2), lt(mm2, lo2))
+            r := or(gt(hi1, hi2), and(eq(hi1, hi2), gt(lo1, lo2)))
         }
     }
 }

@@ -201,6 +201,18 @@ contract BatchMathTest is Test {
         harness.clear(orders, RB, 0, FEE);
     }
 
+    function test_feeTooHigh_reverts() public {
+        MathOrder[] memory orders = new MathOrder[](1);
+        orders[0] = _market(true, 1e6);
+        vm.expectRevert(BatchMath.FeeTooHigh.selector);
+        harness.clear(orders, RB, RQ, 1_000_000);
+        vm.expectRevert(BatchMath.FeeTooHigh.selector);
+        harness.clear(orders, RB, RQ, type(uint24).max);
+
+        Clearing memory c = harness.clear(orders, RB, RQ, 999_999);
+        assertTrue(c.active[0]);
+    }
+
     function test_totalsBeyondUint128_revert() public {
         MathOrder[] memory orders = new MathOrder[](2);
         orders[0] = _market(true, type(uint128).max);
@@ -250,6 +262,34 @@ contract BatchMathTest is Test {
             assertFalse(c.active[i]);
         }
         emit log_named_uint("clear(16 orders, 16 drop rounds) gas", used);
+        assertLt(used, 250_000);
+    }
+
+    function test_gas_32orders_longestCascade() public {
+        // A full clear: 16 buys and 16 sells, listed against their sort order. A huge buy capped
+        // at 1,700 sits on the bracket level, so the batch starts as 16 sells asking 1,684..1,699
+        // plus 15 small buys bidding 1,701..1,704.5. Every round prices out exactly one level:
+        // the sells top-down (the price rises but stays under every bid), then, once the book is
+        // all bids, the buys bottom-up. 32 rounds, the most a 32-order batch can take.
+        MathOrder[] memory orders = new MathOrder[](32);
+        orders[0] = _limitBuy(1_000_000e6, 1700);
+        for (uint256 i; i < 16; ++i) {
+            orders[1 + 2 * i] = _limitSell(1e18, 1699 - i);
+        }
+        for (uint256 i; i < 15; ++i) {
+            // bid (6818 − i) / 4 USDC per gETH: 1,704.5 down to 1,701
+            orders[2 + 2 * i] = MathOrder({isBuy: true, amountIn: 50e6, minOut: uint128(50e6 * 1e12 * 4 / (6818 - i))});
+        }
+
+        uint256 before = gasleft();
+        Clearing memory c = harness.clear(orders, RB, RQ, FEE);
+        uint256 used = before - gasleft();
+
+        for (uint256 i; i < 32; ++i) {
+            assertFalse(c.active[i]);
+        }
+        assertEq(c.priceX96, FullMath.mulDiv(RQ, Q96, RB));
+        emit log_named_uint("clear(32 orders, 32 drop rounds) gas", used);
         assertLt(used, 250_000);
     }
 

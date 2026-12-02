@@ -58,6 +58,24 @@ contract BatchMathFuzzTest is Test {
         _assertMarketsActive(k);
     }
 
+    /// When every order's limit already holds at the closed-form price of the whole batch, the
+    /// whole batch fills: nothing is dropped that did not need to be. (A buy whose limit equals
+    /// that price exactly, when the price is exact in X96, sits on the bracket level itself and
+    /// is not covered here.)
+    function testFuzz_wholeBatchClears_whenEveryLimitHolds(
+        uint256 seed,
+        uint8 n,
+        uint256 rbRaw,
+        uint256 rqRaw,
+        uint256 feeRaw
+    ) public pure {
+        Case memory k = _case(seed, n, rbRaw, rqRaw, feeRaw);
+        if (!_everyLimitHoldsAtWholeBatchPrice(k)) return;
+        for (uint256 i; i < k.orders.length; ++i) {
+            assertTrue(k.c.active[i], "order left out of a batch that clears whole");
+        }
+    }
+
     /// Reserves anywhere in [1, 2^127] on both sides, so the price spans far past 1e-12..1e12 quote
     /// per base in either unit; amounts up to 2^127 while each asset's reserve plus inputs stays
     /// within uint128. The only revert is EmptyBatch, and every invariant still holds.
@@ -76,6 +94,7 @@ contract BatchMathFuzzTest is Test {
             assertGt(n, 0);
             k.c = c;
             _assertLimits(k);
+            _assertUniform(k);
             _assertMarketsActive(k);
             _assertConservation(k);
             _assertK(k);
@@ -147,6 +166,30 @@ contract BatchMathFuzzTest is Test {
             assertGt(db, 0, "pool paid quote for nothing");
             assertLe(uint256(-dq), _curveOut(uint256(db), k.rb, k.rq, k.fee), "quote out beyond curve");
         }
+        _assertPoolPaysItsCurve(k);
+    }
+
+    /// The pool pays at least what its curve gives for its net intake, so a price tilted toward
+    /// the pool fails. Every payout is a floor, so each active order leaves under one unit in the
+    /// pool: on the intake side that dust is discounted (it is not part of the trade the price
+    /// was solved for), and on the payout side it is allowed for.
+    function _assertPoolPaysItsCurve(Case memory k) internal pure {
+        uint256 nActive;
+        for (uint256 i; i < k.orders.length; ++i) {
+            if (k.c.active[i]) ++nActive;
+        }
+        int256 db = k.c.ammBaseDelta;
+        int256 dq = k.c.ammQuoteDelta;
+        uint256 baseIntake = db > 0 ? _sub0(uint256(db), nActive) : 0;
+        uint256 quoteIntake = dq > 0 ? _sub0(uint256(dq), nActive) : 0;
+        uint256 basePaid = db < 0 ? uint256(-db) : 0;
+        uint256 quotePaid = dq < 0 ? uint256(-dq) : 0;
+        assertGe(
+            basePaid + nActive + 1, _curveOut(quoteIntake, k.rq, k.rb, k.fee), "pool pays less base than its curve"
+        );
+        assertGe(
+            quotePaid + nActive + 1, _curveOut(baseIntake, k.rb, k.rq, k.fee), "pool pays less quote than its curve"
+        );
     }
 
     function _assertK(Case memory k) internal pure {
@@ -245,5 +288,37 @@ contract BatchMathFuzzTest is Test {
     {
         uint256 g = PIPS - fee;
         return FullMath.mulDiv(reserveOut, g * amountIn, PIPS * reserveIn + g * amountIn);
+    }
+
+    function _sub0(uint256 a, uint256 b) internal pure returns (uint256) {
+        return a > b ? a - b : 0;
+    }
+
+    /// True when, at the price of the whole batch, every buy's limit is above it and every sell's
+    /// limit at or below it (in X96, rounded as the clearing rounds).
+    function _everyLimitHoldsAtWholeBatchPrice(Case memory k) internal pure returns (bool) {
+        (uint256 num, uint256 den) = _wholeBatchPrice(k);
+        uint256 pDown = FullMath.mulDiv(num, Q96, den);
+        for (uint256 i; i < k.orders.length; ++i) {
+            uint256 lim = BatchMath.limitPriceX96(k.orders[i]);
+            if (k.orders[i].isBuy ? lim <= pDown : lim > pDown) return false;
+        }
+        return true;
+    }
+
+    /// The closed-form price of the whole batch, written out from the formulas independently of
+    /// the library. Products stay below 2^256 for the main fuzz ranges.
+    function _wholeBatchPrice(Case memory k) internal pure returns (uint256 num, uint256 den) {
+        uint256 b;
+        uint256 s;
+        for (uint256 i; i < k.orders.length; ++i) {
+            if (k.orders[i].isBuy) b += k.orders[i].amountIn;
+            else s += k.orders[i].amountIn;
+        }
+        uint256 g = PIPS - k.fee;
+        if (b == 0 && s == 0) return (k.rq, k.rb);
+        if (g * b * k.rb > PIPS * k.rq * s) return (PIPS * k.rq + g * b, g * (k.rb + s)); // net buy
+        if (g * s * k.rq > PIPS * b * k.rb) return (g * (k.rq + b), PIPS * k.rb + g * s); // net sell
+        return (b, s); // buys and sells match inside the spread
     }
 }
