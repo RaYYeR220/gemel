@@ -1,0 +1,15 @@
+{
+  "file": "eth-usd-1s-20261202T22Z.json",
+  "sha256": "c023ffd0725b93cd18e9ed8a9e15a9c8bd145a9666b834e4fd267ef7302c90e2",
+  "bytes": 2332870,
+  "fetchedAt": "2026-12-02T22:20:41.189Z",
+  "kind": "ETHUSDT one-second closes",
+  "window": {
+    "fromSec": 1796162400,
+    "toSec": 1796248800
+  },
+  "endpoint": "https://data-api.binance.vision/api/v3/klines",
+  "query": "symbol=ETHUSDT&interval=1s&limit=1000",
+  "rowCount": 86400,
+  "expectedRows": 86400
+}

@@ -1,0 +1,7 @@
+{
+  "name": "gemel",
+  "private": true,
+  "scripts": {
+    "fetch:data": "pnpm --filter @gemel/bench fetch:data"
+  }
+}

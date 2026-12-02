@@ -1,0 +1,52 @@
+{
+  "file": "tape-20261202T22Z.json",
+  "sha256": "00e0fdfaeeb106058c63dd4228520dc186676af687be2023cb41eca25b7d9c38",
+  "bytes": 1143620,
+  "fetchedAt": "2026-12-02T22:19:46.160Z",
+  "kind": "mainnet WETH/USDC swap tape",
+  "window": {
+    "fromSec": 1796238000,
+    "toSec": 1796248800
+  },
+  "rpcs": [
+    "https://base-rpc.publicnode.com",
+    "https://mainnet.unichain.org"
+  ],
+  "sources": [
+    {
+      "key": "base-v3-500",
+      "chain": "base",
+      "rpc": "https://base-rpc.publicnode.com",
+      "address": "0xd0b53d9277642d899df5c87a3966a349a798f224",
+      "fromBlock": 65238122,
+      "toBlock": 65292121,
+      "count": 1994
+    },
+    {
+      "key": "base-v4-500",
+      "chain": "base",
+      "rpc": "https://base-rpc.publicnode.com",
+      "address": "0x498581fF718922c3f8e6A244956aF099B2652b2b",
+      "poolId": "0x96d4b53a38337a5733179751781178a2613306063c511b78cd02684739288c0a",
+      "fromBlock": 65238122,
+      "toBlock": 65292121,
+      "count": 529
+    },
+    {
+      "key": "uni-v4-500",
+      "chain": "unichain",
+      "rpc": "https://mainnet.unichain.org",
+      "address": "0x1F98400000000000000000000000000000000004",
+      "poolId": "0x3258f413c7a88cda2fa8709a589d221a80f6574f63df5a5b6774485d8acc39d9",
+      "fromBlock": 65489641,
+      "toBlock": 65500440,
+      "count": 913
+    }
+  ],
+  "rowCount": 3436,
+  "rowCountBySource": {
+    "base-v3-500": 1994,
+    "base-v4-500": 529,
+    "uni-v4-500": 913
+  }
+}

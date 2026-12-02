@@ -1,0 +1,12 @@
+{
+  "name": "@gemel/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "fetch:data": "tsx src/fetch/index.ts && tsx src/realGap.ts"
+  },
+  "dependencies": { "@gemel/sdk": "workspace:*", "zod": "^3.23.8" },
+  "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.6.0", "vitest": "^2.1.0", "@types/node": "^22.0.0" }
+}

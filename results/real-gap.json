@@ -1,0 +1,24 @@
+{
+  "schema": "gemel.realgap/1",
+  "generatedAt": "2026-12-02T22:21:09.852Z",
+  "gitSha": "b3e87353e8f996bc236b672112e68625da33b1fc",
+  "inputs": {
+    "tape": "data/tape-20261202T22Z.json",
+    "definition": "|pBase - pUni| / mean, per second, last real-pool price per chain, bps"
+  },
+  "window": {
+    "fromSec": 1796238000,
+    "toSec": 1796248800
+  },
+  "twGapBps": 0.8288619105556271,
+  "p95GapBps": 1.957908506920991,
+  "maxGap": {
+    "ts": 1796247912,
+    "basePriceE8": 165460250954,
+    "uniPriceE8": 165634127735,
+    "gapBps": 10.503155123833984,
+    "tradeTx": "0xa03430909270a526cd55c9e16821dbb73d43ea08190d1c8379bfc9b0a4ff50fe"
+  },
+  "nBase": 2523,
+  "nUni": 913
+}
