@@ -6,6 +6,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IGemelClearing} from "../interfaces/IGemelClearing.sol";
 import {Book} from "./Book.sol";
 import {Ledger} from "./Ledger.sol";
+import {Operations} from "./Operations.sol";
 import {Outbox} from "./Outbox.sol";
 
 /// @title Gemel clearing state
@@ -59,9 +60,9 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     uint256 public constant RECLAIM_GRACE = 120;
     uint256 public constant RECLAIM_MARGIN = 60;
     /// @notice A `settle` callback's gas limit: `SETTLE_GAS_BASE + SETTLE_GAS_PER_ITEM` per item, capped.
-    uint256 public constant SETTLE_GAS_BASE = 300_000;
-    uint256 public constant SETTLE_GAS_PER_ITEM = 110_000;
-    uint256 public constant SETTLE_GAS_CAP = 3_000_000;
+    uint256 public constant SETTLE_GAS_BASE = Outbox.SETTLE_GAS_BASE;
+    uint256 public constant SETTLE_GAS_PER_ITEM = Outbox.SETTLE_GAS_PER_ITEM;
+    uint256 public constant SETTLE_GAS_CAP = Outbox.SETTLE_GAS_CAP;
 
     /// @notice Why an order is refunded instead of cleared; checked in this order.
     uint8 public constant REFUND_NONE = 0;
@@ -94,6 +95,9 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     /// @notice While nonzero, ticks refund the queue up to this position (and the resting set) instead of
     ///         clearing: set after `MAX_CLEAR_FAILURES` failed clearings in a row.
     uint64 public drainUntil;
+
+    /// @dev Deposits, LP payouts and inventory moves.
+    Operations.Data internal _ops;
 
     /// @dev Closed queue entries the step running in this transaction may still pass over: set by the tick
     ///      before it starts a step, from `MAX_STALE_PER_STEP` less what the tick itself skipped.

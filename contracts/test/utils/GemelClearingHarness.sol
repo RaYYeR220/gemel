@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {Asset} from "../../src/GemelTypes.sol";
 import {GemelClearing} from "../../src/clearing/GemelClearing.sol";
 import {Book} from "../../src/clearing/Book.sol";
 
@@ -41,5 +42,15 @@ contract GemelClearingHarness is GemelClearing {
 
     function queueBounds() external view returns (uint64 head, uint64 tail) {
         return (_book.head, _book.tail);
+    }
+
+    /// @notice Sets a chain's payout average for an asset, as a run of batches would.
+    function setDemand(uint8 chain, Asset a, uint128 value) external {
+        _ledger.demand[chain][uint8(a)] = value;
+    }
+
+    /// @notice Sets how many ticks in a row the order flow has had.
+    function setOrderStreak(uint8 streak) external {
+        _outbox.orderStreak = streak;
     }
 }

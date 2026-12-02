@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {Fill} from "../GemelTypes.sol";
+import {Book} from "./Book.sol";
+
 /// @title Gemel outbox
 /// @notice Every callback the clearing contract sends and is still waiting to see acknowledged. An entry lives
 ///         from the send until its chain's acknowledgement, so a lost callback can be sent again by id. A resend
-///         rebuilds the payload from what is stored here and in the order book; payloads are never stored whole.
+///         rebuilds the payload from what is stored here, in the order book and in the LP and inventory records;
+///         payloads are never stored whole.
+/// @dev A callback with no acknowledgement `ACK_TIMEOUT_BLOCKS` after it was sent goes out again, up to
+///      `MAX_RESENDS` times. After that the entry is marked Stuck: it is kept, so a late acknowledgement is still
+///      applied, but it is no longer counted as waiting work and is not sent again.
 library Outbox {
     /// @notice Callback kinds, as carried by `CallbackSent` and `CallbackStuck`.
     uint8 internal constant SETTLE = 1;
@@ -16,11 +23,22 @@ library Outbox {
 
     /// @notice Most items one `settle` callback carries.
     uint256 internal constant MAX_ITEMS = 12;
+    /// @notice A `settle` callback's gas limit: `SETTLE_GAS_BASE + SETTLE_GAS_PER_ITEM` per item, capped.
+    uint256 internal constant SETTLE_GAS_BASE = 300_000;
+    uint256 internal constant SETTLE_GAS_PER_ITEM = 110_000;
+    uint256 internal constant SETTLE_GAS_CAP = 3_000_000;
+    /// @notice Reactive blocks to wait for an acknowledgement before a callback is sent again.
+    uint256 internal constant ACK_TIMEOUT_BLOCKS = 10;
+    /// @notice Times a callback is sent again before it is given up as Stuck.
+    uint256 internal constant MAX_RESENDS = 3;
+    /// @notice `Entry.attempts` flag of an entry given up as Stuck; the low bits still count its sends.
+    uint8 internal constant STUCK = 0x80;
 
     /// @notice One callback awaiting its acknowledgement, in one slot. `kind` 0 marks an empty entry.
     /// @dev `ref` and `data` carry what a resend needs beyond the stored state: for a settlement, its batch id
-    ///      and that batch's `priceX96`. A price is display data for the hooks; one that does not fit 128 bits
-    ///      (over 2^32 raw quote units per raw base unit) is stored as the largest that does.
+    ///      and that batch's `priceX96`; for a teleport or a CCTP burn, the amount in `data` (and the burn's
+    ///      `maxFee` in `ref`). A price is display data for the hooks; one that does not fit 128 bits (over 2^32
+    ///      raw quote units per raw base unit) is stored as the largest that does.
     struct Entry {
         uint8 kind;
         uint8 chain;
@@ -40,15 +58,23 @@ library Outbox {
     struct Data {
         mapping(uint256 key => Entry) entries;
         mapping(uint64 settleId => SettleItems) settles;
-        /// @dev Entries waiting for an acknowledgement.
+        /// @dev Entries waiting for an acknowledgement; Stuck entries are not counted.
         uint64 live;
         /// @dev The id the next settlement gets; settle ids start at 1. It keeps the slot it shares with `live`
         ///      from ever being zero, so no send pays to create it.
         uint64 nextSettleId;
+        /// @dev Every settlement below this id is acknowledged or Stuck, so the resend scan starts here.
+        uint64 settleHead;
+        /// @dev No entry is due for a resend before this block; 0 when none was ever sent.
+        uint32 resendAt;
+        /// @dev Ticks in a row that went to the order flow (clearing, refunds, queue skips). It lives here
+        ///      because every clearing that sends a settlement writes this slot anyway.
+        uint8 orderStreak;
     }
 
     function init(Data storage o) internal {
         o.nextSettleId = 1;
+        o.settleHead = 1;
     }
 
     function keyOf(uint8 kind, uint64 id) internal pure returns (uint256) {
@@ -62,28 +88,97 @@ library Outbox {
             chain: chain,
             attempts: 1,
             count: count,
-            // A Reactive block number fits 32 bits for well over a century.
-            // forge-lint: disable-next-line(unsafe-typecast)
-            sentBlock: uint32(block.number),
+            sentBlock: _now(),
             ref: ref,
             // casting to 'uint128' is safe because the value is capped first
             // forge-lint: disable-next-line(unsafe-typecast)
             data: data > type(uint128).max ? type(uint128).max : uint128(data)
         });
         ++o.live;
+        _dueBy(o, _now() + ACK_TIMEOUT_BLOCKS);
     }
 
-    /// @notice Drops an entry once its acknowledgement has arrived.
+    /// @notice Drops an entry once its acknowledgement has arrived, Stuck or not.
     /// @return closed False when there was no such entry, as for a replayed acknowledgement.
     function close(Data storage o, uint8 kind, uint64 id) internal returns (bool closed) {
-        uint256 key = keyOf(kind, id);
-        if (o.entries[key].kind == 0) return false;
-        delete o.entries[key];
-        --o.live;
+        Entry storage e = o.entries[keyOf(kind, id)];
+        if (e.kind == 0) return false;
+        bool stuck = e.attempts & STUCK != 0;
+        delete o.entries[keyOf(kind, id)];
+        if (!stuck) --o.live;
         return true;
     }
 
     function get(Data storage o, uint8 kind, uint64 id) internal view returns (Entry storage) {
         return o.entries[keyOf(kind, id)];
+    }
+
+    /// @notice An entry still waiting for its acknowledgement and still being sent: present and not Stuck.
+    function isLive(Entry storage e) internal view returns (bool) {
+        return e.kind != 0 && e.attempts & STUCK == 0;
+    }
+
+    /// @notice Records one more send of a live entry. The resend scan that sends it sets `resendAt` itself.
+    /// @return attempt The number of sends so far, this one included.
+    function resent(Entry storage e) internal returns (uint8 attempt) {
+        attempt = e.attempts + 1;
+        e.attempts = attempt;
+        e.sentBlock = _now();
+    }
+
+    /// @notice Gives a live entry up: it stays for a late acknowledgement but no longer counts as waiting work.
+    function markStuck(Data storage o, Entry storage e) internal {
+        e.attempts |= STUCK;
+        --o.live;
+    }
+
+    /// @notice Lowers the block before which no entry is due, to `due` if that is earlier.
+    function _dueBy(Data storage o, uint256 due) private {
+        uint32 prev = o.resendAt;
+        // A Reactive block number fits 32 bits for well over a century.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (prev == 0 || due < prev) o.resendAt = uint32(due);
+    }
+
+    function _now() private view returns (uint32) {
+        // A Reactive block number fits 32 bits for well over a century.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint32(block.number);
+    }
+
+    /// @notice The gas limit of a `settle` callback carrying `items` items.
+    function settleGas(uint256 items) internal pure returns (uint64) {
+        uint256 gasLimit = SETTLE_GAS_BASE + SETTLE_GAS_PER_ITEM * items;
+        // casting to 'uint64' is safe because the limit is capped at 3,000,000
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint64(gasLimit > SETTLE_GAS_CAP ? SETTLE_GAS_CAP : gasLimit);
+    }
+
+    /// @notice A settlement still awaiting its acknowledgement, rebuilt from storage as it would be sent again:
+    ///         its chain, batch, price and the items still waiting on it. Empty once acknowledged.
+    function settlement(Data storage o, Book.Data storage b, uint64 settleId)
+        internal
+        view
+        returns (uint8 chain, uint64 batch, uint256 priceX96, Fill[] memory fills)
+    {
+        Entry storage e = get(o, SETTLE, settleId);
+        if (e.kind == 0) return (0, 0, 0, new Fill[](0));
+        chain = e.chain;
+        batch = e.ref;
+        priceX96 = e.data;
+        uint256 count = e.count;
+        SettleItems storage items = o.settles[settleId];
+        fills = new Fill[](count);
+        uint256 n = 0;
+        for (uint256 i; i < count; ++i) {
+            uint64 orderId = items.orderIds[i];
+            Book.Rec storage r = b.recs[Book.keyOf(chain, orderId)];
+            if (r.state != Book.SETTLING || r.settleId != settleId) continue;
+            bool refund = r.flags & Book.REFUND != 0;
+            fills[n++] = Fill(orderId, refund ? 0 : r.minOut, refund);
+        }
+        assembly ("memory-safe") {
+            mstore(fills, n)
+        }
     }
 }

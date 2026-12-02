@@ -9,6 +9,7 @@ import {Book} from "./Book.sol";
 import {ClearingEngine} from "./ClearingEngine.sol";
 import {ClearingState} from "./ClearingState.sol";
 import {Ledger} from "./Ledger.sol";
+import {Operations} from "./Operations.sol";
 import {Outbox} from "./Outbox.sol";
 
 /// @title Gemel clearing
@@ -16,11 +17,15 @@ import {Outbox} from "./Outbox.sol";
 ///         Sepolia (chain 0) and Unichain Sepolia (chain 1). It hears every hook event and every CCTP mint into a
 ///         hook, records each order the moment it is placed, and on each Cron1 tick clears the waiting orders of
 ///         both chains together at one price against one curve, then pays them out on their own chains.
+///         Between batches the same ticks resend lost callbacks, mint LP shares and pay LPs out, and move
+///         inventory to the chain that needs it, so one pool's liquidity serves both chains.
 /// @dev Each origin log arrives as its own reaction, in no fixed order across chains, so the book lives in
 ///      storage. `react` never reverts on an event from a configured hook or messenger: anything it does not
-///      recognise is ignored without touching state, and the clearing itself runs in a self-call whose failure
-///      is caught and reported. The clearing and refund steps live in `engine` and run on this contract's
-///      storage by `delegatecall`.
+///      recognise is ignored without touching state, and the clearing and the other tick work each run in a
+///      self-call whose failure is caught and reported. The clearing and refund steps live in `engine` and run on
+///      this contract's storage by `delegatecall`; LP and inventory work lives in the linked library `Operations`.
+///      A tick does one heavy job at most: clearing (or refunds) when a batch is due, else resends, else one LP
+///      or inventory step.
 contract GemelClearing is AbstractReactive, ClearingState {
     using Book for Book.Data;
     using Ledger for Ledger.Data;
@@ -32,10 +37,12 @@ contract GemelClearing is AbstractReactive, ClearingState {
     error ZeroAddress();
     error BadBatchBlocks();
     error OnlySelf();
+    error BadBridgeFee();
 
     event ChainConfigured(uint8 indexed chain, uint256 chainId, address hook, address tokenMessenger);
     event BatchBlocksSet(uint8 batchBlocks);
     event PausedSet(bool paused);
+    event BridgeFeeSet(uint16 bps, uint32 flat);
     /// @notice The system contract refused a Cron1 subscribe or unsubscribe; the next reaction tries again.
     event CronSyncFailed(bool subscribe, bytes reason);
 
@@ -47,6 +54,24 @@ contract GemelClearing is AbstractReactive, ClearingState {
     uint256 public constant MINT_AND_WITHDRAW_TOPIC =
         0x50c55e915134d457debfa58eb6f4342956f8b0616d51a89a3659360178e1ab63;
     uint8 public constant MAX_BATCH_BLOCKS = 10;
+    /// @notice A callback with no acknowledgement this many Reactive blocks after it was sent goes out again, at
+    ///         most `MAX_RESENDS` times; then it is given up as Stuck.
+    uint256 public constant ACK_TIMEOUT_BLOCKS = Outbox.ACK_TIMEOUT_BLOCKS;
+    uint256 public constant MAX_RESENDS = Outbox.MAX_RESENDS;
+    /// @notice Reactive blocks a deposit, or a gETH burn, waits before it is acted on.
+    uint256 public constant MATURITY_BLOCKS = Operations.MATURITY_BLOCKS;
+    /// @notice Shares of the first deposit locked for good.
+    uint256 public constant MINIMUM_LIQUIDITY = Operations.MINIMUM_LIQUIDITY;
+    /// @notice Gas limit of `payLp`, `teleportOut`, `teleportIn` and `absorbUsdc`, and of `bridgeUsdcOut`.
+    uint64 public constant CALLBACK_GAS_LIMIT = Operations.CALLBACK_GAS_LIMIT;
+    uint64 public constant BRIDGE_GAS_LIMIT = Operations.BRIDGE_GAS_LIMIT;
+    /// @notice Reactive blocks before a move the sending chain refused is planned again.
+    uint256 public constant MOVE_RETRY_BLOCKS = Operations.MOVE_RETRY_BLOCKS;
+    /// @notice Ticks in a row the order flow may take while other work waits. A batch stays due on every tick
+    ///         while orders wait for inventory, so without this the move they wait for would never be sent.
+    uint8 public constant MAX_ORDER_STREAK = 4;
+    /// @notice Highest proportional part of the CCTP `maxFee`: 1%.
+    uint16 public constant MAX_BRIDGE_FEE_BPS = 100;
 
     uint256 internal constant ORDER_PLACED = uint256(IGemelHook.OrderPlaced.selector);
     uint256 internal constant ORDER_RECLAIMED = uint256(IGemelHook.OrderReclaimed.selector);
@@ -73,6 +98,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
         _book.init();
         _ledger.init();
         _outbox.init();
+        Operations.init(_ops);
         engine = new ClearingEngine();
     }
 
@@ -129,6 +155,21 @@ contract GemelClearing is AbstractReactive, ClearingState {
         paused = p;
         emit PausedSet(p);
         _syncCron();
+    }
+
+    /// @notice The CCTP `maxFee` offered when moving USDC: `amount * bps / 10_000 + flat`. Circle's forwarder keeps
+    ///         all of it, so it is what a move costs the pool.
+    function setBridgeFee(uint16 bps, uint32 flat) external onlyOwner {
+        if (bps > MAX_BRIDGE_FEE_BPS) revert BadBridgeFee();
+        _ops.bridgeFeeBps = bps;
+        _ops.bridgeFeeFlat = flat;
+        emit BridgeFeeSet(bps, flat);
+    }
+
+    /// @notice Sends a callback given up as Stuck once more, unchanged, for instance after its hook's debt with
+    ///         the callback proxy was paid. Its acknowledgement is applied as usual.
+    function retryStuck(uint8 kind, uint64 id) external onlyOwner {
+        Operations.retry(_ops, _outbox, _book, lanes, kind, id);
     }
 
     // ---------------------------------------------------------------- reactions
@@ -308,11 +349,14 @@ contract GemelClearing is AbstractReactive, ClearingState {
         _ledger.reverseFill(r.chain, r.isBuy, r.amountIn, r.minOut);
     }
 
-    // ---------------------------------------------------------------- handlers filled in by the LP and inventory flows
+    // ---------------------------------------------------------------- LP and inventory events
 
     function _onLiquidityDeposited(uint8 chain, uint64 depositId, address lp, uint128 baseAmount, uint128 quoteAmount)
         internal
-        virtual {}
+        virtual
+    {
+        Operations.onDeposited(_ops, chain, depositId, lp, baseAmount, quoteAmount);
+    }
 
     function _onWithdrawRequested(
         uint8 chain,
@@ -321,52 +365,99 @@ contract GemelClearing is AbstractReactive, ClearingState {
         uint128 shares,
         uint128 minBase,
         uint128 minQuote
-    ) internal virtual {}
+    ) internal virtual {
+        Operations.onWithdrawRequested(_ops, _ledger, chain, withdrawId, lp, shares, minBase, minQuote);
+    }
 
-    function _onLpPaid(uint8 chain, uint64 opId, address lp, uint128 baseAmount, uint128 quoteAmount)
-        internal
-        virtual {}
+    function _onLpPaid(uint8 chain, uint64 opId, address, uint128, uint128) internal virtual {
+        Operations.onLpPaid(_ops, _outbox, chain, opId);
+    }
 
+    /// @dev The hook keeps a payout it could not make open under its id, so the same `payLp` is simply sent again
+    ///      when its timeout comes. A new id could pay the LP twice.
     function _onLpPayFailed(uint8 chain, uint64 opId) internal virtual {}
 
-    function _onTeleportedOut(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {}
+    function _onTeleportedOut(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {
+        Operations.onTeleportedOut(_ops, _ledger, _outbox, chain, teleportId, amount);
+    }
 
-    function _onTeleportedIn(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {}
+    function _onTeleportedIn(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {
+        Operations.onTeleportedIn(_ops, _ledger, _outbox, chain, teleportId, amount);
+    }
 
-    function _onTeleportFailed(uint8 chain, uint64 teleportId, uint8 reason) internal virtual {}
+    function _onTeleportFailed(uint8 chain, uint64 teleportId, uint8) internal virtual {
+        Operations.onTeleportFailed(_ops, _outbox, chain, teleportId);
+    }
 
-    function _onUsdcBridgedOut(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {}
+    function _onUsdcBridgedOut(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {
+        Operations.onUsdcBridgedOut(_ops, _ledger, _outbox, chain, bridgeId, amount);
+    }
 
-    function _onUsdcAbsorbed(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {}
+    function _onUsdcAbsorbed(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {
+        Operations.onUsdcAbsorbed(_ops, _ledger, _outbox, chain, bridgeId, amount);
+    }
 
-    function _onBridgeFailed(uint8 chain, uint64 bridgeId, uint8 reason) internal virtual {}
+    function _onBridgeFailed(uint8 chain, uint64 bridgeId, uint8) internal virtual {
+        Operations.onBridgeFailed(_ops, _outbox, chain, bridgeId);
+    }
 
     /// @dev CCTP minted `amount` USDC (net of `feeCollected`) to this chain's hook.
-    function _onUsdcMinted(uint8 chain, address mintToken, uint256 amount, uint256 feeCollected) internal virtual {}
+    function _onUsdcMinted(uint8 chain, address, uint256 amount, uint256) internal virtual {
+        Operations.onUsdcMinted(_ops, chain, amount);
+    }
 
     // ---------------------------------------------------------------- Cron1 and clearing
 
-    /// @dev One Cron1 tick. Paused, or after repeated clearing failures, it refunds instead of clearing.
-    ///      Otherwise it clears once the oldest waiting order has waited `batchBlocks` blocks. The step runs as a
-    ///      self-call, so a failure is reported and leaves no trace instead of reverting the reaction.
+    /// @dev One Cron1 tick, one heavy job at most. The order flow comes first: a clearing once the oldest waiting
+    ///      order has waited `batchBlocks` blocks, or refunds while paused or after repeated clearing failures.
+    ///      Otherwise the tick resends callbacks past their timeout, or else takes one LP or inventory step. After
+    ///      `MAX_ORDER_STREAK` order ticks in a row, a tick that finds other work likely does that instead, and the
+    ///      batch clears one block later. Every job runs as a self-call, so a failure is reported and leaves no trace
+    ///      instead of reverting the reaction.
     // The only external calls are to this contract itself.
     // forge-lint: disable-next-item(reentrancy-no-eth, reentrancy-events)
     function _onCronTick(uint256) internal virtual {
-        if (paused) {
-            _refundBook(type(uint64).max);
+        uint8 streak = _outbox.orderStreak;
+        if ((streak < MAX_ORDER_STREAK || !_otherWorkLikely()) && _orderTick()) {
+            if (streak < MAX_ORDER_STREAK) _outbox.orderStreak = streak + 1;
             return;
         }
+        if (streak != 0) _outbox.orderStreak = 0;
+        try this.workStep() {}
+        catch (bytes memory reason) {
+            emit OpsFailed(reason);
+        }
+    }
+
+    /// @dev The order flow's job for this tick, if it has one: passing a long run of closed queue entries, a refund
+    ///      step while paused or draining, or a clearing that is due.
+    /// @return ran Whether the tick was spent on the order flow.
+    // The only external calls are to this contract itself; `drainUntil` is read afterwards on purpose.
+    // forge-lint: disable-next-item(reentrancy-no-eth, reentrancy-events)
+    function _orderTick() internal returns (bool ran) {
         uint64 drain = drainUntil;
-        if (drain != 0) {
-            _refundBook(drain);
-            if (_book.head >= drain && _book.resting.length == 0) drainUntil = 0;
-            return;
-        }
+        bool refunding = paused || drain != 0;
         uint64 head = _book.head;
         (bool found, uint256 key) = _book.front(MAX_QUEUE_SCAN);
         uint256 skipped = _book.head - head;
-        if (!found || skipped > MAX_STALE_PER_STEP) return;
-        if (block.number < uint256(_book.recs[key].arrivalBlock) + batchBlocks) return;
+        // A long run of closed entries takes the tick on its own, so neither a clearing nor a refund step ever
+        // pays to pass more than `MAX_STALE_PER_STEP` of them.
+        if (skipped > MAX_STALE_PER_STEP) return true;
+        if (refunding) {
+            uint64 endPos = paused ? type(uint64).max : drain;
+            if (_book.resting.length == 0 && !(found && _book.head < endPos)) {
+                if (drain != 0) drainUntil = 0;
+                return false;
+            }
+            _staleBudget = MAX_STALE_PER_STEP - skipped;
+            try this.refundStep(endPos) {}
+            catch (bytes memory reason) {
+                emit ClearFailed(reason);
+            }
+            if (drain != 0 && _book.head >= drain && _book.resting.length == 0) drainUntil = 0;
+            return true;
+        }
+        if (!found || block.number < uint256(_book.recs[key].arrivalBlock) + batchBlocks) return false;
         _staleBudget = MAX_STALE_PER_STEP - skipped;
         try this.clearStep() {
             if (consecutiveFailures != 0) consecutiveFailures = 0;
@@ -379,16 +470,28 @@ contract GemelClearing is AbstractReactive, ClearingState {
             }
             consecutiveFailures = failures;
         }
+        return true;
     }
 
-    // The only external call is to this contract itself; `drainUntil` is read by the caller afterwards on purpose.
-    // forge-lint: disable-next-item(reentrancy-events, reentrancy-no-eth)
-    function _refundBook(uint64 endPos) internal {
-        _staleBudget = MAX_STALE_PER_STEP;
-        try this.refundStep(endPos) {}
-        catch (bytes memory reason) {
-            emit ClearFailed(reason);
+    /// @dev Whether work besides the order flow is likely waiting: a callback due for a resend, a deposit, an LP
+    ///      payout or a step of a move, or a chain short of or owing an asset. Cheap enough to check before a
+    ///      clearing: six slot reads, some of which the clearing makes anyway.
+    function _otherWorkLikely() internal view returns (bool) {
+        if (_outbox.live != 0 && block.number >= _outbox.resendAt) return true;
+        if (Operations.pending(_ops)) return true;
+        for (uint256 c; c < 2; ++c) {
+            uint128[2] storage short = _ledger.shortfall[c];
+            uint128[2] storage owed = _ledger.deficit[c];
+            if (short[0] | short[1] | owed[0] | owed[1] != 0) return true;
         }
+        return false;
+    }
+
+    /// @notice One tick's work besides the order flow: the callbacks due for a resend, or else one LP or inventory
+    ///         step. Callable only by this contract, from a Cron1 tick; see `Operations.work`.
+    function workStep() external {
+        _onlySelf();
+        Operations.work(_ops, _ledger, _outbox, _book, lanes);
     }
 
     /// @notice One clearing: takes up to `MAX_OPEN_PER_CLEAR` queued orders that arrived before this block plus
@@ -424,11 +527,12 @@ contract GemelClearing is AbstractReactive, ClearingState {
 
     // ---------------------------------------------------------------- Cron1 subscription
 
-    /// @dev Whether anything needs a tick: queued orders, callbacks awaiting acknowledgement, or resting orders
-    ///      to refund while paused or draining. Resting orders alone never do: they are looked at again only
-    ///      when a clearing runs for other work.
+    /// @dev Whether anything needs a tick: queued orders, callbacks awaiting acknowledgement (Stuck ones are not),
+    ///      resting orders to refund while paused or draining, or a deposit, an LP payout or a step of a move.
+    ///      Resting orders alone never do: they are looked at again only when a clearing runs for other work.
     function _hasWork() internal view virtual returns (bool) {
-        return _book.openCount != 0 || _outbox.live != 0 || ((paused || drainUntil != 0) && _book.resting.length != 0);
+        return _book.openCount != 0 || _outbox.live != 0 || ((paused || drainUntil != 0) && _book.resting.length != 0)
+            || Operations.pending(_ops);
     }
 
     /// @dev Runs at the end of every reaction: subscribes to Cron1 when work appears and unsubscribes in the
@@ -522,6 +626,37 @@ contract GemelClearing is AbstractReactive, ClearingState {
         return _ledger.shares[lp];
     }
 
+    /// @notice A deposit by its chain and the hook's deposit id: pending until it matures, then matured.
+    function depositOf(uint8 chain, uint64 depositId) external view returns (Operations.Deposit memory) {
+        return _ops.deposits[(uint256(chain) << 64) | depositId];
+    }
+
+    /// @notice An LP payout by its `payLp` id.
+    function lpPayoutOf(uint64 opId) external view returns (Operations.LpOp memory) {
+        return _ops.lpOps[opId];
+    }
+
+    /// @notice The payout a withdraw request became; `type(uint64).max` if it was rejected, 0 if never seen.
+    function withdrawalOf(uint8 chain, uint64 withdrawId) external view returns (uint64) {
+        return _ops.withdrawals[(uint256(chain) << 64) | withdrawId];
+    }
+
+    /// @notice The move of asset `a` in progress, if any.
+    function moveOf(Asset a) external view returns (Operations.Move memory) {
+        return _ops.moves[uint8(a)];
+    }
+
+    /// @notice Inventory of asset `a` burned on one chain and not yet credited on the other. Across the chains,
+    ///         custody less deficit plus this equals the reserve.
+    function inFlightOf(Asset a) external view returns (uint256) {
+        return Operations.inFlight(_ops, uint8(a));
+    }
+
+    /// @notice The CCTP `maxFee` offered when moving USDC: `amount * bps / 10_000 + flat`.
+    function bridgeFee() external view returns (uint16 bps, uint32 flat) {
+        return (_ops.bridgeFeeBps, _ops.bridgeFeeFlat);
+    }
+
     function totalShares() external view returns (uint256) {
         return _ledger.totalShares;
     }
@@ -543,28 +678,10 @@ contract GemelClearing is AbstractReactive, ClearingState {
     /// @notice A settlement still awaiting its acknowledgement, rebuilt from storage as it would be sent again:
     ///         its chain, batch, price and the items still waiting on it. Empty once acknowledged.
     function settlementOf(uint64 settleId)
-        public
+        external
         view
         returns (uint8 chain, uint64 batch, uint256 priceX96, Fill[] memory fills)
     {
-        Outbox.Entry storage e = _outbox.get(Outbox.SETTLE, settleId);
-        if (e.kind == 0) return (0, 0, 0, new Fill[](0));
-        chain = e.chain;
-        batch = e.ref;
-        priceX96 = e.data;
-        uint256 count = e.count;
-        Outbox.SettleItems storage items = _outbox.settles[settleId];
-        fills = new Fill[](count);
-        uint256 n = 0;
-        for (uint256 i; i < count; ++i) {
-            uint64 orderId = items.orderIds[i];
-            Book.Rec storage r = _book.get(chain, orderId);
-            if (r.state != Book.SETTLING || r.settleId != settleId) continue;
-            bool refund = r.flags & Book.REFUND != 0;
-            fills[n++] = Fill(orderId, refund ? 0 : r.minOut, refund);
-        }
-        assembly ("memory-safe") {
-            mstore(fills, n)
-        }
+        return _outbox.settlement(_book, settleId);
     }
 }

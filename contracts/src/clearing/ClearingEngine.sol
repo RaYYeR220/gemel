@@ -416,15 +416,11 @@ contract ClearingEngine is ClearingState {
             mstore(fills, n)
         }
         Lane storage lane = lanes[chain];
-        uint256 gasLimit = SETTLE_GAS_BASE + SETTLE_GAS_PER_ITEM * n;
-        if (gasLimit > SETTLE_GAS_CAP) gasLimit = SETTLE_GAS_CAP;
         SYSTEM.requestCallbackV_1_0(
             ISystemContract.CallbackConfiguration_V_1_0({
                 chainId: lane.chainId,
                 recipient: lane.hook,
-                // casting to 'uint64' is safe because the limit is capped at 3,000,000
-                // forge-lint: disable-next-line(unsafe-typecast)
-                gasLimit: uint64(gasLimit),
+                gasLimit: Outbox.settleGas(n),
                 payload: abi.encodeCall(IGemelHook.settle, (address(0), settleId, o.batchId, o.priceX96, fills))
             })
         );
