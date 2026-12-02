@@ -1,0 +1,477 @@
+{
+  "schema": "gemel.omniab/1",
+  "generatedAt": "2026-12-02T22:38:45.770Z",
+  "gitSha": "8d713e983248327832e2b24cf018fb1106eb589d",
+  "inputs": {
+    "prices": "data/eth-usd-1s-20261202T22Z.json",
+    "pricesSha256": "c023ffd0725b93cd18e9ed8a9e15a9c8bd145a9666b834e4fd267ef7302c90e2",
+    "modelSource": "apps/bench/src/model/lvr.ts",
+    "modelSha256": "d474f4c252bdecbdfbe0dc8ea7e01a8709345167f562d5bee5a8ce5d7cc72ed5",
+    "gitShaMeaning": "repository HEAD when this file was generated; modelSha256 pins the exact model source",
+    "definition": "LP loss = arbitrage profit marked at the reference price, per trade over the LP curve value, scaled to one day. analytic = Milionis-Moallemi-Roughgarden 2023 closed form (GBM with the measured sigma, Poisson batch arrivals at mean dt). sim = constant-product pool, 0.30% fee on input kept beside the curve, trading only every dt seconds on the real 1 s path, averaged over every whole-second offset of the batch grid. Both are MODELED; live is filled by the on-chain A/B run."
+  },
+  "model": {
+    "status": "MODELED",
+    "source": "binance:ETHUSDT:1s",
+    "window": {
+      "fromSec": 1796162400,
+      "toSec": 1796248800
+    },
+    "n": 86400,
+    "sigmaPerSqrtSec": 0.00008339159049380463,
+    "returns1s": {
+      "kurtosis": 126.50405789750087,
+      "zeroShare": 0.5166379240500468,
+      "maxAbsBps": 41.12789600388999,
+      "over10Bps": 33
+    },
+    "feePips": 3000,
+    "rows": [
+      {
+        "dtSec": 1,
+        "pTradeAnalytic": 0.019276691698614963,
+        "analyticLossBpsPerDay": 0.014477739935445707,
+        "simLossBpsPerDay": 0.08656318687396417,
+        "simTradesPerHour": 47.042211136702974,
+        "simPTrade": 0.01306728087130638,
+        "analyticLossUsdPerDayPer1M": 1.4477739935445706,
+        "simLossUsdPerDayPer1M": 8.656318687396416,
+        "simLossBpsPerDayRange": {
+          "min": 0.08656318687396417,
+          "max": 0.08656318687396417
+        },
+        "simPhases": 1,
+        "simTop1PctTradesLossShare": 0.446033356815822,
+        "varianceRatio": 1
+      },
+      {
+        "dtSec": 2,
+        "pTradeAnalytic": 0.027045410239459555,
+        "analyticLossBpsPerDay": 0.020312428191320262,
+        "simLossBpsPerDay": 0.10308142281875372,
+        "simTradesPerHour": 33.39641011910446,
+        "simPTrade": 0.018553452133236968,
+        "analyticLossUsdPerDayPer1M": 2.0312428191320264,
+        "simLossUsdPerDayPer1M": 10.308142281875373,
+        "simLossBpsPerDayRange": {
+          "min": 0.09898814180058067,
+          "max": 0.10717470383692677
+        },
+        "simPhases": 2,
+        "simTop1PctTradesLossShare": 0.39802843182756975,
+        "varianceRatio": 1.1115291591514267
+      },
+      {
+        "dtSec": 3,
+        "pTradeAnalytic": 0.03292360735507278,
+        "analyticLossBpsPerDay": 0.02472724222993717,
+        "simLossBpsPerDay": 0.11296108484759608,
+        "simTradesPerHour": 27.22284322003374,
+        "simPTrade": 0.02268543556360625,
+        "analyticLossUsdPerDayPer1M": 2.472724222993717,
+        "simLossUsdPerDayPer1M": 11.296108484759609,
+        "simLossBpsPerDayRange": {
+          "min": 0.11067731001392661,
+          "max": 0.11485601260366275
+        },
+        "simPhases": 3,
+        "simTop1PctTradesLossShare": 0.3508655334825073,
+        "varianceRatio": 1.1701258163874722
+      },
+      {
+        "dtSec": 5,
+        "pTradeAnalytic": 0.042100843534649254,
+        "analyticLossBpsPerDay": 0.0316197962434258,
+        "simLossBpsPerDay": 0.13924624740856115,
+        "simTradesPerHour": 21.184072851739256,
+        "simPTrade": 0.02942164193101024,
+        "analyticLossUsdPerDayPer1M": 3.16197962434258,
+        "simLossUsdPerDayPer1M": 13.924624740856114,
+        "simLossBpsPerDayRange": {
+          "min": 0.12737099407909505,
+          "max": 0.15136832691035984
+        },
+        "simPhases": 5,
+        "simTop1PctTradesLossShare": 0.3522541171475046,
+        "varianceRatio": 1.2506193294407244
+      },
+      {
+        "dtSec": 7,
+        "pTradeAnalytic": 0.04943308546276438,
+        "analyticLossBpsPerDay": 0.03712666917778149,
+        "simLossBpsPerDay": 0.15520397914721515,
+        "simTradesPerHour": 18.090127088127147,
+        "simPTrade": 0.035174029250214366,
+        "analyticLossUsdPerDayPer1M": 3.712666917778149,
+        "simLossUsdPerDayPer1M": 15.520397914721515,
+        "simLossBpsPerDayRange": {
+          "min": 0.14942775911513553,
+          "max": 0.16240192630109315
+        },
+        "simPhases": 7,
+        "simTop1PctTradesLossShare": 0.36148334581727,
+        "varianceRatio": 1.2783523756574828
+      },
+      {
+        "dtSec": 10,
+        "pTradeAnalytic": 0.058519084787204495,
+        "analyticLossBpsPerDay": 0.04395069984287383,
+        "simLossBpsPerDay": 0.17930884621856064,
+        "simTradesPerHour": 15.417641186136558,
+        "simPTrade": 0.0428245737996939,
+        "analyticLossUsdPerDayPer1M": 4.395069984287383,
+        "simLossUsdPerDayPer1M": 17.930884621856062,
+        "simLossBpsPerDayRange": {
+          "min": 0.1661748522393923,
+          "max": 0.18798167801317145
+        },
+        "simPhases": 10,
+        "simTop1PctTradesLossShare": 0.3766349761790598,
+        "varianceRatio": 1.3170827475027842
+      },
+      {
+        "dtSec": 12,
+        "pTradeAnalytic": 0.06374838782003966,
+        "analyticLossBpsPerDay": 0.047878162632480244,
+        "simLossBpsPerDay": 0.19158930600986623,
+        "simTradesPerHour": 14.164259603188292,
+        "simPTrade": 0.047211188346632516,
+        "analyticLossUsdPerDayPer1M": 4.787816263248025,
+        "simLossUsdPerDayPer1M": 19.158930600986622,
+        "simLossBpsPerDayRange": {
+          "min": 0.17282420152270753,
+          "max": 0.20334481174921454
+        },
+        "simPhases": 12,
+        "simTop1PctTradesLossShare": 0.38970575937126384,
+        "varianceRatio": 1.339607416842691
+      }
+    ],
+    "ratio7to1": {
+      "analytic": 2.564396745854278,
+      "sim": 1.7929559290971098
+    },
+    "perHour": [
+      {
+        "fromSec": 1796162400,
+        "sigmaPerSqrtSec": 0.00013793284354277104,
+        "simLossBpsPerDay": [
+          0.6801587532498284,
+          0.7563016419599327,
+          0.7320028651201903,
+          0.9650916412265547,
+          1.07134946056055,
+          1.2481141476804414,
+          1.37219953692422
+        ]
+      },
+      {
+        "fromSec": 1796166000,
+        "sigmaPerSqrtSec": 0.00006983645833769901,
+        "simLossBpsPerDay": [
+          0.017915842575941095,
+          0.022845981720900115,
+          0.026433422732041963,
+          0.033855990520199435,
+          0.03812019198930366,
+          0.04292657068100831,
+          0.04438842118830608
+        ]
+      },
+      {
+        "fromSec": 1796169600,
+        "sigmaPerSqrtSec": 0.00007175353997031006,
+        "simLossBpsPerDay": [
+          0.0019353800670137546,
+          0.0015981034712549684,
+          0.0014536521802181641,
+          0.001546957873160645,
+          0.0016864824250139162,
+          0.0014303402252511302,
+          0.0011108172676608714
+        ]
+      },
+      {
+        "fromSec": 1796173200,
+        "sigmaPerSqrtSec": 0.00006939253952659413,
+        "simLossBpsPerDay": [
+          0.000004370380884523871,
+          0.000004370367612474385,
+          0.000006191331937362238,
+          0.00000655549200211023,
+          0.0000056189872478107595,
+          0.0001469350571096163,
+          0.0001157987835574017
+        ]
+      },
+      {
+        "fromSec": 1796176800,
+        "sigmaPerSqrtSec": 0.0000710815315927569,
+        "simLossBpsPerDay": [
+          0.04724063277717367,
+          0.05422550834314943,
+          0.0644563718908532,
+          0.06605735224677076,
+          0.061725001238666956,
+          0.06052977291269862,
+          0.05828000115102488
+        ]
+      },
+      {
+        "fromSec": 1796180400,
+        "sigmaPerSqrtSec": 0.0000660458141120084,
+        "simLossBpsPerDay": [
+          0.05564822191517436,
+          0.062360506429183636,
+          0.0725571705285782,
+          0.0796620015291031,
+          0.09082460555628102,
+          0.10450410002133785,
+          0.11374802658943899
+        ]
+      },
+      {
+        "fromSec": 1796184000,
+        "sigmaPerSqrtSec": 0.00006562654296779666,
+        "simLossBpsPerDay": [
+          0.051088485564559534,
+          0.06006598437894639,
+          0.06946960547141814,
+          0.08079640600369373,
+          0.08492189751523564,
+          0.08426945407672982,
+          0.088096969372338
+        ]
+      },
+      {
+        "fromSec": 1796187600,
+        "sigmaPerSqrtSec": 0.000055680052793421174,
+        "simLossBpsPerDay": [
+          0.002751280926205168,
+          0.003874473125398871,
+          0.004776066453494442,
+          0.005485295243489,
+          0.0058433542648305345,
+          0.0058460443038742165,
+          0.006401450544849643
+        ]
+      },
+      {
+        "fromSec": 1796191200,
+        "sigmaPerSqrtSec": 0.00005048278673774623,
+        "simLossBpsPerDay": [
+          0.006413545367666002,
+          0.0090748656331887,
+          0.011121819814869151,
+          0.01373340519809799,
+          0.01289594209450684,
+          0.01012114502781809,
+          0.008266034107873646
+        ]
+      },
+      {
+        "fromSec": 1796194800,
+        "sigmaPerSqrtSec": 0.00005839069298650677,
+        "simLossBpsPerDay": [
+          0.07169501782252301,
+          0.0937642015837206,
+          0.10008293577054468,
+          0.0934647755372539,
+          0.08973800667660559,
+          0.09527727751028946,
+          0.09525669094813043
+        ]
+      },
+      {
+        "fromSec": 1796198400,
+        "sigmaPerSqrtSec": 0.00012874185311042172,
+        "simLossBpsPerDay": [
+          0.28172874781734747,
+          0.3696893175963726,
+          0.44847871509739595,
+          0.5636355086381054,
+          0.6502391458371329,
+          0.76890643361465,
+          0.814640732271366
+        ]
+      },
+      {
+        "fromSec": 1796202000,
+        "sigmaPerSqrtSec": 0.00007390076720653847,
+        "simLossBpsPerDay": [
+          0.07620013588919768,
+          0.09310639624360696,
+          0.09237486199399958,
+          0.11223586693751242,
+          0.12480455411448992,
+          0.13900247848113045,
+          0.14840040680698002
+        ]
+      },
+      {
+        "fromSec": 1796205600,
+        "sigmaPerSqrtSec": 0.0000645069285763965,
+        "simLossBpsPerDay": [
+          0.01339053045243047,
+          0.01455813459845548,
+          0.015258696738988234,
+          0.020792531055829455,
+          0.020372820166455672,
+          0.02065276330194497,
+          0.021051748856380708
+        ]
+      },
+      {
+        "fromSec": 1796209200,
+        "sigmaPerSqrtSec": 0.00006027299893074181,
+        "simLossBpsPerDay": [
+          0.040631486053299616,
+          0.04467662101435603,
+          0.05438121822091677,
+          0.07001309133568749,
+          0.07686472692789488,
+          0.08636696521099407,
+          0.09216793714810813
+        ]
+      },
+      {
+        "fromSec": 1796212800,
+        "sigmaPerSqrtSec": 0.00005315877620396128,
+        "simLossBpsPerDay": [
+          0.004615462344678945,
+          0.007272964248589401,
+          0.009193168137971905,
+          0.012154695107316696,
+          0.014714559782280898,
+          0.01619617578097643,
+          0.017504307544749863
+        ]
+      },
+      {
+        "fromSec": 1796216400,
+        "sigmaPerSqrtSec": 0.00007685150988864963,
+        "simLossBpsPerDay": [
+          0.0005013425448164177,
+          0.0006525548416663323,
+          0.0007058524652599757,
+          0.0005529037015151431,
+          0.000397544712483597,
+          0.00014100716723595773,
+          0.0001892068468321465
+        ]
+      },
+      {
+        "fromSec": 1796220000,
+        "sigmaPerSqrtSec": 0.00015578258598217878,
+        "simLossBpsPerDay": [
+          0.2099525176486893,
+          0.2690188613618929,
+          0.31814064327382935,
+          0.41216789331439524,
+          0.4697726326290815,
+          0.5240039735378217,
+          0.5321002060269204
+        ]
+      },
+      {
+        "fromSec": 1796223600,
+        "sigmaPerSqrtSec": 0.00012230630373597306,
+        "simLossBpsPerDay": [
+          0.07737166592309433,
+          0.09606812328573969,
+          0.1118529426754854,
+          0.1302504456903141,
+          0.13919719219335477,
+          0.14608765714293673,
+          0.15858492442466188
+        ]
+      },
+      {
+        "fromSec": 1796227200,
+        "sigmaPerSqrtSec": 0.00009636164200788965,
+        "simLossBpsPerDay": [
+          0.18812646731833874,
+          0.20820941915234964,
+          0.22807011347455944,
+          0.26862008729084175,
+          0.30060534014647405,
+          0.366084540747205,
+          0.3904801860165701
+        ]
+      },
+      {
+        "fromSec": 1796230800,
+        "sigmaPerSqrtSec": 0.00007377090134652291,
+        "simLossBpsPerDay": [
+          0.04244027939055108,
+          0.04981030736097297,
+          0.05441524526601819,
+          0.06027564920836457,
+          0.070186590787734,
+          0.07614025551860501,
+          0.08404916433375607
+        ]
+      },
+      {
+        "fromSec": 1796234400,
+        "sigmaPerSqrtSec": 0.00004791573920544063,
+        "simLossBpsPerDay": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "fromSec": 1796238000,
+        "sigmaPerSqrtSec": 0.00005521473809633724,
+        "simLossBpsPerDay": [
+          0.01869381207860679,
+          0.02194769961841515,
+          0.026992681349142147,
+          0.033352111117648256,
+          0.03820920751136514,
+          0.042605817857927074,
+          0.045735591455856095
+        ]
+      },
+      {
+        "fromSec": 1796241600,
+        "sigmaPerSqrtSec": 0.0000503354250251186,
+        "simLossBpsPerDay": [
+          0.006069102956028096,
+          0.006478675152035958,
+          0.006920189664042045,
+          0.007459109860341419,
+          0.007479299268842659,
+          0.007205175686633,
+          0.007138464746989997
+        ]
+      },
+      {
+        "fromSec": 1796245200,
+        "sigmaPerSqrtSec": 0.0000993067867815344,
+        "simLossBpsPerDay": [
+          0.18297018363241555,
+          0.22840262579712262,
+          0.26199849852103047,
+          0.31083868261890846,
+          0.3551690743775078,
+          0.4572587262654972,
+          0.4987553750408205
+        ]
+      }
+    ],
+    "hourlyRatio7to1": {
+      "hoursCounted": 23,
+      "hoursAbove1": 21,
+      "min": 0.7929602556056169,
+      "median": 1.6537730617145834,
+      "max": 3.1881009275798684
+    }
+  },
+  "live": null
+}
