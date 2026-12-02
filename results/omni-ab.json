@@ -1,14 +1,14 @@
 {
   "schema": "gemel.omniab/1",
-  "generatedAt": "2026-12-02T22:38:45.770Z",
-  "gitSha": "8d713e983248327832e2b24cf018fb1106eb589d",
+  "generatedAt": "2026-12-02T22:46:04.941Z",
+  "gitSha": "9b111237075937a3da322e94073e055f6481b4c0",
   "inputs": {
     "prices": "data/eth-usd-1s-20261202T22Z.json",
     "pricesSha256": "c023ffd0725b93cd18e9ed8a9e15a9c8bd145a9666b834e4fd267ef7302c90e2",
     "modelSource": "apps/bench/src/model/lvr.ts",
-    "modelSha256": "d474f4c252bdecbdfbe0dc8ea7e01a8709345167f562d5bee5a8ce5d7cc72ed5",
+    "modelSha256": "76268e091cf6dd143fd84112013ecab978e0b4b0c00780f5751491f6f335a458",
     "gitShaMeaning": "repository HEAD when this file was generated; modelSha256 pins the exact model source",
-    "definition": "LP loss = arbitrage profit marked at the reference price, per trade over the LP curve value, scaled to one day. analytic = Milionis-Moallemi-Roughgarden 2023 closed form (GBM with the measured sigma, Poisson batch arrivals at mean dt). sim = constant-product pool, 0.30% fee on input kept beside the curve, trading only every dt seconds on the real 1 s path, averaged over every whole-second offset of the batch grid. Both are MODELED; live is filled by the on-chain A/B run."
+    "definition": "LP loss = arbitrage profit marked at the reference price, per trade over the LP curve value, scaled to one day. analytic = the Poisson-arrival closed form of Milionis-Moallemi-Roughgarden 2023 (GBM at the measured sigma, batches arriving as a Poisson process with mean gap dt). sim = constant-product pool, 0.30% fee on input kept beside the curve, trading on a FIXED batch grid every dt seconds on the real 1 s path, averaged over every whole-second offset of the grid. gaussianControl = the same fixed-grid simulator on a seeded GBM at the realized sigma; real sim vs control isolates the shape of the real returns (fat tails) from batch timing. All three are MODELED; live is filled by the on-chain A/B run."
   },
   "model": {
     "status": "MODELED",
@@ -151,6 +151,72 @@
       "analytic": 2.564396745854278,
       "sim": 1.7929559290971098
     },
+    "headline": {
+      "fromDtSec": 1,
+      "toDtSec": 7,
+      "fromUsdPerDayPer1M": 8.656318687396416,
+      "toUsdPerDayPer1M": 15.520397914721515,
+      "ratio": 1.7929559290971098,
+      "text": "$8.66 → $15.52 per $1M per day, 1.79×"
+    },
+    "gaussianControl": {
+      "seed": 1,
+      "n": 864000,
+      "sigmaPerSqrtSec": 0.00008339159049380463,
+      "realizedSigmaPerSqrtSec": 0.00008335105963286455,
+      "rows": [
+        {
+          "dtSec": 1,
+          "simLossBpsPerDay": 0.01160263120090238,
+          "simLossUsdPerDayPer1M": 1.160263120090238,
+          "simPTrade": 0.018746549475173003,
+          "simOverAnalytic": 0.8014117709419392
+        },
+        {
+          "dtSec": 2,
+          "simLossBpsPerDay": 0.016320102666926857,
+          "simLossUsdPerDayPer1M": 1.6320102666926857,
+          "simPTrade": 0.02633683601794603,
+          "simOverAnalytic": 0.803454048585911
+        },
+        {
+          "dtSec": 3,
+          "simLossBpsPerDay": 0.019896895268410913,
+          "simLossUsdPerDayPer1M": 1.9896895268410912,
+          "simPTrade": 0.0321423985581933,
+          "simOverAnalytic": 0.8046548451861657
+        },
+        {
+          "dtSec": 5,
+          "simLossBpsPerDay": 0.025413464295890604,
+          "simLossUsdPerDayPer1M": 2.54134642958906,
+          "simPTrade": 0.04130791838162215,
+          "simOverAnalytic": 0.8037200524710661
+        },
+        {
+          "dtSec": 7,
+          "simLossBpsPerDay": 0.029890496145926947,
+          "simLossUsdPerDayPer1M": 2.9890496145926946,
+          "simPTrade": 0.04840399173690108,
+          "simOverAnalytic": 0.805095011426852
+        },
+        {
+          "dtSec": 10,
+          "simLossBpsPerDay": 0.03549285771070835,
+          "simLossUsdPerDayPer1M": 3.549285771070835,
+          "simPTrade": 0.05749659428928576,
+          "simOverAnalytic": 0.8075606949968321
+        },
+        {
+          "dtSec": 12,
+          "simLossBpsPerDay": 0.038777484031971364,
+          "simLossUsdPerDayPer1M": 3.8777484031971365,
+          "simPTrade": 0.06262275720264633,
+          "simOverAnalytic": 0.8099200533160177
+        }
+      ],
+      "ratio7to1": 2.5761825596595926
+    },
     "perHour": [
       {
         "fromSec": 1796162400,
@@ -163,7 +229,8 @@
           1.07134946056055,
           1.2481141476804414,
           1.37219953692422
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796166000,
@@ -176,7 +243,8 @@
           0.03812019198930366,
           0.04292657068100831,
           0.04438842118830608
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796169600,
@@ -189,7 +257,8 @@
           0.0016864824250139162,
           0.0014303402252511302,
           0.0011108172676608714
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796173200,
@@ -202,7 +271,8 @@
           0.0000056189872478107595,
           0.0001469350571096163,
           0.0001157987835574017
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796176800,
@@ -215,7 +285,8 @@
           0.061725001238666956,
           0.06052977291269862,
           0.05828000115102488
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796180400,
@@ -228,7 +299,8 @@
           0.09082460555628102,
           0.10450410002133785,
           0.11374802658943899
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796184000,
@@ -241,7 +313,8 @@
           0.08492189751523564,
           0.08426945407672982,
           0.088096969372338
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796187600,
@@ -254,7 +327,8 @@
           0.0058433542648305345,
           0.0058460443038742165,
           0.006401450544849643
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796191200,
@@ -267,7 +341,8 @@
           0.01289594209450684,
           0.01012114502781809,
           0.008266034107873646
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796194800,
@@ -280,7 +355,8 @@
           0.08973800667660559,
           0.09527727751028946,
           0.09525669094813043
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796198400,
@@ -293,7 +369,8 @@
           0.6502391458371329,
           0.76890643361465,
           0.814640732271366
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796202000,
@@ -306,7 +383,8 @@
           0.12480455411448992,
           0.13900247848113045,
           0.14840040680698002
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796205600,
@@ -319,7 +397,8 @@
           0.020372820166455672,
           0.02065276330194497,
           0.021051748856380708
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796209200,
@@ -332,7 +411,8 @@
           0.07686472692789488,
           0.08636696521099407,
           0.09216793714810813
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796212800,
@@ -345,7 +425,8 @@
           0.014714559782280898,
           0.01619617578097643,
           0.017504307544749863
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796216400,
@@ -358,7 +439,8 @@
           0.000397544712483597,
           0.00014100716723595773,
           0.0001892068468321465
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796220000,
@@ -371,7 +453,8 @@
           0.4697726326290815,
           0.5240039735378217,
           0.5321002060269204
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796223600,
@@ -384,7 +467,8 @@
           0.13919719219335477,
           0.14608765714293673,
           0.15858492442466188
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796227200,
@@ -397,7 +481,8 @@
           0.30060534014647405,
           0.366084540747205,
           0.3904801860165701
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796230800,
@@ -410,7 +495,8 @@
           0.070186590787734,
           0.07614025551860501,
           0.08404916433375607
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796234400,
@@ -423,7 +509,8 @@
           0,
           0,
           0
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796238000,
@@ -436,7 +523,8 @@
           0.03820920751136514,
           0.042605817857927074,
           0.045735591455856095
-        ]
+        ],
+        "noisy": false
       },
       {
         "fromSec": 1796241600,
@@ -449,7 +537,8 @@
           0.007479299268842659,
           0.007205175686633,
           0.007138464746989997
-        ]
+        ],
+        "noisy": true
       },
       {
         "fromSec": 1796245200,
@@ -462,15 +551,19 @@
           0.3551690743775078,
           0.4572587262654972,
           0.4987553750408205
-        ]
+        ],
+        "noisy": false
       }
     ],
     "hourlyRatio7to1": {
-      "hoursCounted": 23,
-      "hoursAbove1": 21,
-      "min": 0.7929602556056169,
-      "median": 1.6537730617145834,
-      "max": 3.1881009275798684
+      "lossFloorBpsPerDay": 0.008656318687396417,
+      "hoursNoisy": 8,
+      "hoursCounted": 16,
+      "hoursAbove1": 16,
+      "min": 1.251663077882859,
+      "median": 1.6580121414209623,
+      "max": 2.3080326408815792,
+      "lossWeighted": 1.7930424425156761
     }
   },
   "live": null

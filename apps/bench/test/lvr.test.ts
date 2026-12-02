@@ -7,6 +7,7 @@ import {
   arbLossAtBatches,
   buildModel,
   fixedBatches,
+  gaussianControl,
   newPool,
   poissonGbmBatches,
   pTradeAnalytic,
@@ -130,13 +131,20 @@ describe('lvr simulator', () => {
 describe('lvr model', () => {
   it('ratio7to1_computed: ratios are row 7 over row 1 and the model validates', () => {
     const rows = seededGbm({ seed: 3, sigma: 1e-4, n: 21_600, t0: T0 });
-    const m = buildModel(rows, { feePips: FEE, source: 'binance:ETHUSDT:1s' });
+    const m = buildModel(rows, { feePips: FEE, source: 'binance:ETHUSDT:1s', control: { seed: 1, n: 21_600 } });
     const r1 = m.rows.find((r) => r.dtSec === 1)!;
     const r7 = m.rows.find((r) => r.dtSec === 7)!;
     expect(m.rows.map((r) => r.dtSec)).toEqual([...DT_GRID]);
     expect(m.ratio7to1.analytic).toBe(r7.analyticLossBpsPerDay / r1.analyticLossBpsPerDay);
     expect(m.ratio7to1.sim).toBe(r7.simLossBpsPerDay / r1.simLossBpsPerDay);
     expect(m.n).toBe(21_600);
+    expect(m.headline.ratio).toBe(m.ratio7to1.sim);
+    expect(m.headline.fromUsdPerDayPer1M).toBe(r1.simLossUsdPerDayPer1M);
+    expect(m.headline.toUsdPerDayPer1M).toBe(r7.simLossUsdPerDayPer1M);
+    expect(m.headline.text).toBe(
+      `$${r1.simLossUsdPerDayPer1M.toFixed(2)} → $${r7.simLossUsdPerDayPer1M.toFixed(2)} per $1M per day, ${m.ratio7to1.sim.toFixed(2)}×`,
+    );
+    expect(m.gaussianControl.rows.map((r) => r.dtSec)).toEqual([...DT_GRID]);
     const parsed = OmniAbResult.parse({
       schema: 'gemel.omniab/1',
       generatedAt: new Date(0).toISOString(),
@@ -146,5 +154,30 @@ describe('lvr model', () => {
       live: null,
     });
     expect(parsed.model.feePips).toBe(3000);
+  });
+
+  it('ratio_gaussianControl_matchesAnalytic: fixed-grid GBM at the real sigma keeps the formula 7 s / 1 s ratio within 10%', () => {
+    const sigma = 8.339e-5;
+    const c = gaussianControl(sigma, FEE, { seed: 1, n: 86_400 });
+    const analytic = analyticLossBpsPerDay(sigma, FEE, 7) / analyticLossBpsPerDay(sigma, FEE, 1);
+    expect(Math.abs(c.ratio7to1 / analytic - 1)).toBeLessThan(0.1);
+    expect(Math.abs(c.realizedSigmaPerSqrtSec / sigma - 1)).toBeLessThan(0.03);
+    expect(c.rows.find((r) => r.dtSec === 7)!.simLossBpsPerDay).toBeGreaterThan(c.rows.find((r) => r.dtSec === 1)!.simLossBpsPerDay);
+  });
+
+  it('ratio_hourlyFloorMarksNoisy: a dead hour is flagged and kept out of the hourly ratio stats', () => {
+    const live = seededGbm({ seed: 4, sigma: 1.5e-4, n: 2 * 3_600, t0: T0 });
+    const last = live[live.length - 1][1];
+    const flat: Row[] = Array.from({ length: 3_600 }, (_, i) => [T0 + 7_200 + i, last] as Row);
+    const m = buildModel([...live, ...flat], { feePips: FEE, source: 'binance:ETHUSDT:1s', control: { seed: 1, n: 3_600 } });
+    expect(m.perHour).toHaveLength(3);
+    expect(m.perHour[2].noisy).toBe(true);
+    expect(m.hourlyRatio7to1.hoursNoisy + m.hourlyRatio7to1.hoursCounted).toBe(3);
+    expect(m.hourlyRatio7to1.hoursCounted).toBe(m.perHour.filter((h) => !h.noisy).length);
+    const i1 = DT_GRID.indexOf(1);
+    const i7 = DT_GRID.indexOf(7);
+    const s1 = m.perHour.reduce((a, h) => a + h.simLossBpsPerDay[i1], 0);
+    const s7 = m.perHour.reduce((a, h) => a + h.simLossBpsPerDay[i7], 0);
+    expect(m.hourlyRatio7to1.lossWeighted).toBeCloseTo(s7 / s1, 12);
   });
 });

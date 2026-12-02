@@ -105,8 +105,21 @@ export const OmniAbHour = z.object({
   sigmaPerSqrtSec: z.number().nonnegative(),
   /** Simulated loss attributed to the batches inside this hour, bps per day, in the order of `rows`. */
   simLossBpsPerDay: z.array(z.number().nonnegative()),
+  /** 1 s loss under the floor in `hourlyRatio7to1`: too few arbitrage trades to read a ratio from. */
+  noisy: z.boolean(),
 });
 export type OmniAbHour = z.infer<typeof OmniAbHour>;
+
+/** One batch interval of the Gaussian control: the fixed-grid simulator on a seeded GBM at the realized sigma. */
+export const OmniAbControlRow = z.object({
+  dtSec: z.number().positive(),
+  simLossBpsPerDay: z.number().nonnegative(),
+  simLossUsdPerDayPer1M: z.number().nonnegative(),
+  simPTrade: z.number().min(0).max(1),
+  /** Control sim over the Poisson-arrival closed form at the same sigma and dt. */
+  simOverAnalytic: z.number().nonnegative(),
+});
+export type OmniAbControlRow = z.infer<typeof OmniAbControlRow>;
 
 export const OmniAbModel = z.object({
   status: z.literal('MODELED'),
@@ -124,14 +137,38 @@ export const OmniAbModel = z.object({
   feePips: z.literal(3000),
   rows: z.array(OmniAbRow).min(1),
   ratio7to1: z.object({ analytic: z.number(), sim: z.number() }),
+  /** Real-path sim: the dollar gap and the ratio between 1 s and 7 s batches, to be quoted together. */
+  headline: z.object({
+    fromDtSec: z.number().positive(),
+    toDtSec: z.number().positive(),
+    fromUsdPerDayPer1M: z.number().nonnegative(),
+    toUsdPerDayPer1M: z.number().nonnegative(),
+    ratio: z.number(),
+    text: z.string(),
+  }),
+  gaussianControl: z.object({
+    seed: z.number().int(),
+    n: z.number().int().positive(),
+    /** Sigma the control path was drawn at (the real path's realized sigma) and what the drawn path realized. */
+    sigmaPerSqrtSec: z.number().nonnegative(),
+    realizedSigmaPerSqrtSec: z.number().nonnegative(),
+    rows: z.array(OmniAbControlRow).min(1),
+    ratio7to1: z.number(),
+  }),
   perHour: z.array(OmniAbHour),
-  /** Hour-by-hour sim loss at 7 s over 1 s; hours with no 1 s loss are left out of the stats. */
+  /**
+   * Hour-by-hour sim loss at 7 s over 1 s. Hours whose 1 s loss is under lossFloorBpsPerDay are `noisy` and left out
+   * of min/median/max; lossWeighted is the sum of hourly 7 s loss over the sum of hourly 1 s loss across all hours.
+   */
   hourlyRatio7to1: z.object({
+    lossFloorBpsPerDay: z.number().nonnegative(),
+    hoursNoisy: z.number().int().nonnegative(),
     hoursCounted: z.number().int().nonnegative(),
     hoursAbove1: z.number().int().nonnegative(),
     min: z.number().nullable(),
     median: z.number().nullable(),
     max: z.number().nullable(),
+    lossWeighted: z.number().nullable(),
   }),
 });
 export type OmniAbModel = z.infer<typeof OmniAbModel>;
