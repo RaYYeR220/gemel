@@ -34,14 +34,15 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
     /// @notice One swap waiting for the next clearing.
     /// @dev `isBuy` means the trader paid USDC (quote) and receives gETH (base). `deadline` 0 is a market
     ///      order; otherwise it is a limit order that may rest until `deadline`.
+    ///      Packed into two slots: recipient, isBuy, deadline, placedAt, status | amountIn, minOut.
     struct Order {
         address recipient;
         bool isBuy;
-        uint128 amountIn;
-        uint128 minOut;
         uint40 deadline;
         uint40 placedAt;
         uint8 status;
+        uint128 amountIn;
+        uint128 minOut;
     }
 
     uint8 public constant STATUS_NONE = 0;
@@ -220,11 +221,11 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, IGemelHook {
         _orders[orderId] = Order({
             recipient: recipient,
             isBuy: isBuy,
-            amountIn: amountIn,
-            minOut: minOut,
             deadline: deadline,
             placedAt: placedAt,
-            status: STATUS_PENDING
+            status: STATUS_PENDING,
+            amountIn: amountIn,
+            minOut: minOut
         });
         // The only external call before this is the PoolManager minting claims to this hook.
         // forge-lint: disable-next-line(reentrancy-events)
