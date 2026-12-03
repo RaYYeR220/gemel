@@ -81,6 +81,8 @@ export interface VerifyOptions {
 export const DEFAULT_TIMEOUT_MS = 30_000;
 /** Per-request timeout and retries on the public endpoints, so a dead one cannot hold a run for minutes. */
 const REQUEST_TIMEOUT_MS = 8_000;
+/** Tries per read that a lagging endpoint may refuse once or twice before it is called failed. */
+const ASK_AGAIN = 3;
 
 /** The first line of an error with every URL cut down to its origin: an endpoint's path may carry a key. */
 export const short = (e: unknown): string => {
@@ -272,13 +274,27 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
       : skip(name, 'no batch with a fill has cleared on this deployment yet');
 
   // Reserves of the clearing contract at a block; a node without historical state says so, and that is a `skipped`.
+  const pause = opts.read?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  /** Asks again (a balanced endpoint can answer from a node a block behind) before giving up; the last error stands. */
+  const again = async <T>(f: () => Promise<T>, attempts = ASK_AGAIN): Promise<T> => {
+    for (let i = 1; ; i++) {
+      try {
+        return await f();
+      } catch (e) {
+        if (i >= attempts) throw e;
+        await pause(1000 * i);
+      }
+    }
+  };
   const reservesMemo = new Map<bigint, Promise<{ base: bigint; quote: bigint }>>();
   const reservesAt = (block: bigint) => {
     let p = reservesMemo.get(block);
     if (!p) {
-      p = lasna
-        .readContract({ address: rc, abi: gemelClearingAbi, functionName: 'reserves', blockNumber: block })
-        .then(([base, quote]) => ({ base, quote }));
+      p = again(() => lasna.readContract({ address: rc, abi: gemelClearingAbi, functionName: 'reserves', blockNumber: block })).then(
+        ([base, quote]) => ({ base, quote }),
+      );
+      // A refusal is not remembered: the next ask goes to the endpoint again.
+      p.catch(() => reservesMemo.delete(block));
       reservesMemo.set(block, p);
     }
     return p;
@@ -338,16 +354,25 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
     if (!batch) return skip('fills', latest ? 'no batch was verified against the reserves above' : 'no batch with a fill has cleared on this deployment yet');
     const name = 'fills';
     const links = verifiedLinks(batch);
-    let view: BatchView;
-    try {
-      view = await batchView(ctx, batch.log);
-    } catch (e) {
-      return skip(name, `batch ${batch.batchId}: its orders could not be traced (${short(e)})`, links);
+    // Tracing joins logs from three public endpoints that trail one another by a block or two: look again until every
+    // leg is served, and skip only after the last try, saying what was missing.
+    let view: BatchView | undefined;
+    let settled: BatchView['orders'] = [];
+    let why = '';
+    for (let i = 1; i <= ASK_AGAIN + 1; i++) {
+      try {
+        view = await batchView(ctx, batch.log);
+        settled = view.orders.filter((o) => o.batch?.batchId === batch.batchId && o.outcome === 'filled' && o.settle);
+        if (!view.incomplete && settled.length === batch.filled) break;
+        why = `found ${settled.length} of its ${batch.filled} fills${view.incomplete ? ' and a leg of the trace was not served' : ''}`;
+        view = undefined;
+      } catch (e) {
+        why = `its orders could not be traced (${short(e)})`;
+        view = undefined;
+      }
+      if (i <= ASK_AGAIN) await pause(1500 * i);
     }
-    const settled = view.orders.filter((o) => o.batch?.batchId === batch.batchId && o.outcome === 'filled' && o.settle);
-    if (view.incomplete || settled.length !== batch.filled) {
-      return skip(name, `batch ${batch.batchId}: found ${settled.length} of its ${batch.filled} fills (an endpoint is behind, or orders were resettled)`, links);
-    }
+    if (!view) return skip(name, `batch ${batch.batchId}: ${why} after ${ASK_AGAIN + 1} tries`, links);
     let r: { base: bigint; quote: bigint };
     try {
       r = await reservesAt(batch.block - 1n);

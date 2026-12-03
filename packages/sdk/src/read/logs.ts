@@ -59,7 +59,27 @@ export function isRangeLimitError(e: unknown): boolean {
   return RANGE_LIMIT.test(errorText(e));
 }
 
+// A balanced endpoint can answer from a node a block or two behind the one that told us the head: it then refuses a
+// range ending past its own head as invalid params, or does not know the block yet. Ask again, shortly.
+const TRAILING_NODE = /invalid param|header not found|unknown block|block not found|not yet|future block|after (?:the )?(?:last|latest)/i;
+export const LAG_RETRIES = 4;
+export const LAG_RETRY_MS = 800;
+
+/** Whether a failure looks like a node that has not caught up (worth asking again), not a refused request. */
+export const isTrailingNodeError = (e: unknown): boolean => !isRangeLimitError(e) && TRAILING_NODE.test(errorText(e));
+
 async function getLogsRaw(client: Client, q: LogQuery, fromBlock: bigint, toBlock: bigint): Promise<Log[]> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await getLogsOnce(client, q, fromBlock, toBlock);
+    } catch (e) {
+      if (attempt >= LAG_RETRIES || !isTrailingNodeError(e)) throw e;
+      await new Promise((r) => setTimeout(r, LAG_RETRY_MS * attempt));
+    }
+  }
+}
+
+async function getLogsOnce(client: Client, q: LogQuery, fromBlock: bigint, toBlock: bigint): Promise<Log[]> {
   const filter: Record<string, unknown> = { fromBlock: numberToHex(fromBlock), toBlock: numberToHex(toBlock) };
   if (q.address) filter.address = q.address;
   if (q.topics) filter.topics = q.topics;

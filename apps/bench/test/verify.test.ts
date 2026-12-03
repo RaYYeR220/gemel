@@ -52,13 +52,30 @@ describe('verify:onchain', () => {
         return call();
       }),
     );
-    const checks = await runChecks(gemel, { transports });
+    const checks = await runChecks(gemel, { transports, read: { sleep: async () => {} } });
     for (const name of ['batch price', 'reserve change', 'fills']) {
       const c = byName(checks, name);
       expect(c.status).toBe('skipped');
     }
     expect(byName(checks, 'batch price').detail).toMatch(/historical read failed/);
     expect(exitCodeOf(checks)).toBe(0);
+  });
+
+  it('verify_trailingNode_isRetried', async () => {
+    // The first historical read and the first log query each fail as a node a block behind would refuse them.
+    let calls = 0;
+    const { gemel, transports } = verifySetup((lasna) =>
+      wrap(lasna, async (req, call) => {
+        const tag = Array.isArray(req.params) ? req.params[1] : undefined;
+        if (req.method === 'eth_call' && typeof tag === 'string' && tag !== 'latest' && calls++ < 2) {
+          throw new Error('Invalid parameters were provided to the RPC method');
+        }
+        return call();
+      }),
+    );
+    const checks = await runChecks(gemel, { transports, read: { sleep: async () => {} } });
+    expect(calls).toBeGreaterThan(2);
+    for (const name of ['batch price', 'reserve change', 'fills']) expect(byName(checks, name).status).toBe('ok');
   });
 
   it('verify_runsWithoutKeys', () => {
