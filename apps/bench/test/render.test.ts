@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LatencyResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
+import { LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
 import { BLOCKS, NOT_MEASURED, latencyTableOf, maxGapTradeChainOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
 import { checkRefs, extractProof, proofCheck, type Chain } from '../src/render/check-links.ts';
@@ -367,18 +367,14 @@ describe('safety, moves and LP blocks', () => {
     expect(BLOCKS['arch-moves-footnotes'](ctx())).toBeNull();
   });
 
-  it('proofLp: not measured until the file exists, then one row per step', () => {
+  it('proofLp: not measured until the file exists, then every step from the real result', () => {
     expect(BLOCKS['proof-lp'](ctx())).toBeNull();
-    const h = (n: number) => `0x${n.toString(16).padStart(64, '0')}` as `0x${string}`;
-    const lp = {
-      schema: 'gemel.lp/1', generatedAt: 'x', gitSha: 'y',
-      deposit: { chain: 'base', tx: h(1), ms: null }, maturity: { chain: 'lasna', tx: h(2), ms: 2400 },
-      request: { chain: 'base', tx: h(3) }, valuation: { chain: 'lasna', tx: h(4), ms: 1000 },
-      payout: [{ chain: 'base', tx: h(5), ms: 3000 }, { chain: 'unichain', tx: h(6) }],
-    } as unknown as NonNullable<Ctx['results']['lp']>;
+    const lp = LpResult.parse(read('lp'));
     const out = BLOCKS['proof-lp'](ctx({ lp }))!;
-    expect(out.split('\n')).toHaveLength(2 + 6);
-    expect(out).toContain('https://lasna.reactscan.net/tx/' + h(4));
-    expect(out).toContain('2.40 s');
+    expect(out.split('\n')).toHaveLength(2 + 4 + lp.payouts.length);
+    for (const h of [lp.deposit.tx, lp.mint.lasnaTx, lp.withdrawal.requestTx, lp.withdrawal.burnLasnaTx, ...lp.payouts.map((p) => p.payTx!)]) expect(out).toContain(h);
+    expect(out).toContain(sec(lp.mint.clientMsFromDepositSent));
+    expect(out).toContain(sec(lp.payouts[0].payTsMs! - lp.withdrawal.tsMs));
+    expect(out).toContain('https://lasna.reactscan.net/tx/' + lp.mint.lasnaTx);
   });
 });

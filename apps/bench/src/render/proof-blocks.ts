@@ -2,7 +2,6 @@
 import { explorerTx, type ChainKey, type Hex, type MoveRecord, type SafetyControl } from '@gemel/sdk';
 import { sec } from '../latency/render.ts';
 import type { Block } from './blocks.ts';
-import type { LpView } from './inputs.ts';
 
 type Net = ChainKey | 'lasna';
 const NAME: Record<Net, string> = { base: 'Base', unichain: 'Unichain', lasna: 'Lasna' };
@@ -111,17 +110,19 @@ export const archMovesFootnotes: Block = ({ results: { moves: m } }) => {
   return lines.join('\n');
 };
 
-/** One LP round trip: deposit, maturity, withdraw request, valuation, payout. */
+/** One LP round trip: deposit, shares minted at maturity, withdraw request, valuation, payout(s). */
 export const proofLp: Block = ({ results: { lp } }) => {
   if (!lp) return null;
-  const payout = Array.isArray(lp.payout) ? lp.payout : [lp.payout];
-  const steps: [string, LpView['deposit']][] = [
-    ['deposit', lp.deposit],
-    ['shares minted at maturity', lp.maturity],
-    ['withdraw request', lp.request],
-    ['valued on Lasna', lp.valuation],
-    ...payout.map((p, i): [string, LpView['deposit']] => [payout.length > 1 ? `payout ${i + 1}` : 'payout', p]),
+  const d = lp.deposit;
+  const w = lp.withdrawal;
+  const rows = [
+    `| deposit | ${NAME[d.chain]} | ${txLink(d.chain, d.tx)} | ${units(d.quoteAmount, 6)} USDC and ${units(d.baseAmount, 18)} gETH |`,
+    `| shares minted | Lasna | ${txLink('lasna', lp.mint.lasnaTx)} | ${sec(lp.mint.clientMsFromDepositSent)} after the deposit was handed to the RPC (local clock, polled every ${lp.mint.pollMs} ms) |`,
+    `| withdraw request | ${NAME[w.chain]} | ${txLink(w.chain, w.requestTx)} | all shares |`,
+    `| valued, shares burned | Lasna | ${txLink('lasna', w.burnLasnaTx)} | Lasna block ${w.burnLasnaBlock} |`,
+    ...lp.payouts.map(
+      (p) => `| payout (${p.status}) | ${NAME[p.chain]} | ${p.payTx ? txLink(p.chain, p.payTx) : '–'} | ${p.payTsMs === undefined ? '–' : `${sec(p.payTsMs - w.tsMs)} after the request`}; ${units(p.quoteAmount, 6)} USDC and ${units(p.baseAmount, 18)} gETH |`,
+    ),
   ];
-  const rows = steps.map(([label, st]) => `| ${label} | ${NAME[st.chain]} | ${txLink(st.chain, st.tx)} | ${st.ms == null ? '–' : sec(st.ms)} |`);
-  return ['| step | chain | transaction | after the step before |', '|---|---|---|---|', ...rows].join('\n');
+  return ['| step | chain | transaction | detail |', '|---|---|---|---|', ...rows].join('\n');
 };
