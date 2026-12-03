@@ -8,6 +8,7 @@ interface Status {
   asOfMs: number;
   stale: boolean;
   staleSinceMs?: number;
+  checksUnavailable?: boolean;
 }
 
 /** The panel's status as the server would answer it with a configured signer, with `patch` applied. */
@@ -160,6 +161,28 @@ test('demo_panel_revertShowsItsTx', async ({ page }) => {
   const msg = page.getByTestId('demo-message');
   await expect(msg).toContainText('without placing an order');
   await expect(msg.locator(`[data-tx="0x${'ff'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.basescan.org/tx/0x${'ff'.repeat(32)}`);
+});
+
+test('demo_panel_checksUnavailable', async ({ page }) => {
+  await serveStatus(page, (s) => {
+    s.checksUnavailable = true;
+    for (const a of ['swap-base', 'swap-unichain', 'burst', 'drain-base']) s.buttons[a] = { ok: false, reason: 'stale' };
+  });
+  await page.goto('/app');
+  await expect(page.getByTestId('demo-unavailable')).toContainText('Checks unavailable');
+  await expect(page.getByTestId('demo-stale')).toHaveCount(0);
+});
+
+test('demo_panel_unansweredBroadcastShowsItsTx', async ({ page }) => {
+  await serveStatus(page);
+  await page.route('**/api/demo/swap-unichain', (route) =>
+    route.fulfill({ status: 502, json: { error: 'send-unknown', chain: 'unichain', txHash: `0x${'aa'.repeat(32)}` } }),
+  );
+  await page.goto('/app');
+  await page.getByRole('button', { name: 'Swap on Unichain' }).click();
+  const msg = page.getByTestId('demo-message');
+  await expect(msg).toContainText('may still land');
+  await expect(msg.locator(`[data-tx="0x${'aa'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.uniscan.xyz/tx/0x${'aa'.repeat(32)}`);
 });
 
 test('demo_panel_offWithoutSigner', async ({ page }) => {

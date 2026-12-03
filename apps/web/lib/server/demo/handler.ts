@@ -4,10 +4,13 @@ import { DEMO_ACTIONS, moveDTO, type DemoAction, type DemoButtonDTO, type DemoRe
 import { cached, forget } from '@/lib/server/cache';
 import { getGemel } from '@/lib/server/gemel';
 import {
+  BroadcastRefused,
+  BroadcastUnknown,
   FundsShort,
   FundsUnread,
   InFlight,
   SentNoOrder,
+  TooLate,
   chainOfAction,
   controlAvailability,
   planAction,
@@ -20,15 +23,17 @@ import {
 } from './actions.ts';
 import { evaluateGuard, guardInput, type GuardInput } from './guard.ts';
 import { Limiter, ORDERS_PER_ACTION, demoConfig, type DemoConfig } from './limits.ts';
-import { Busy, NonceKeeper, SignerMissing, demoConfigured, demoNonces, getDemoSigner, type DemoSigner } from './signer.ts';
+import { Busy, MIN_SEND_MS, NonceKeeper, SignerMissing, demoConfigured, demoNonces, getDemoSigner, type DemoSigner } from './signer.ts';
 
 /**
- * How long a click waits for its receipts, counted from its arrival: the signer lock's wait comes out of it. With the
- * reads and signing around it, a click answers well inside the route's 30 s.
+ * A click's time, counted from its arrival: every read, the signer lock's wait, signing and the receipt wait come out
+ * of it, so a click answers well inside the route's 30 s.
  */
 export const RECEIPT_BUDGET_MS = 18_000;
-/** How long the guard's reads may take before the click is refused as stale. */
+/** The longest the guard's reads may take (less if less of the click's time is left). */
 export const GUARD_READ_MS = 8_000;
+/** The longest the last inventory move is waited for when a drain is refused; the answer goes out without it after that. */
+export const LAST_MOVE_MS = 4_000;
 
 export interface DemoDeps {
   config: DemoConfig;
@@ -95,18 +100,27 @@ export function defaultDeps(): DemoDeps {
 
 export const isDemoAction = (a: string): a is DemoAction => (DEMO_ACTIONS as readonly string[]).includes(a);
 
-/** The guard's reads, or undefined once `GUARD_READ_MS` has passed without them. */
-const boundedInput = (d: DemoDeps, chain: ChainKey | 'both') =>
-  Promise.race([d.guardInput(chain), d.timeout(GUARD_READ_MS).then(() => undefined)]);
+/** `p`, or undefined once `ms` have passed (never less than nothing). */
+const within = <T>(d: DemoDeps, p: Promise<T>, ms: number): Promise<T | undefined> => {
+  p.catch(() => undefined);
+  return Promise.race([p, d.timeout(Math.max(0, ms)).then(() => undefined)]);
+};
+
+/** The guard's reads, or undefined once `GUARD_READ_MS` has passed, or sooner if the click's send time would be eaten. */
+const boundedInput = (d: DemoDeps, chain: ChainKey | 'both', deadlineMs?: number) =>
+  within(d, d.guardInput(chain), Math.min(GUARD_READ_MS, deadlineMs === undefined ? GUARD_READ_MS : deadlineMs - MIN_SEND_MS - d.now()));
 
 /**
  * One click: limits, the service guard, the action's plan (a drain the policy would not act on answers 409 here), the
  * signer's funds, then the click is counted and the orders sent. Inside the signer lock the funds are checked again
- * against fresh balances. Nothing is signed before every check passes; a click that ends up sending nothing gets its
- * orders back. Every transaction that was broadcast comes back in the answer, with its hash.
+ * against fresh balances. Nothing is signed before every check passes, nor with less than `MIN_SEND_MS` of the click's
+ * time left. A click whose broadcasts the endpoint accepted none of gets its orders back. Every transaction handed to
+ * an endpoint comes back in the answer, with its hash.
  */
 export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): Promise<Response> {
   const startMs = d.now();
+  const deadlineMs = startMs + RECEIPT_BUDGET_MS;
+  const tally = { accepted: 0 };
   if (!d.configured()) return json(503, { error: 'not-configured' });
   const orders = ORDERS_PER_ACTION[action];
   const limited = (nowMs: number) => {
@@ -118,7 +132,9 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
 
   let committed = false;
   const refund = () => {
-    if (committed) d.limiter.refund(ip, d.now(), orders);
+    if (!committed) return;
+    committed = false;
+    d.limiter.refund(ip, d.now(), orders);
   };
   try {
     let control: ControlAvailability | undefined;
@@ -128,14 +144,14 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
     }
 
     const chain = chainOfAction(action);
-    const input = await boundedInput(d, chain);
+    const input = await boundedInput(d, chain, deadlineMs);
     if (!input) return json(503, { error: 'refused', reason: 'stale' });
     const service = evaluateGuard(input, chain, []);
     if (!service.ok) return json(503, { error: 'refused', reason: service.reason });
 
     const plan = planAction(action, input, d.config);
     if (plan.kind === 'drain-refused') {
-      const last = await d.lastMove().catch(() => undefined);
+      const last = await within(d, d.lastMove(), Math.min(LAST_MOVE_MS, deadlineMs - d.now()));
       const body: DrainRefusalDTO = { ...plan.body, ...(last ? { lastMove: moveDTO(last) } : {}) };
       return json(409, body);
     }
@@ -155,9 +171,10 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
       now: d.now,
       sleep: d.sleep,
       timeout: d.timeout,
-      deadlineMs: startMs + RECEIPT_BUDGET_MS,
+      deadlineMs,
       spent: d.spent,
       inFlight: d.inFlight,
+      tally,
     };
     let result: DemoResultDTO;
     switch (plan.kind) {
@@ -176,33 +193,36 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
         break;
       case 'control': {
         if (!control?.ok) return json(503, { error: 'not-deployed' });
-        result = { action, orders: [], control: await runControl(control.port) };
+        result = await runControl(run, control.port);
         break;
       }
     }
+    if (tally.accepted === 0) refund();
     const budget = { ordersToday: d.limiter.ordersToday(d.now()), dailyCap: d.config.dailyCap };
     return json(200, { ...result, budget });
   } catch (err) {
+    // Nothing the endpoint accepted: the click's orders go back, whatever stopped it.
+    if (tally.accepted === 0) refund();
     if (err instanceof SentNoOrder) {
       return json(502, { error: 'send-failed', chain: err.chain, txHash: err.txHash });
     }
-    if (err instanceof Busy) {
-      refund();
+    if (err instanceof BroadcastUnknown) {
+      d.log(`demo ${action} broadcast unanswered: ${redact(err)}`);
+      return json(502, { error: 'send-unknown', chain: err.chain, txHash: err.txHash });
+    }
+    if (err instanceof BroadcastRefused) {
+      d.log(`demo ${action} broadcast refused: ${redact(err.cause)}`);
+      return json(502, { error: 'send-failed', refused: true });
+    }
+    if (err instanceof Busy || err instanceof TooLate) {
       return json(503, { error: 'busy', retryAfterSec: err.retryAfterSec }, { 'Retry-After': String(err.retryAfterSec) });
     }
-    if (err instanceof FundsShort) {
-      refund();
-      return json(503, { error: 'refused', reason: 'signer-funds' });
-    }
+    if (err instanceof FundsShort) return json(503, { error: 'refused', reason: 'signer-funds' });
     if (err instanceof FundsUnread || err instanceof QuoteUnusable) {
-      refund();
       d.log(`demo ${action} refused: ${redact(err)}`);
       return json(503, { error: 'refused', reason: 'stale' });
     }
-    if (err instanceof SignerMissing) {
-      refund();
-      return json(503, { error: 'not-configured' });
-    }
+    if (err instanceof SignerMissing) return json(503, { error: 'not-configured' });
     d.log(`demo ${action} failed: ${redact(err)}`);
     return json(502, { error: 'send-failed' });
   }
@@ -226,7 +246,8 @@ export async function demoButtons(d: DemoDeps): Promise<DemoStatusDTO> {
   }
 
   const input = await boundedInput(d, 'both');
-  if (!input) return { configured: true, buttons: all({ ok: false, reason: 'stale' }), limits, asOfMs: d.now(), stale: true };
+  // No read came back at all: there is no last value to call stale, only checks that cannot run.
+  if (!input) return { configured: true, checksUnavailable: true, buttons: all({ ok: false, reason: 'stale' }), limits, asOfMs: d.now(), stale: false };
   const buttons = {} as Record<DemoAction, DemoButtonDTO>;
   for (const action of DEMO_ACTIONS) {
     if (action === 'control' && controlOff) {

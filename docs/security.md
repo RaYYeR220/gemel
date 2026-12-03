@@ -49,20 +49,26 @@ daily cap and the on-chain checks still would.
 
 The limits are kept in memory, **per server instance**. A host that runs several instances at once multiplies them by
 the instance count, and a cold start resets them. The clearing contract's lREACT floor and the signer's own balances are
-on-chain checks, so they hold across instances. A click that ends up sending nothing gets its orders back.
+on-chain checks, so they hold across instances. A click counts against the limits when it passes its checks. If the
+endpoint accepts none of its transactions (it refused them, gave no answer, or the click stopped before sending), the
+click's orders are given back; the click itself still counts.
 
 ## Checks before anything is signed
 
 1. The click and order limits. A refusal answers `429` with `Retry-After`.
-2. The service guard. It refuses if the reads are stale (or take more than 8 s), the pool is paused, the clearing
-   contract owes Reactive or is under its lREACT floor, or a hook on a chain the click sends on owes its callback proxy.
-   A hook's debt only delays its own fills. A refusal answers `503 {reason}`, and the buttons show that reason.
+2. The service guard. It refuses in any of these cases, answering `503 {reason}`, and the buttons show that reason:
+   - its reads did not answer within 8 s (sooner if less of the click's time is left);
+   - the reads are stale;
+   - the pool is paused;
+   - the clearing contract owes Reactive, or is under its lREACT floor;
+   - a hook on a chain the click sends on owes its callback proxy. A hook's debt only delays its own fills.
 3. The action's plan: the side and size of each order. A drain the policy would not act on answers `409`.
 4. The signer's funds. The signer needs at least 0.0005 ETH on each chain it sends on. It also needs at least 0.5 USDC
    or 0.0003 gETH in each input its orders take, or the orders' total if that is larger.
 5. The limits again, then the click is counted, all within the same tick.
 6. Inside the signer lock, the funds are checked again against balances read afresh, less what this instance has
-   broadcast and not yet seen confirmed. Two clicks at once cannot both spend the same USDC.
+   broadcast. A broadcast counts until two of its chain's blocks after its receipt, or for at most 150 s without one.
+   On one server instance, two clicks at once cannot both spend the same USDC.
 
 Requests that a browser marks as coming from another site are refused.
 
@@ -71,19 +77,40 @@ Requests that a browser marks as coming from another site are refused.
 Each chain has one async lock. Inside the lock, the nonce is the higher of two counts:
 
 - the send endpoint's pending count;
-- this instance's own count (one past the last nonce it broadcast), trusted for 20 s after its last change.
+- this instance's own count: one past the highest nonce it handed to the endpoint, and past every such nonce not yet
+  mined.
 
-After 20 s, a count gone wrong (a dropped transaction, another instance sending) heals by itself.
+A nonce is handed back, and may be signed again, in only two cases:
 
-The lock is held only until the transactions are broadcast. A click that waits more than 8 s for the lock gets
-`503 busy` with `Retry-After`. If a send is refused for its nonce (`nonce too low`, `replacement underpriced`), it is
-signed again once, with a fresh nonce. A refused broadcast, or one whose receipt does not come, moves the instance's
-count back down to that nonce, so a nonce the chain never took is used again rather than skipped. A burst takes the
-Base lock and then the Unichain lock, always in that order.
+- The endpoint answered its broadcast with a refusal other than a nonce error. The transaction was never in the
+  endpoint's pool.
+- A later click finds the transaction dropped. Three things must all hold: its nonce is the next to be mined; the mined
+  count has stood still below the instance's count for more than 20 s; and neither the read nor the send endpoint
+  returns the transaction any more.
 
-## Answers within the time limit
+A transaction whose receipt is late, or whose broadcast got no answer, keeps its nonce, because it may still land.
 
-A click waits for its receipts for at most 18 s from its arrival; time spent waiting for the lock comes out of that.
-An order whose receipt has not come by then is returned as pending with its transaction hash, linked on the page. A
-transaction that confirmed without placing an order answers `502` with its hash. A burst returns every transaction it
-broadcast: as an order, as pending, or as failed.
+If a send is refused for its nonce (`nonce too low`, `replacement underpriced`), the nonce counts as taken and the
+transaction is signed again once with the next one. The lock is held only until the transactions are broadcast. A burst
+takes the Base lock and then the Unichain lock, always in that order.
+
+## Time limit per click
+
+Each click has 18 s from its arrival. Every read, the wait for the signer lock, signing and the wait for receipts come
+out of those 18 s.
+
+- **The lock.** The wait for the signer lock ends after 8 s at most, and in any case while 4 s of the click's time are
+  left.
+- **Before signing.** The quote and the fresh balance read must finish while 4 s are left. A burst needs 1.75 s more
+  for its timing. The guard's reads are bounded the same way; when they run out they answer `503 stale`, as above.
+- **Signing.** Nothing is signed with less than 4 s left. A click stopped by any of these rules answers `503 busy` with
+  `Retry-After`, and nothing is sent.
+- **Every request** the demo signer makes to an endpoint gives up after 4 s and is tried once more.
+- **Receipts** are waited for until the 18 s are up. An order whose receipt has not come by then is returned as pending,
+  with its transaction hash linked on the page.
+- **Endpoint outcomes.** A transaction the endpoint gave no answer for answers `502` with its hash, because it may still
+  land. A transaction that confirmed without placing an order answers `502` with its hash. A broadcast the endpoint
+  refused answers `502`, and nothing was sent.
+- **Bursts.** A burst returns every transaction it handed to an endpoint: as an order, as pending, or as failed.
+
+When a drain is refused, the last inventory move is waited for for at most 4 s. The answer then goes out without it.

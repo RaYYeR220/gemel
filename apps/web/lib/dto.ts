@@ -68,7 +68,8 @@ export interface DemoOrderDTO {
 export interface ControlResultDTO {
   swapTx: Hex;
   gapBpsBefore: number;
-  gapBpsAfter: number;
+  /** Null when the gap could not be read again within the click's time. */
+  gapBpsAfter: number | null;
   /** The arbitrage step's transactions, each on its own chain. */
   arbTxs: { chain: ChainKey; txHash: Hex }[];
   /** The arbitrage profit, which the plain pools' LPs lose, in raw USDC. */
@@ -145,6 +146,8 @@ export interface DemoButtonDTO {
 
 export interface DemoStatusDTO extends Freshness {
   configured: boolean;
+  /** The checks' reads returned nothing at all (no last value to be stale): every button is off until they do. */
+  checksUnavailable?: boolean;
   signer?: Hex;
   buttons: Record<DemoAction, DemoButtonDTO>;
   limits: { perMinute: number; perDay: number; perDayOrders: number; dailyCap: number; capUsdc: string };

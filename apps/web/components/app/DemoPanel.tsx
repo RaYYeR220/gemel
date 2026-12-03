@@ -233,7 +233,13 @@ function RunView({ run, nowMs }: { run: Run; nowMs: number }) {
               {SHORT[t.chain]} <TxLink chain={t.chain} hash={t.txHash} />
             </span>
           ))}
-          ) left <span className="num">{formatBps(result.control.gapBpsAfter / 100)}%</span> and took{' '}
+          ) left{' '}
+          {result.control.gapBpsAfter === null ? (
+            'a gap not read again in time'
+          ) : (
+            <span className="num">{formatBps(result.control.gapBpsAfter / 100)}%</span>
+          )}{' '}
+          and took{' '}
           <span className="num">{formatUnits6(result.control.lpLossQuote)} USDC</span> from the LPs.
         </p>
       ) : null}
@@ -288,6 +294,18 @@ export function DemoPanel() {
           setMessage({ kind: 'limit', text: limitText(String(b.reason), Number(b.retryAfterSec ?? 60), s) });
         } else if (res.status === 409) {
           setMessage({ kind: 'drain', text: <DrainNote body={body as DrainRefusalDTO} /> });
+        } else if (b.error === 'send-unknown' && typeof b.txHash === 'string' && (b.chain === 'base' || b.chain === 'unichain')) {
+          setMessage({
+            kind: 'error',
+            text: (
+              <>
+                The {NAME[b.chain]} endpoint did not answer the broadcast of <TxLink chain={b.chain} hash={b.txHash} />: it may
+                still land. Follow it on the explorer.
+              </>
+            ),
+          });
+        } else if (b.error === 'send-failed' && b.refused === true) {
+          setMessage({ kind: 'error', text: 'The endpoint refused the transaction, so nothing was sent. Try again in a few seconds.' });
         } else if (b.error === 'send-failed' && typeof b.txHash === 'string' && (b.chain === 'base' || b.chain === 'unichain')) {
           setMessage({
             kind: 'error',
@@ -360,7 +378,9 @@ export function DemoPanel() {
       </div>
 
       <p className={styles.small}>
-        {!s ? (
+        {s?.checksUnavailable ? (
+          <span data-testid="demo-unavailable">Checks unavailable: the chains did not answer, so every button is off. Asking again.</span>
+        ) : !s ? (
           status.error ? (
             'The demo checks did not answer; asking again.'
           ) : (
