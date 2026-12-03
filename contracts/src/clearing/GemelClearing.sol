@@ -355,15 +355,23 @@ contract GemelClearing is AbstractReactive, ClearingState {
         }
     }
 
+    // The only call before it is to this contract's own linked library, which never calls back.
+    // forge-lint: disable-next-item(reentrancy-events)
     function _close(uint256 key, uint8 chain, uint64 orderId, bool stuck) internal {
         _book.setState(key, Book.REVERSED);
         if (stuck) emit OrderStuck(chain, orderId);
     }
 
-    /// @dev Undoes what an order's settlement item did to the books. A refund moved nothing.
+    /// @dev Undoes what an order's settlement item did to the books. A refund moved nothing. Should the pool hold
+    ///      less of the order's input than it must give back (LPs left while the fill was unconfirmed, valued with
+    ///      it in the reserves), queued LP payouts give the difference back first.
     function _reverse(Book.Rec storage r) internal {
         if (r.settleId == 0 || r.flags & Book.REFUND != 0) return;
-        _ledger.reverseFill(r.chain, r.isBuy, r.amountIn, r.minOut);
+        uint256 input = r.isBuy ? Ledger.QUOTE : Ledger.BASE;
+        uint256 held = input == Ledger.BASE ? _ledger.reserveBase : _ledger.reserveQuote;
+        uint128 amountIn = r.amountIn;
+        if (held < amountIn) Operations.clawBack(_ops, _ledger, input, amountIn - held);
+        _ledger.reverseFill(r.chain, r.isBuy, amountIn, r.minOut);
     }
 
     // ---------------------------------------------------------------- LP and inventory events
@@ -415,7 +423,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     }
 
     function _onBridgeFailed(uint8 chain, uint64 bridgeId, uint8) internal virtual {
-        Operations.onBridgeFailed(_ops, _outbox, chain, bridgeId);
+        Operations.onBridgeFailed(_ops, _ledger, _outbox, chain, bridgeId);
     }
 
     /// @dev CCTP minted `amount` of `mintToken` (net of `feeCollected`) to this chain's hook.

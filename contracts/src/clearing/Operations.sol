@@ -36,6 +36,7 @@ library Operations {
     error NotStuck();
     error NotInFlight();
     error UsdcAlreadySet();
+    error ReserveTooSmall();
 
     /// @notice A deposit, keyed by its chain and the hook's deposit id.
     struct Deposit {
@@ -85,6 +86,9 @@ library Operations {
         /// @dev The `maxFee` offered with the USDC move in progress, fixed when it was planned: what its own mint's
         ///      fee is held to and what an absorb that swept it is measured against.
         uint64 quoteMaxFee;
+        /// @dev The queued LP payout the USDC move in progress brings USDC for, which pays its CCTP fee; 0 when the
+        ///      pool pays it.
+        uint64 quotePayer;
         /// @dev Per chain, the absorb waiting for its acknowledgement there; 0 for none.
         uint64[2] absorbing;
         /// @dev Per asset (as in `Asset`), its move in progress.
@@ -191,9 +195,10 @@ library Operations {
     function payoutsCanMove(Data storage s, Ledger.Data storage l) external view returns (bool) {
         uint64 id = s.lpHead;
         uint64 end = s.nextLpOp;
+        uint64 payer = s.quotePayer;
         for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
-            LpOp storage op = s.lpOps[id++];
-            if (op.state != LP_QUEUED) continue;
+            LpOp storage op = s.lpOps[id];
+            if (op.state != LP_QUEUED || id++ == payer) continue;
             if (_covered(l, op)) return true;
             uint128[2] storage owed = l.deficit[op.chain];
             if (op.baseAmount != 0 && owed[Ledger.BASE] != 0 && _canStart(s, l, Ledger.BASE, op.chain)) return true;
@@ -208,7 +213,14 @@ library Operations {
     function inFlight(Data storage s, uint256 asset) internal view returns (uint256) {
         Move storage m = s.moves[asset];
         uint8 phase = m.phase;
-        return phase == MOVE_BURNED || phase == MOVE_LANDING ? m.amount : 0;
+        if (phase != MOVE_BURNED && phase != MOVE_LANDING) return 0;
+        return asset == Ledger.QUOTE ? m.amount - _held(s) : m.amount;
+    }
+
+    /// @dev The fee a USDC move the pool pays for set aside when it was planned: its whole `maxFee`, so nothing
+    ///      that happens to the reserve meanwhile can leave the fee uncovered. A move a payout pays for holds none.
+    function _held(Data storage s) private view returns (uint256) {
+        return s.quotePayer == 0 ? s.quoteMaxFee : 0;
     }
 
     // ---------------------------------------------------------------- LP events
@@ -343,21 +355,30 @@ library Operations {
         if (!_ack(o, Outbox.BRIDGE_OUT, id, chain)) return;
         Move storage m = s.moves[Ledger.QUOTE];
         if (m.id != id || m.phase != MOVE_SENT) return;
-        l.debit(chain, Ledger.QUOTE, amount);
-        if (m.flags & ABSORBED != 0) {
-            // The mint already landed and was credited in full; the burn is the other half of the move.
-            l.addReserves(0, -int256(uint256(amount)));
-            _landed(s, l, Ledger.QUOTE, m.to);
-        } else {
-            m.amount = amount;
-            m.phase = MOVE_BURNED;
-        }
+        // Its mint already landed, and the whole move was booked then.
+        if (m.flags & ABSORBED != 0) return _landed(s, l, Ledger.QUOTE, m.to);
+        // The fee set aside at planning already left the sending chain.
+        l.debit(chain, Ledger.QUOTE, amount - _held(s));
+        m.amount = amount;
+        m.phase = MOVE_BURNED;
     }
 
     /// @notice The sending chain refused the CCTP burn and its custody is unchanged: the move is dropped, to be
     ///         planned again later under a new id.
-    function onBridgeFailed(Data storage s, Outbox.Data storage o, uint8 chain, uint64 id) external {
+    ///         The fee set aside for it returns to the reserve. Should its "own" mint have landed already (someone
+    ///         else's CCTP transfer of exactly its gross), that USDC stays as found inventory and the sending chain
+    ///         gets back what was booked off it.
+    function onBridgeFailed(Data storage s, Ledger.Data storage l, Outbox.Data storage o, uint8 chain, uint64 id)
+        external
+    {
         if (!_ack(o, Outbox.BRIDGE_OUT, id, chain)) return;
+        Move storage m = s.moves[Ledger.QUOTE];
+        if (m.id != id || m.phase != MOVE_SENT) return;
+        uint256 back = m.flags & ABSORBED != 0 ? m.amount : _held(s);
+        l.credit(chain, Ledger.QUOTE, back);
+        // casting to 'int256' is safe because the amount is 128-bit
+        // forge-lint: disable-next-line(unsafe-typecast)
+        l.addReserves(0, int256(back));
         _abort(s, Ledger.QUOTE, id, MOVE_SENT);
     }
 
@@ -407,12 +428,22 @@ library Operations {
             m.phase != MOVE_NONE && m.to == chain && flags & ABSORBED == 0
                 && (m.id == id || (flags & MINTED != 0 && uint256(amount) + s.quoteMaxFee >= m.amount))
         ) {
-            if (m.phase == MOVE_BURNED) {
-                l.addReserves(0, int256(uint256(amount)) - int256(uint256(m.amount)));
-                _landed(s, l, Ledger.QUOTE, chain);
-                return;
+            // The move lands. What CCTP kept on the way is paid by the payout the move was for; otherwise it comes
+            // out of the fee set aside at planning, and the rest of that returns. If the burn is not reported yet,
+            // it is booked now: the move's own mint shows it happened.
+            uint256 sent = m.amount;
+            uint256 held = _held(s);
+            bool burned = m.phase == MOVE_BURNED;
+            if (!burned) {
+                l.debit(m.from, Ledger.QUOTE, sent - held);
+                m.flags = flags | ABSORBED;
             }
-            m.flags = flags | ABSORBED;
+            uint256 charged = sent > amount ? _chargePayer(s, l, chain, sent - amount) : 0;
+            // casting to 'int256' is safe because every term is 128-bit
+            // forge-lint: disable-next-line(unsafe-typecast)
+            l.addReserves(0, int256(uint256(amount) + charged + held) - int256(sent));
+            if (burned) _landed(s, l, Ledger.QUOTE, chain);
+            return;
         }
         l.addReserves(0, int256(uint256(amount)));
     }
@@ -458,24 +489,61 @@ library Operations {
     ///         other. Its in-flight amount leaves the reserve, and the asset may move again after a pause. Should
     ///         it land after all, it is credited as found inventory (a late absorb or teleport is still applied).
     ///         Only a move nothing else will land: gETH once its `teleportIn` was sent (while the burn matures,
-    ///         the next ticks send it), USDC once its burn was reported.
+    ///         the next ticks send it), USDC once its burn was reported. A USDC move made for a payout is borne by
+    ///         that payout first, as its fee would have been. Refused if the rest is more than the reserve holds.
     function abort(Data storage s, Ledger.Data storage l, Outbox.Data storage o, uint256 asset) external {
         Move storage m = s.moves[asset];
         uint8 phase = m.phase;
         if (phase != (asset == Ledger.BASE ? MOVE_LANDING : MOVE_BURNED)) revert NotInFlight();
-        (uint64 id, uint128 amount) = (m.id, m.amount);
+        (uint64 id, uint128 amount, uint8 to) = (m.id, m.amount, m.to);
         if (asset == Ledger.BASE) {
+            if (amount > l.reserveBase) revert ReserveTooSmall();
             // Stop waiting for the teleportIn; a late acknowledgement is still applied.
             Outbox.Entry storage e = o.get(Outbox.TELEPORT_IN, id);
             if (Outbox.isLive(e)) o.markStuck(e);
             l.addReserves(-int256(uint256(amount)), 0);
         } else {
-            l.addReserves(0, -int256(uint256(amount)));
+            uint256 lost = amount - _held(s);
+            uint256 rest = lost - _chargePayer(s, l, to, lost);
+            if (rest > l.reserveQuote) revert ReserveTooSmall();
+            // casting to 'int256' is safe because the rest is at most a 128-bit amount
+            // forge-lint: disable-next-line(unsafe-typecast)
+            l.addReserves(0, -int256(rest));
         }
         _abort(s, asset, id, phase);
         // casting to 'uint8' is safe because an asset index is 0 or 1
         // forge-lint: disable-next-line(unsafe-typecast)
         emit IGemelClearing.MoveAborted(uint8(asset), id, amount);
+    }
+
+    /// @notice An undone fill must give back `gap` more of `asset` than the pool holds: LPs left while the fill was
+    ///         unconfirmed, and their payouts were valued with it in the reserves. Queued payouts, oldest first, give
+    ///         back what they can of that asset; their chains owe that much less. What no queued payout covers is
+    ///         left to the reserve.
+    // casting to 'uint128' is safe because each cut is at most a 128-bit leg
+    // forge-lint: disable-next-item(unsafe-typecast)
+    function clawBack(Data storage s, Ledger.Data storage l, uint256 asset, uint256 gap) external {
+        uint64 id = s.lpHead;
+        uint64 end = s.nextLpOp;
+        uint64 payer = s.quotePayer;
+        for (uint256 k = 0; k < LP_SCAN && id < end && gap != 0; ++k) {
+            LpOp storage op = s.lpOps[id];
+            // The payout a USDC move is under way for keeps its USDC leg for that move's fee.
+            if (op.state == LP_QUEUED && !(asset == Ledger.QUOTE && id == payer)) {
+                uint128 leg = asset == Ledger.BASE ? op.baseAmount : op.quoteAmount;
+                uint256 cut = leg < gap ? leg : gap;
+                if (cut != 0) {
+                    if (asset == Ledger.BASE) op.baseAmount = leg - uint128(cut);
+                    else op.quoteAmount = leg - uint128(cut);
+                    l.credit(op.chain, asset, cut);
+                    if (asset == Ledger.BASE) l.addReserves(int256(cut), 0);
+                    else l.addReserves(0, int256(cut));
+                    gap -= cut;
+                    emit IGemelClearing.LpPayoutClawedBack(id, uint8(asset), uint128(cut));
+                }
+            }
+            ++id;
+        }
     }
 
     /// @notice Subscribes to every event of a chain's hook, and to CCTP mints into that hook.
@@ -772,9 +840,11 @@ library Operations {
         _advanceLpHead(s);
         uint64 id = s.lpHead;
         uint64 end = s.nextLpOp;
+        uint64 payer = s.quotePayer;
         for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
             LpOp storage op = s.lpOps[id];
-            if (op.state == LP_QUEUED && _covered(l, op)) {
+            // A payout a USDC move is bringing USDC for waits for it: the move's fee comes out of it.
+            if (op.state == LP_QUEUED && id != payer && _covered(l, op)) {
                 _sendPayout(s, o, lanes, op, id);
                 return true;
             }
@@ -837,9 +907,13 @@ library Operations {
             for (uint256 to; to < 2; ++to) {
                 bool forced = l.deficit[to][asset] != 0 || l.shortfall[to][asset] != 0;
                 if (forced != (pass == 0)) continue;
-                uint256 amount = _plannable(s, l, asset, to);
+                (uint256 amount, uint64 payer, bool dust) = _plannable(s, l, asset, to);
+                if (dust) {
+                    _waive(s, l, payer);
+                    return true;
+                }
                 if (amount == 0) continue;
-                _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount);
+                _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount, payer);
                 return true;
             }
         }
@@ -848,21 +922,106 @@ library Operations {
 
     /// @dev The move of `asset` to chain `to` the policy would start now, by size; 0 for none. USDC moves only
     ///      once both lanes' USDC is known, and never for an amount CCTP would refuse (its fee not below it).
+    ///      A chain that owes USDC to a queued payout gets a move of just what it owes, paid for by that payout
+    ///      (`payer`), which must cover the move's `maxFee`; a payout too small for that is `dust`, and gives up
+    ///      what its chain owes it instead. Any other USDC move is the pool's, and its `maxFee` must not exceed
+    ///      the USDC reserve.
     function _plannable(Data storage s, Ledger.Data storage l, uint256 asset, uint256 to)
         private
         view
-        returns (uint256 amount)
+        returns (uint256 amount, uint64 payer, bool dust)
     {
-        amount = _moveSize(l, asset, to);
-        if (amount != 0 && asset == Ledger.QUOTE) {
-            if (s.usdc[0] == address(0) || s.usdc[1] == address(0) || _maxFee(s, amount) >= amount) return 0;
+        if (asset == Ledger.BASE) {
+            amount = _moveSize(l, asset, to);
+        } else if (s.usdc[0] != address(0) && s.usdc[1] != address(0)) {
+            if (l.deficit[to][Ledger.QUOTE] != 0) payer = _quotePayer(s, to);
+            if (payer != 0) {
+                amount = _payerMoveSize(l, to);
+                uint256 fee = _maxFee(s, amount);
+                if (amount == 0) payer = 0;
+                else dust = fee >= amount || fee > s.lpOps[payer].quoteAmount;
+                if (dust) amount = 0;
+            } else {
+                amount = _moveSize(l, asset, to);
+                // The pool sets the whole `maxFee` aside at once: from its reserve, and from the sending chain
+                // beside the amount.
+                uint256 poolFee = _maxFee(s, amount);
+                uint256 source = l.custody[1 - to][Ledger.QUOTE];
+                uint256 keep = l.shortfall[1 - to][Ledger.QUOTE];
+                source = source > keep ? source - keep : 0;
+                if (amount + poolFee > source) amount = source > poolFee ? source - poolFee : 0;
+                poolFee = _maxFee(s, amount);
+                if (amount < MIN_MOVE_QUOTE || poolFee >= amount || poolFee > l.reserveQuote) amount = 0;
+            }
         }
     }
 
-    /// @dev Whether a move of `asset` to chain `to` can be planned: none of that asset under way, and one worth
-    ///      sending. An aborted move's pause does not count against it; the tick waits it out.
+    /// @dev Whether a tick can act toward chain `to` for `asset`: start a move (none of that asset under way, and
+    ///      one worth sending), or waive a payout too small to bring. An aborted move's pause does not count
+    ///      against it; the tick waits it out.
     function _canStart(Data storage s, Ledger.Data storage l, uint256 asset, uint256 to) private view returns (bool) {
-        return s.moves[asset].phase == MOVE_NONE && _plannable(s, l, asset, to) != 0;
+        if (s.moves[asset].phase != MOVE_NONE) return false;
+        (uint256 amount,, bool dust) = _plannable(s, l, asset, to);
+        return amount != 0 || dust;
+    }
+
+    /// @dev The oldest queued payout on chain `to` with a USDC leg: the one a USDC move there would be for.
+    function _quotePayer(Data storage s, uint256 to) private view returns (uint64) {
+        uint64 id = s.lpHead;
+        uint64 end = s.nextLpOp;
+        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
+            LpOp storage op = s.lpOps[id];
+            if (op.state == LP_QUEUED && op.chain == to && op.quoteAmount != 0) return id;
+            ++id;
+        }
+        return 0;
+    }
+
+    /// @dev A payout's USDC move: what chain `to` owes, at least the minimum move, at most what the other chain
+    ///      holds beyond its own shortfall.
+    function _payerMoveSize(Ledger.Data storage l, uint256 to) private view returns (uint256 want) {
+        want = l.deficit[to][Ledger.QUOTE];
+        if (want < MIN_MOVE_QUOTE) want = MIN_MOVE_QUOTE;
+        uint256 source = l.custody[1 - to][Ledger.QUOTE];
+        uint256 keep = l.shortfall[1 - to][Ledger.QUOTE];
+        source = source > keep ? source - keep : 0;
+        if (want > source) want = source < MIN_MOVE_QUOTE ? 0 : source;
+    }
+
+    /// @dev Takes `fee` out of the USDC leg of the payout the USDC move in progress was made for, as far as the leg
+    ///      goes: the payout owes less, so its chain does too. Returns what was taken; the pool bears the rest.
+    // casting to 'uint128' is safe because the charge is at most a 128-bit leg
+    // forge-lint: disable-next-item(unsafe-typecast)
+    function _chargePayer(Data storage s, Ledger.Data storage l, uint8 to, uint256 fee)
+        private
+        returns (uint256 charged)
+    {
+        uint64 payer = s.quotePayer;
+        if (payer == 0) return 0;
+        LpOp storage op = s.lpOps[payer];
+        if (op.state != LP_QUEUED) return 0;
+        uint128 leg = op.quoteAmount;
+        charged = fee < leg ? fee : leg;
+        if (charged == 0) return 0;
+        op.quoteAmount = leg - uint128(charged);
+        l.credit(to, Ledger.QUOTE, charged);
+        emit IGemelClearing.LpBridgeFeeCharged(payer, uint128(charged));
+    }
+
+    /// @dev A payout whose USDC leg is too small to be worth a CCTP move gives up what its chain owes it of that
+    ///      leg; the pool keeps that USDC where it is. The payout is then covered and goes out with the rest.
+    // casting to 'uint128' is safe because the cut is at most a 128-bit leg
+    // forge-lint: disable-next-item(unsafe-typecast)
+    function _waive(Data storage s, Ledger.Data storage l, uint64 payer) private {
+        LpOp storage op = s.lpOps[payer];
+        uint8 chain = op.chain;
+        uint128 leg = op.quoteAmount;
+        uint256 owed = l.deficit[chain][Ledger.QUOTE];
+        uint256 cut = owed < leg ? owed : leg;
+        op.quoteAmount = leg - uint128(cut);
+        l.credit(chain, Ledger.QUOTE, cut);
+        l.addReserves(0, int256(cut));
+        emit IGemelClearing.LpBridgeFeeCharged(payer, uint128(cut));
     }
 
     /// @dev The CCTP `maxFee` offered for a burn of `amount`, at most what an outbox entry can hold.
@@ -920,7 +1079,8 @@ library Operations {
         uint256 asset,
         uint8 from,
         uint8 to,
-        uint256 amount
+        uint256 amount,
+        uint64 payer
     ) private {
         // The policy has acted on what the receiving chain was found short; batches still short record it again.
         // The sending chain keeps its own shortfall, and with it what it holds against that need.
@@ -938,6 +1098,12 @@ library Operations {
         } else {
             uint256 maxFee = _maxFee(s, amount);
             s.quoteMaxFee = uint64(maxFee);
+            s.quotePayer = payer;
+            if (payer == 0) {
+                // A move the pool pays for sets its whole fee aside now, off the sending chain and the reserve.
+                l.debit(from, Ledger.QUOTE, maxFee);
+                l.addReserves(0, -int256(maxFee));
+            }
             _request(
                 lanes,
                 from,
@@ -976,12 +1142,14 @@ library Operations {
         Move storage m = s.moves[asset];
         if (m.id != id || m.phase != phase) return;
         s.moves[asset] = Move(0, 0, uint32(block.number + MOVE_RETRY_BLOCKS), 0, 0, MOVE_NONE, 0);
+        if (asset == Ledger.QUOTE) s.quotePayer = 0;
     }
 
     /// @dev A move has landed on `chain`: the shortfall it answered is cleared and the asset may move again.
     function _landed(Data storage s, Ledger.Data storage l, uint256 asset, uint8 chain) private {
         l.shortfall[chain][asset] = 0;
         delete s.moves[asset];
+        if (asset == Ledger.QUOTE) s.quotePayer = 0;
     }
 
     function _sent(Outbox.Data storage o, uint8 kind, uint64 id, uint8 chain, uint64 ref, uint256 data) private {

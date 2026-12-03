@@ -60,6 +60,11 @@ contract GemelClearingHarness is GemelClearing {
         _ops.bridgeFeeFlat = flat;
     }
 
+    /// @notice Sets what `chain` owes of asset `a`, as an undone fill would leave it.
+    function setDeficit(uint8 chain, Asset a, uint128 value) external {
+        _ledger.deficit[chain][uint8(a)] = value;
+    }
+
     /// @notice Records that `chain` was found short of asset `a`, as a batch that could not pay would.
     function setShortfall(uint8 chain, Asset a, uint128 value) external {
         _ledger.shortfall[chain][uint8(a)] = value;

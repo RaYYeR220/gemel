@@ -6,5 +6,7 @@ test = "test"
 evm_version = "cancun"
 optimizer = true
 optimizer_runs = 200
+# Every test call runs as its own transaction, as the gas tests assume.
+isolate = true
 fs_permissions = [{ access = "read", path = "./out" }]
 ignored_warnings_from = ["lib"]
