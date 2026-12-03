@@ -1,0 +1,97 @@
+{
+  "schema": "gemel.lp/1",
+  "generatedAt": "2026-12-03T12:19:38.671Z",
+  "gitSha": "7f4f5f690c7d686d3cd95e76aeba21adee93653c",
+  "inputs": {
+    "gitShaMeaning": "code version that wrote this file",
+    "script": "apps/bench/src/lp.ts",
+    "lp": "0xEE96Bb6E05271a68701801516C63b5f3Be93c71B",
+    "sharesBeforeDeposit": "0",
+    "feePips": 3000,
+    "minimums": {
+      "base": "1000000000000000",
+      "quote": "1000000"
+    },
+    "deployment": {
+      "rc": "0xe0009D871A554a3B170250BD05209E4dA2aB1089",
+      "base": "0xf99E6D4348E0029550Ad48De4A625A33cAf06888",
+      "unichain": "0xB2679f9C9E63043024e69B3CE914ba0CDf772888"
+    },
+    "rpc": {
+      "base": "https://base-sepolia-rpc.publicnode.com",
+      "baseSend": "https://sepolia.base.org",
+      "unichain": "https://sepolia.unichain.org",
+      "unichainSend": "https://sepolia.unichain.org",
+      "lasna": "https://lasna-rpc.rnk.dev"
+    }
+  },
+  "instance": "main",
+  "deposit": {
+    "chain": "base",
+    "tx": "0x224b6a1aa80adaa4558acd78db9699b5aab05dc47c47cce482aec2822b62053e",
+    "block": "66892474",
+    "tsMs": 1796300363600,
+    "resolutionMs": 200,
+    "depositId": "2",
+    "baseAmount": "1025711298845255",
+    "quoteAmount": "1700000",
+    "midPriceX96": "131311682367037224688"
+  },
+  "mint": {
+    "shares": "41737303453",
+    "lasnaTx": "0xf07d4fe0f5deabbb95570fc3f90092a52187da1d947163df7c88333495c843ef",
+    "lasnaBlock": "9853562",
+    "clientMsFromDepositSent": 9898,
+    "pollMs": 500
+  },
+  "withdrawal": {
+    "chain": "unichain",
+    "requestTx": "0x19a345af02eb8f5bad389bc9e47926e9b04bd39526c25f4a9be4751e1c3a3164",
+    "block": "69447944",
+    "tsMs": 1796300372000,
+    "resolutionMs": 1000,
+    "withdrawId": "1",
+    "shares": "41737303453",
+    "minBase": "0",
+    "minQuote": "0",
+    "burnLasnaTx": "0x8828c6bd1ffb8d2f3fd11c2bee3f13822f5016f3efa534fc9009dd1307a67984",
+    "burnLasnaBlock": "9853565"
+  },
+  "payouts": [
+    {
+      "opId": "2",
+      "chain": "unichain",
+      "baseAmount": "1025711298823968",
+      "quoteAmount": "1699999",
+      "queuedLasnaTx": "0x8828c6bd1ffb8d2f3fd11c2bee3f13822f5016f3efa534fc9009dd1307a67984",
+      "queuedLasnaBlock": "9853565",
+      "payTx": "0x728dc37f967eb68f10a80b17cb4aa672b00cd6856c66a58bdd2be3a1fd36b371",
+      "payBlock": "69447947",
+      "payTsMs": 1796300375000,
+      "resolutionMs": 1000,
+      "status": "paid"
+    }
+  ],
+  "path": "requested-chain-only",
+  "msRequestToFirstPayout": 3000,
+  "msRequestToLastPayout": 3000,
+  "refusals": [],
+  "notes": [
+    "No Lasna timestamp is used. The deposit to shares figure is the local clock from handing the deposit to the RPC until polling (every 500 ms) saw the shares, so it includes RPC round trips; the Lasna blocks of the mint and the burn are given instead.",
+    "Request to payout figures are block times on each chain's own clock (Base 200 ms resolution, Unichain 1 s): the request is a Unichain block time, a payout on Base is a Base block time, so a split payout carries any offset between the two clocks.",
+    "Shares mature after 5 Lasna blocks. The withdrawal is valued only while no settlement is open, then paid by payLp callbacks: the requested chain first, the rest from the other chain to the same address.",
+    "The Lasna reactions that queue and acknowledge each payout are not individually listed; the queueing transaction of each payout is."
+  ],
+  "units": {
+    "gETH": "wei (18 dp)",
+    "USDC": "raw units (6 dp); 1000000 = 1 USDC",
+    "shares": "raw share units",
+    "lREACT": "wei (18 dp)",
+    "ms": "milliseconds"
+  },
+  "spent": {
+    "lreactWei": "300859300000000000",
+    "usdcNet": "1",
+    "gEthNet": "1"
+  }
+}
