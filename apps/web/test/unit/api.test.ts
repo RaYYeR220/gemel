@@ -1,7 +1,7 @@
 import { OrderNotFound, type Gemel } from '@gemel/sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toDTO } from '@/lib/dto';
-import { GRACE_MS, cached, cacheSize, clock, negativeSize, resetCache, settleRefreshes } from '@/lib/server/cache';
+import { GRACE_MS, cacheConfig, cached, cacheSize, clock, negativeSize, resetCache, settleRefreshes } from '@/lib/server/cache';
 import { readFixture } from '@/lib/server/gemel';
 
 const hoisted = vi.hoisted(() => ({ current: undefined as unknown as Partial<Gemel> }));
@@ -417,5 +417,28 @@ describe('cache edge', () => {
       }),
     ).rejects.toBeInstanceOf(Error);
     expect(await cached('k', 1000, async () => 'ok')).toMatchObject({ value: 'ok', stale: false });
+  });
+});
+
+describe('refresh timeout', () => {
+  it('cache_hungRefresh_timesOut_marksStale_andFreesTheSlot', async () => {
+    const before = cacheConfig.refreshTimeoutMs;
+    cacheConfig.refreshTimeoutMs = 20;
+    try {
+      const first = await cached('k', 1000, async () => 'v1');
+      now += 1500;
+      const hang = vi.fn(() => new Promise<string>(() => undefined));
+      await cached('k', 1000, hang);
+      await settleRefreshes();
+      const after = await cached('k', 1000, async () => 'v2');
+      expect(after).toMatchObject({ value: 'v1', stale: true, staleSinceMs: first.asOfMs });
+      await settleRefreshes();
+      expect(await cached('k', 1000, hang)).toMatchObject({ value: 'v2', stale: false });
+      expect(hang).toHaveBeenCalledTimes(1);
+      // With nothing stored, a hung first read ends as NoData instead of waiting forever.
+      await expect(cached('cold', 1000, () => new Promise<string>(() => undefined))).rejects.toThrow(/no data/);
+    } finally {
+      cacheConfig.refreshTimeoutMs = before;
+    }
   });
 });

@@ -23,6 +23,14 @@ interface Props {
 
 const pct = (pips: number) => `${(pips / 10_000).toFixed(2)}%`;
 
+/** How Gemel's LP figure compares with the control's, at the three decimals shown. */
+function lpCompare(gemel: number, control: number): string {
+  const g = gemel.toFixed(3);
+  const c = control.toFixed(3);
+  if (g === c) return 'the same as';
+  return Number(g) < Number(c) ? 'slightly less than' : 'more than';
+}
+
 const WORD: Record<number, string> = { 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six' };
 
 const utc = (sec: number, withDate: boolean) =>
@@ -82,7 +90,7 @@ function ReplayFindings({ replay, realGap }: { replay: ReplayResult; realGap: Re
           figure={`${replay.lp.gemelPnlVsHoldBps.toFixed(3)} vs ${replay.lp.controlPnlVsHoldBps.toFixed(3)}`}
           unit="bps"
         >
-          Gemel LPs earned {replay.lp.controlPnlVsHoldBps > replay.lp.gemelPnlVsHoldBps ? "slightly less than the control's" : "more than the control's"}:{' '}
+          Gemel LPs earned {lpCompare(replay.lp.gemelPnlVsHoldBps, replay.lp.controlPnlVsHoldBps)} the control&apos;s:{' '}
           <span className="num">{replay.lp.gemelPnlVsHoldBps.toFixed(3)}</span> vs{' '}
           <span className="num">{replay.lp.controlPnlVsHoldBps.toFixed(3)}</span> bps vs hold over the {WORD[hours] ?? hours} hours.
         </Finding>

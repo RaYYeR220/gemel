@@ -196,6 +196,10 @@ export const batchIsFinal = (v: BatchView): boolean =>
 /** A batch this many Lasna blocks old that is still not final is re-read at most every `RECHECK_MS`. */
 const RECENT_BLOCKS = 120n;
 const RECHECK_MS = 30_000;
+/** A batch that is still not final after this many reads is shown as last read and traced no more. */
+export const MAX_BATCH_READS = 20;
+/** Each forward scan starts this many blocks before the last head: an endpoint whose logs trail its head loses nothing. */
+export const RESCAN_BLOCKS = 40n;
 const KEEP = 500;
 const VIEW_CONCURRENCY = 4;
 
@@ -214,7 +218,7 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
   /** Every `BatchCleared` log in `[low, high]` is in `logs`. */
   let low: bigint | undefined;
   let high: bigint | undefined;
-  const views = new Map<string, { view: BatchView; final: boolean; readAtMs: number }>();
+  const views = new Map<string, { view: BatchView; final: boolean; readAtMs: number; reads: number }>();
   let queue: Promise<unknown> = Promise.resolve();
 
   const add = (found: Log[]): void => {
@@ -247,10 +251,11 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
       await fillBack(head, limit);
       high = head;
     } else {
-      if (head > high) {
-        add(await src.forward(high + 1n, head));
-        high = head;
-      }
+      // Overlap the last scan: logs a lagging endpoint had not served then are picked up now (ids dedupe the rest).
+      const floor = low! > src.deployBlock ? low! : src.deployBlock;
+      const from = high - RESCAN_BLOCKS > floor ? high - RESCAN_BLOCKS : floor;
+      if (head >= from) add(await src.forward(from, head));
+      if (head > high) high = head;
       if (logs.length < limit && low! > src.deployBlock) await fillBack(low! - 1n, limit);
     }
 
@@ -264,12 +269,15 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
         const id = batchIdOf(l);
         const known = views.get(id);
         const settled = head - l.blockNumber! > RECENT_BLOCKS;
-        if (known && (known.final || (settled && src.now() - known.readAtMs < RECHECK_MS))) {
+        if (
+          known &&
+          (known.final || known.reads >= MAX_BATCH_READS || (settled && src.now() - known.readAtMs < RECHECK_MS))
+        ) {
           out[i] = known.view;
           continue;
         }
         const view = await src.view(l);
-        views.set(id, { view, final: batchIsFinal(view), readAtMs: src.now() });
+        views.set(id, { view, final: batchIsFinal(view), readAtMs: src.now(), reads: (known?.reads ?? 0) + 1 });
         out[i] = view;
       }
     };

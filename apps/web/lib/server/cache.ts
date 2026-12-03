@@ -31,6 +31,25 @@ const inflight = new Map<string, Promise<unknown>>();
 
 export const clock = { now: (): number => Date.now() };
 
+/** A read that has not answered after this long counts as failed and frees its slot for the next refresh. */
+export const cacheConfig = { refreshTimeoutMs: 25_000 };
+
+class ReadTimeout extends Error {
+  constructor(key: string, ms: number) {
+    super(`${key}: no answer after ${ms} ms`);
+    this.name = 'ReadTimeout';
+  }
+}
+
+/** `p`, or a ReadTimeout once `ms` have passed. */
+function withTimeout<T>(key: string, p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ReadTimeout(key, ms)), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
 /** Test hook: forget everything. */
 export function resetCache(): void {
   store.clear();
@@ -49,8 +68,9 @@ function refresh<T>(key: string, ttlMs: number | ((value: T) => number), fn: () 
   if (!pending) {
     pending = (async (): Promise<Cached<T>> => {
       try {
-        // Through an async wrapper, so even a synchronous throw settles after the entry below is registered.
-        const value = await (async () => fn())();
+        // Through an async wrapper, so even a synchronous throw settles after the entry below is registered. A read
+        // that hangs is given up after the timeout; its late answer, if any, is dropped.
+        const value = await withTimeout(key, (async () => fn())(), cacheConfig.refreshTimeoutMs);
         const asOfMs = clock.now();
         const ttl = typeof ttlMs === 'function' ? ttlMs(value) : ttlMs;
         store.delete(key);

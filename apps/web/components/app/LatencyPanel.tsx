@@ -116,7 +116,7 @@ function Histogram({ fills }: { fills: OrderTraceDTO[] }) {
       <div ref={wrap} className={styles.plot}>
         <svg width={width} height={HEIGHT} role="group" aria-label="Order-to-fill latency of recent live fills, in half-second bins">
           {yTicks.map((t) => (
-            <g key={t}>
+            <g key={t} aria-hidden="true">
               <line className={styles.gridline} x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} />
               <text className={styles.tick} x={PAD.left - 8} y={y(t)} dy="0.32em" textAnchor="end">
                 {t}
@@ -132,16 +132,16 @@ function Histogram({ fills }: { fills: OrderTraceDTO[] }) {
               <g key={b.fromMs}>
                 {b.base > 0 ? (
                   b.unichain > 0 ? (
-                    <rect className={styles.base} x={x} y={baseTop} width={barW} height={y(0) - baseTop} />
+                    <rect className={styles.base} x={x} y={baseTop} width={barW} height={y(0) - baseTop} aria-hidden="true" />
                   ) : (
-                    <path className={styles.base} d={topRounded(x, baseTop, barW, y(0) - baseTop, 4)} />
+                    <path className={styles.base} d={topRounded(x, baseTop, barW, y(0) - baseTop, 4)} aria-hidden="true" />
                   )
                 ) : null}
                 {b.unichain > 0 ? (
-                  <path className={styles.uni} d={topRounded(x, uniTop, barW, baseTop - uniTop - gap, 4)} />
+                  <path className={styles.uni} d={topRounded(x, uniTop, barW, baseTop - uniTop - gap, 4)} aria-hidden="true" />
                 ) : null}
                 {b.fromMs % 1000 === 0 ? (
-                  <text className={styles.tick} x={PAD.left + i * slot} y={HEIGHT - 8} textAnchor="middle">
+                  <text className={styles.tick} x={PAD.left + i * slot} y={HEIGHT - 8} textAnchor="middle" aria-hidden="true">
                     {b.fromMs / 1000} s
                   </text>
                 ) : null}
@@ -152,6 +152,7 @@ function Histogram({ fills }: { fills: OrderTraceDTO[] }) {
                   width={slot}
                   height={plotH}
                   tabIndex={0}
+                  role="img"
                   aria-label={`${binLabel(b)}: ${b.base} Base, ${b.unichain} Unichain`}
                   onPointerEnter={() => setHover(i)}
                   onPointerLeave={() => setHover(null)}
@@ -162,7 +163,7 @@ function Histogram({ fills }: { fills: OrderTraceDTO[] }) {
               </g>
             );
           })}
-          <line className={styles.axis} x1={PAD.left} x2={width - PAD.right} y1={y(0)} y2={y(0)} />
+          <line aria-hidden="true" className={styles.axis} x1={PAD.left} x2={width - PAD.right} y1={y(0)} y2={y(0)} />
         </svg>
       </div>
       <details className={styles.table}>
