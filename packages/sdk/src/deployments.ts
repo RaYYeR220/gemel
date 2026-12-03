@@ -32,7 +32,7 @@ const ChainSchema = z.object({
 });
 
 export const DeploymentSchema = z.object({
-  lasna: z.object({ rc: addr, engine: addr, deployBlock: uint }),
+  lasna: z.object({ rc: addr, engine: addr, operations: addr.optional(), deployBlock: uint }),
   chains: z.object({ base: ChainSchema, unichain: ChainSchema }),
 });
 
@@ -47,15 +47,17 @@ export function parseControl(raw: unknown): ControlDeployment {
   return ControlSchema.parse(raw);
 }
 
+type Records = { main?: unknown; ab7?: unknown; control?: unknown };
+
 /** Reads the committed record for an instance; throws GemelNotDeployed when none has been exported yet. */
-export function loadDeployment(instance: Instance = 'main'): Deployment {
-  const raw = deployments[instance];
+export function loadDeployment(instance: Instance = 'main', records: Records = deployments): Deployment {
+  const raw = records[instance];
   if (!raw) throw new GemelNotDeployed(`instance ${instance}`);
   return parseDeployment(instance, raw);
 }
 
-export function loadControl(): ControlDeployment {
-  const raw = deployments.control;
+export function loadControl(records: Records = deployments): ControlDeployment {
+  const raw = records.control;
   if (!raw) throw new GemelNotDeployed('control pools');
   return parseControl(raw);
 }

@@ -3,7 +3,16 @@ import { getAbiItem, keccak256, toBytes, toEventSelector } from 'viem';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  CALLBACK_PROXY,
+  CCTP_DOMAIN,
   CHAINS,
+  CRON1_TOPIC0,
+  CRON_EMITTER,
+  LASNA_EXPLORER,
+  LASNA_RPC,
+  MESSAGE_TRANSMITTER_V2,
+  MINT_AND_WITHDRAW_TOPIC0,
+  TOKEN_MESSENGER_V2,
   CHAIN_INDEX,
   GemelNotDeployed,
   explorerTx,
@@ -13,6 +22,8 @@ import {
   loadDeployment,
   parseDeployment,
 } from '../src/index.ts';
+
+const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/deployment.json', import.meta.url)), 'utf8'));
 
 const names = (abi: readonly { type: string; name?: string }[], type: string) =>
   new Set(abi.filter((i) => i.type === type).map((i) => i.name));
@@ -50,11 +61,11 @@ describe('chains', () => {
 });
 
 describe('deployments', () => {
-  const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/deployment.json', import.meta.url)), 'utf8'));
 
   it('deployments_loader_failsFast', () => {
-    expect(() => loadDeployment('ab7')).toThrow(GemelNotDeployed);
-    expect(() => loadControl()).toThrow(GemelNotDeployed);
+    expect(() => loadDeployment('ab7', { main: fixture })).toThrow(GemelNotDeployed);
+    expect(() => loadControl({ main: fixture })).toThrow(GemelNotDeployed);
+    expect(loadDeployment('main', { main: fixture }).instance).toBe('main');
     const d = parseDeployment('main', fixture);
     expect(typeof d.lasna.deployBlock).toBe('bigint');
     expect(typeof d.chains.unichain.deployBlock).toBe('bigint');
@@ -65,5 +76,30 @@ describe('deployments', () => {
     const bad = structuredClone(fixture);
     bad.chains.base.hook = '0x12';
     expect(() => parseDeployment('main', bad)).toThrow();
+  });
+});
+
+describe('recon constants', () => {
+  it('constants_matchRecon', () => {
+    expect(CALLBACK_PROXY.base).toBe('0x476F44b11F5C942c58f4c8E3d0300E5710743585');
+    expect(CALLBACK_PROXY.unichain).toBe('0x775c9B990ADe401060B78D0e98684eEf8d2466C1');
+    expect(TOKEN_MESSENGER_V2).toBe('0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA');
+    expect(MESSAGE_TRANSMITTER_V2).toBe('0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275');
+    expect(CCTP_DOMAIN).toEqual({ base: 6, unichain: 10 });
+    expect(CRON_EMITTER).toBe('0x0000000000000000000000000000000000fffFfF');
+    expect(CRON1_TOPIC0).toBe('0xf02d6ea5c22a71cffe930a4523fcb4f129be6c804db50e4202fb4e0b07ccb514');
+    expect(LASNA_RPC).toBe('https://lasna-rpc.rnk.dev/');
+    expect(LASNA_EXPLORER).toBe('https://lasna.reactscan.net');
+  });
+
+  it('mintAndWithdrawTopic_matchesSignature', () => {
+    expect(MINT_AND_WITHDRAW_TOPIC0).toBe(keccak256(toBytes('MintAndWithdraw(address,uint256,address,uint256)')));
+  });
+
+  it('parseDeployment_acceptsOptionalOperations', () => {
+    const withOps = structuredClone(fixture);
+    withOps.lasna.operations = '0x7777777777777777777777777777777777777777';
+    expect(parseDeployment('main', withOps).lasna.operations).toBe('0x7777777777777777777777777777777777777777');
+    expect(parseDeployment('main', fixture).lasna.operations).toBeUndefined();
   });
 });

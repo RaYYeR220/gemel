@@ -3,6 +3,5 @@ contracts/cache/
 broadcast/
 .env
 node_modules/
-.superpowers/
 *.log
 .env*.local

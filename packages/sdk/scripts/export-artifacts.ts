@@ -56,7 +56,7 @@ function instanceRecord(dir: string) {
   const uni = readJson(join(dir, '1301.json'));
   if (!lasna || !base || !uni) return undefined;
   return {
-    lasna: { rc: lasna.rc, engine: lasna.engine, deployBlock: lasna.deployBlock },
+    lasna: { rc: lasna.rc, engine: lasna.engine, operations: lasna.operations, deployBlock: lasna.deployBlock },
     chains: { base: chainEntry(base, 84532), unichain: chainEntry(uni, 1301) },
   };
 }
