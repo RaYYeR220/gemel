@@ -17,6 +17,7 @@ export const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 const TOP_LEVEL = ['README.md', 'JUDGES.md', 'CLAIMS.md', 'PROOF.md', 'MOCKS.md', 'CHALLENGE_CHECKLIST.md'];
 const MARKER = /<!-- gemel:([A-Za-z0-9-]+) -->([\s\S]*?)<!-- \/gemel:\1 -->/g;
 const OPEN_ONLY = /<!-- gemel:([A-Za-z0-9-]+) -->/g;
+const CLOSE_ONLY = /<!-- \/gemel:([A-Za-z0-9-]+) -->/g;
 
 export interface RenderOptions {
   strict: boolean;
@@ -36,15 +37,17 @@ function docFiles(root: string): string[] {
 
 /** Replaces every marked block in `text`; throws on an unknown or unclosed block. */
 export function renderText(text: string, ctx: Ctx, file: string, missing: Set<string>): string {
-  const opened = [...text.matchAll(OPEN_ONLY)].map((m) => m[1]);
-  const closed = [...text.matchAll(MARKER)].map((m) => m[1]);
-  if (opened.length !== closed.length) throw new Error(`${file}: a gemel block is opened but not closed (opened ${opened.length}, closed ${closed.length})`);
+  const opened = [...text.matchAll(OPEN_ONLY)].length;
+  const closers = [...text.matchAll(CLOSE_ONLY)].length;
+  const matched = [...text.matchAll(MARKER)].length;
+  if (closers > matched) throw new Error(`${file}: a gemel block is closed but not opened (or the names differ)`);
+  if (opened !== matched) throw new Error(`${file}: a gemel block is opened but not closed (opened ${opened}, closed ${matched})`);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
   return text.replace(MARKER, (_all, name: string) => {
     const block = BLOCKS[name];
     if (!block) throw new Error(`${file}: unknown block "${name}"; known: ${Object.keys(BLOCKS).join(', ')}`);
-    const body = block(ctx);
-    if (body === null) missing.add(name);
-    return `<!-- gemel:${name} -->\n${body ?? NOT_MEASURED}\n<!-- /gemel:${name} -->`;
+    const body = (block(ctx) ?? (missing.add(name), NOT_MEASURED)).replace(/\r?\n/g, eol);
+    return `<!-- gemel:${name} -->${eol}${body}${eol}<!-- /gemel:${name} -->`;
   });
 }
 

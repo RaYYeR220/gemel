@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult, type ReplayResult } from '@gemel/sdk';
 import { LABEL, chainOf, sec } from '../latency/render.ts';
-import { PATHS } from '../latency/summary.ts';
+import { PATHS, percentile } from '../latency/summary.ts';
 import { type Results, RESULT_FILES } from './inputs.ts';
 
 export const NOT_MEASURED = '_not measured yet_';
@@ -37,11 +37,17 @@ const utc = (s: number) => new Date(s * 1000).toISOString().slice(0, 16).replace
 const hoursNum = (w: { fromSec: number; toSec: number }): number => Number(((w.toSec - w.fromSec) / 3600).toFixed(1));
 const NETWORK: Record<ChainKey, string> = { base: 'Base', unichain: 'Unichain' };
 
+/** Median fill time over every complete sample on a chain (solo and netted), nearest rank, as the latency doc computes it. */
+export function chainMedian(l: LatencyResult, chain: ChainKey): { p50Ms: number; n: number } | null {
+  const ms = l.samples.filter((x) => x.chain === chain).map((x) => x.latencyMs).sort((x, y) => x - y);
+  return ms.length ? { p50Ms: percentile(ms, 50), n: ms.length } : null;
+}
+
 const tagline: Block = ({ results: { latency: l } }) => {
-  const b = l?.paths['base-solo'].p50Ms;
-  const u = l?.paths['unichain-solo'].p50Ms;
-  if (!l || b == null || u == null) return null;
-  return `One pool on Base and Unichain, one price every second. Orders fill in ${secPlain(b)} s on Base and ${secPlain(u)} s on Unichain, measured over ${l.n} live orders.`;
+  const b = l && chainMedian(l, 'base');
+  const u = l && chainMedian(l, 'unichain');
+  if (!b || !u) return null;
+  return `One pool on Base and Unichain, one price every second. Orders fill in a median ${secPlain(b.p50Ms)} s on Base and ${secPlain(u.p50Ms)} s on Unichain, measured over ${b.n + u.n} live orders.`;
 };
 
 const latencyHeadline: Block = ({ results: { latency: l } }) => {
@@ -81,30 +87,35 @@ const realGap: Block = ({ results: { realGap: g } }) => {
 
 const scenarioOf = (r: ReplayResult, depth: string, feePips: number) =>
   r.scenarios.find((s) => s.depth === depth && s.feePips === feePips && s.control.split === 'depth');
+const tier = (feePips: number): string => `${(feePips / 10_000).toFixed(2)}%`;
+/** 0.853 becomes "85/15". */
+const splitOf = (baseShare: number): string => `${Math.round(baseShare * 100)}/${100 - Math.round(baseShare * 100)}`;
 
 /** The reviewed replay claims. The thin-depth (median-tenth) level is never quoted. */
 const replayTable: Block = ({ results: { replay: r } }) => {
   if (!r) return null;
   const depth = r.depth.label;
+  const fee = r.control.feePips;
   const g = r.costVsOwnMidBps.gemel.mean;
   const c = r.costVsOwnMidBps.control.mean;
-  const medium = scenarioOf(r, 'median', 3000);
-  const modeled = scenarioOf(r, depth, 500);
+  const medium = scenarioOf(r, 'median', fee);
+  const modeled = r.scenarios.find((s) => s.depth === depth && s.control.split === 'depth' && s.feePips !== fee);
   if (!medium || !modeled) return null;
   const d = c - g;
   const dm = medium.costVsOwnMidBps.control.mean - medium.costVsOwnMidBps.gemel.mean;
   const cow = (r.cow.matchedVolumeShare * 100).toFixed(1);
   const word = (v: number) => (v >= 0 ? 'cheaper' : 'dearer');
   const first =
-    `Same 0.30% fee, replayed on the contracts against each venue's own start-of-second price: Gemel cost traders ${bps(g)} bps vs ${bps(c)} bps for two pools split 85/15 like the real ones, ` +
-    `${bps(Math.abs(d))} bps ${word(d)} (first-swap depth; ${bps(Math.abs(dm))}${dm >= 0 ? '' : ' dearer'} at median depth), from netting ${cow}% of volume inside batches.`;
+    `Same ${tier(fee)} fee, replayed on the contracts against each venue's own start-of-second price: Gemel cost traders ${bps(g)} bps vs ${bps(c)} bps for two pools split ${splitOf(r.control.baseShare)} like the real ones, ` +
+    `${bps(Math.abs(d))} bps ${word(d)} (${depth} depth; ${bps(Math.abs(dm))}${dm >= 0 ? '' : ' dearer'} at ${medium.depth} depth), from netting ${cow}% of volume inside batches.`;
   const x = g - modeled.costVsOwnMidBps.control.mean;
   const second =
-    `On fees alone, today's 0.05% Base and Unichain pools are ~${bps(Math.abs(x))} bps ${word(x)} than Gemel at 0.30%. ` +
-    `Gemel at 0.05% (modeled, not replayed) is ${bps(modeled.costVsOwnMidBps.gemel.mean)} vs ${bps(modeled.costVsOwnMidBps.control.mean)} bps.`;
+    `On fees alone, today's ${tier(modeled.feePips)} Base and Unichain pools are ~${bps(Math.abs(x))} bps ${word(x)} than Gemel at ${tier(fee)}. ` +
+    `Gemel at ${tier(modeled.feePips)} (modeled, not replayed) is ${bps(modeled.costVsOwnMidBps.gemel.mean)} vs ${bps(modeled.costVsOwnMidBps.control.mean)} bps.`;
   const lpG = r.lp.gemelPnlVsHoldBps;
   const lpC = r.lp.controlPnlVsHoldBps;
-  const third = `Gemel LPs earned ${lpG < lpC ? 'slightly less than' : 'at least as much as'} the control's: ${lpG.toFixed(3)} vs ${lpC.toFixed(3)} bps vs hold over the ${hoursNum(r.window)} hours.`;
+  const less = lpG < lpC ? ((lpC - lpG) / Math.max(Math.abs(lpG), Math.abs(lpC)) < 0.1 ? 'slightly less than' : 'less than') : 'at least as much as';
+  const third = `Gemel LPs earned ${less} the control's: ${lpG.toFixed(3)} vs ${lpC.toFixed(3)} bps vs hold over the ${hoursNum(r.window)} hours.`;
   return [first, '', second, '', third].join('\n');
 };
 

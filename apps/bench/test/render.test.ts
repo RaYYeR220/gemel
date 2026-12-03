@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { LatencyResult, OmniAbResult, RealGapResult, ReplayResult } from '@gemel/sdk';
 import { BLOCKS, NOT_MEASURED, latencyTableOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
-import { checkRefs, extractProof, type Chain } from '../src/render/check-links.ts';
+import { checkRefs, extractProof, proofCheck, type Chain } from '../src/render/check-links.ts';
 import { loadResults } from '../src/render/inputs.ts';
 import { sec } from '../src/latency/render.ts';
 
@@ -50,6 +50,21 @@ describe('render', () => {
   it('render_unclosedBlock_fails', async () => {
     const root = workdir({ 'README.md': '<!-- gemel:tagline -->\nno end\n' });
     await expect(render({ strict: false, root })).rejects.toThrow(/not closed/);
+  });
+
+  it('render_strayCloser_fails: a closer with no opener throws', async () => {
+    const root = workdir({ 'README.md': '<!-- /gemel:tagline -->\n' });
+    await expect(render({ strict: false, root })).rejects.toThrow(/closed but not opened/);
+  });
+
+  it('render_crlf: a CRLF file keeps CRLF in every line it rewrites, and a second run changes nothing', async () => {
+    const crlf = marked('tagline', 'latency-table').replace(/\n/g, '\r\n');
+    const root = workdir({ 'README.md': crlf });
+    await render({ strict: false, root });
+    const text = readFileSync(join(root, 'README.md'), 'utf8');
+    expect(text.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
+    expect(text).toContain('| path | n | p50 | p95 | p99 | resolution |\r\n|---|');
+    expect((await render({ strict: false, root })).changed).toEqual([]);
   });
 
   it('render_missingResult_rendersNotMeasured, and strict fails without writing', async () => {
@@ -104,17 +119,29 @@ describe('blocks', () => {
     expect(out).toContain('https://sepolia.basescan.org/address/0xf99E6D4348E0029550Ad48De4A625A33cAf06888');
   });
 
-  it('tagline_usesMeasuredNumbers: fixture p50 and n, no other digits', () => {
+  it('tagline_usesMeasuredNumbers: per-chain medians over every complete sample, n is the sample count, no other digits', () => {
     const l = structuredClone(latency);
-    l.paths['base-solo'].p50Ms = 1800;
-    l.paths['unichain-solo'].p50Ms = 3200;
-    (l as { n: number }).n = 77;
+    // Fixture: three Base samples (solo and netted), one Unichain sample.
+    const mk = (chain: 'base' | 'unichain', path: 'base-solo' | 'base-netted' | 'unichain-solo', latencyMs: number) => ({ ...l.samples[0], chain, path, latencyMs });
+    l.samples = [mk('base', 'base-solo', 1800), mk('base', 'base-netted', 9000), mk('base', 'base-solo', 2000), mk('unichain', 'unichain-solo', 3200)];
     const out = BLOCKS.tagline(ctx({ latency: l }))!;
-    expect(out).toContain('1.8 s on Base');
-    expect(out).toContain('3.2 s on Unichain');
-    expect(out).toContain('over 77 live orders');
-    expect(out.replace(/1\.8|3\.2|77/g, '')).not.toMatch(/\d/);
+    expect(out).toContain('a median 2 s on Base');
+    expect(out).toContain('and 3.2 s on Unichain');
+    expect(out).toContain('over 4 live orders');
+    expect(out.replace(/\b2\b|3\.2|\b4\b/g, '')).not.toMatch(/\d/);
     expect(BLOCKS.tagline(ctx({ latency: undefined }))).toBeNull();
+  });
+
+  it('tagline on the real result: n equals the samples behind the medians', () => {
+    const out = BLOCKS.tagline(ctx())!;
+    const n = Number(/over (\d+) live orders/.exec(out)![1]);
+    expect(n).toBe(latency.samples.filter((s) => s.chain === 'base').length + latency.samples.filter((s) => s.chain === 'unichain').length);
+    expect(n).toBe(latency.n);
+    for (const chain of ['base', 'unichain'] as const) {
+      const ms = latency.samples.filter((s) => s.chain === chain).map((s) => s.latencyMs).sort((a, b) => a - b);
+      const median = ms[Math.ceil(ms.length / 2) - 1];
+      expect(out).toContain(`${Number((median / 1000).toFixed(2))} s on ${chain === 'base' ? 'Base' : 'Unichain'}`);
+    }
   });
 
   it('latencyHeadline: p95 carries the single-batch note when the JSON flags a tail', () => {
@@ -128,30 +155,43 @@ describe('blocks', () => {
   });
 
   it('realGap and omniAb quote the reviewed sentences with file numbers', () => {
-    expect(BLOCKS['real-gap'](ctx())).toMatch(/^Today's real Base and Unichain WETH\/USDC pools averaged 0\.83 bps apart over 3 hours/);
-    const ab = BLOCKS['omni-ab'](ctx())!;
-    expect(ab).toBe(
-      'Batching every 7 s instead of every 1 s raises LP loss to arbitrage 1.79× ($8.66 → $15.52 per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says 2.56×).',
+    const hours = (realGap.window.toSec - realGap.window.fromSec) / 3600;
+    expect(BLOCKS['real-gap'](ctx())).toContain(`averaged ${realGap.twGapBps.toFixed(2)} bps apart over ${hours} hours`);
+    const h = omniAb.model.headline;
+    expect(BLOCKS['omni-ab'](ctx())).toBe(
+      `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${h.fromUsdPerDayPer1M.toFixed(2)} → $${h.toUsdPerDayPer1M.toFixed(2)} per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says ${omniAb.model.ratio7to1.analytic.toFixed(2)}×).`,
     );
   });
 
-  it('replayTable: reviewed sentences, never the thin-depth level', () => {
+  it('replayTable: reviewed sentences from the file, never the thin-depth level', () => {
     const out = BLOCKS['replay-table'](ctx({ replay }))!;
-    expect(out).toContain('Gemel cost traders 29.63 bps vs 30.31 bps for two pools split 85/15 like the real ones, 0.68 bps cheaper (first-swap depth; 0.81 at median depth), from netting 2.1% of volume inside batches.');
-    expect(out).toContain("today's 0.05% Base and Unichain pools are ~24.36 bps cheaper than Gemel at 0.30%");
-    expect(out).toContain('Gemel at 0.05% (modeled, not replayed) is 5.12 vs 5.27 bps.');
-    expect(out).toContain("Gemel LPs earned slightly less than the control's: 0.116 vs 0.119 bps vs hold over the 3 hours.");
-    expect(out).not.toMatch(/39\.37|41\.76|median-tenth/);
+    const f = (v: number) => v.toFixed(2);
+    const g = replay.costVsOwnMidBps.gemel.mean;
+    const c = replay.costVsOwnMidBps.control.mean;
+    const med = replay.scenarios.find((s) => s.depth === 'median' && s.feePips === replay.control.feePips && s.control.split === 'depth')!;
+    const mod = replay.scenarios.find((s) => s.depth === replay.depth.label && s.feePips !== replay.control.feePips && s.control.split === 'depth')!;
+    expect(out).toContain(`Gemel cost traders ${f(g)} bps vs ${f(c)} bps for two pools split 85/15 like the real ones, ${f(c - g)} bps cheaper (${replay.depth.label} depth; ${f(med.costVsOwnMidBps.control.mean - med.costVsOwnMidBps.gemel.mean)} at median depth), from netting ${(replay.cow.matchedVolumeShare * 100).toFixed(1)}% of volume inside batches.`);
+    expect(out).toContain(`Same ${(replay.control.feePips / 10000).toFixed(2)}% fee`);
+    expect(out).toContain(`~${f(g - mod.costVsOwnMidBps.control.mean)} bps cheaper than Gemel at ${(replay.control.feePips / 10000).toFixed(2)}%`);
+    expect(out).toContain(`Gemel at ${(mod.feePips / 10000).toFixed(2)}% (modeled, not replayed) is ${f(mod.costVsOwnMidBps.gemel.mean)} vs ${f(mod.costVsOwnMidBps.control.mean)} bps.`);
+    expect(out).toContain(`Gemel LPs earned slightly less than the control's: ${replay.lp.gemelPnlVsHoldBps.toFixed(3)} vs ${replay.lp.controlPnlVsHoldBps.toFixed(3)} bps vs hold over the 3 hours.`);
+    const tenth = replay.scenarios.find((s) => s.depth === 'median-tenth')!;
+    expect(out).not.toContain(f(tenth.costVsOwnMidBps.gemel.mean));
+    expect(out).not.toContain('median-tenth');
     expect(BLOCKS['replay-table'](ctx())).toBeNull();
   });
 
-  it('replayTable: does not call a loss a win', () => {
+  it('replayTable: does not call a loss a win; "slightly" only for a gap under 10%', () => {
     const r = structuredClone(replay);
     r.costVsOwnMidBps.gemel.mean = r.costVsOwnMidBps.control.mean + 1;
     r.lp.gemelPnlVsHoldBps = r.lp.controlPnlVsHoldBps + 0.1;
-    const out = BLOCKS['replay-table'](ctx({ replay: r }))!;
-    expect(out).toContain('1.00 bps dearer');
-    expect(out).toContain('at least as much as');
+    const lost = BLOCKS['replay-table'](ctx({ replay: r }))!;
+    expect(lost).toContain('1.00 bps dearer');
+    expect(lost).toContain('at least as much as');
+    r.lp.gemelPnlVsHoldBps = r.lp.controlPnlVsHoldBps * 0.5;
+    const less = BLOCKS['replay-table'](ctx({ replay: r }))!;
+    expect(less).toContain('earned less than the control');
+    expect(less).not.toContain('slightly');
   });
 
   it('scoreboard counts every outcome', () => {
@@ -165,14 +205,14 @@ describe('proof:check', () => {
   const A = (n: number) => `0x${n.toString(16).padStart(40, '0')}`;
   const md = [
     `| order | [origin](https://sepolia.basescan.org/tx/${H(1)}) | [settle](https://sepolia.uniscan.xyz/tx/${H(2)}) |`,
-    `| negative: reverts, status 0 | [tx](https://lasna.reactscan.net/tx/${H(3)}) |`,
+    `| negative: reverts | [tx](https://lasna.reactscan.net/tx/${H(3)}) <!-- status 0 --> | [ok](https://lasna.reactscan.net/tx/${H(5)}) |`,
     `| hook | [addr](https://sepolia.basescan.org/address/${A(4)}) |`,
   ].join('\n');
 
   it('extractProof reads chain, expected status and addresses from the links', () => {
     const { txs, addrs, problems } = extractProof(md);
     expect(problems).toEqual([]);
-    expect(txs.map((t) => [t.net, t.expect])).toEqual([['base', 1], ['unichain', 1], ['lasna', 0]]);
+    expect(txs.map((t) => [t.net, t.expect])).toEqual([['base', 1], ['unichain', 1], ['lasna', 0], ['lasna', 1]]);
     expect(addrs).toEqual([{ net: 'base', addr: A(4), where: 'PROOF.md:3' }]);
   });
 
@@ -190,7 +230,7 @@ describe('proof:check', () => {
 
   it('checkRefs passes when statuses and code match, negatives expect revert', async () => {
     const { txs, addrs } = extractProof(md);
-    const ok = chain({ [H(1)]: 'success', [H(2)]: 'success', [H(3)]: 'reverted' }, { [A(4)]: true });
+    const ok = chain({ [H(1)]: 'success', [H(2)]: 'success', [H(3)]: 'reverted', [H(5)]: 'success' }, { [A(4)]: true });
     expect((await checkRefs(txs, addrs, ok, { attempts: 1 })).failures).toEqual([]);
   });
 
@@ -198,7 +238,7 @@ describe('proof:check', () => {
     const { txs, addrs } = extractProof(md);
     const bad = chain({ [H(1)]: 'reverted', [H(3)]: 'success' }, {});
     const { failures } = await checkRefs(txs, addrs, bad, { attempts: 2, delayMs: 1 });
-    expect(failures).toHaveLength(4);
+    expect(failures).toHaveLength(5);
     expect(failures.join('\n')).toMatch(/status reverted, expected success/);
     expect(failures.join('\n')).toMatch(/status success, expected reverted/);
     expect(failures.join('\n')).toMatch(/no receipt for .* \(rpc down\)/);
@@ -211,5 +251,18 @@ describe('proof:check', () => {
     const { failures } = await checkRefs([{ net: 'base', hash: H(1) as `0x${string}`, expect: 1, where: 'x' }], [], lag, { attempts: 4, delayMs: 1 });
     expect(failures).toEqual([]);
     expect(calls).toBe(3);
+  });
+  it('proofCheck fails when PROOF.md exists but links no transaction', async () => {
+    const root = workdir({ 'PROOF.md': 'No links here.' }, []);
+    const quiet = { receiptStatus: async () => 'success' as const, hasCode: async () => true };
+    const errors: string[] = [];
+    const orig = console.error;
+    console.error = (m: string) => errors.push(m);
+    try {
+      expect(await proofCheck(root, quiet, { attempts: 1 })).toBe(1);
+    } finally {
+      console.error = orig;
+    }
+    expect(errors.join(' ')).toMatch(/no transaction links/);
   });
 });

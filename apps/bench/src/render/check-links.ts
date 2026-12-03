@@ -1,6 +1,6 @@
 /**
  * `pnpm proof:check`: zero keys, public RPCs only. Every transaction hash linked from PROOF.md has a receipt on its chain
- * with the expected status (1, or 0 on a line that says `status 0`: the negative controls), and every address linked
+ * with the expected status (1, or 0 when the link is followed by `<!-- status 0 -->`: the negative controls), and every address linked
  * from PROOF.md or recorded in contracts/deployments has code. The committed deployment transactions are checked too.
  * Public RPCs lag, so each read retries; anything that still fails is reported and the exit code is 1.
  */
@@ -25,7 +25,7 @@ export interface AddrRef {
 }
 
 const HOSTS: Record<string, Net> = { 'sepolia.basescan.org': 'base', 'sepolia.uniscan.xyz': 'unichain', 'lasna.reactscan.net': 'lasna' };
-const LINK = /https:\/\/(sepolia\.basescan\.org|sepolia\.uniscan\.xyz|lasna\.reactscan\.net)\/(tx|address)\/(0x[0-9a-fA-F]+)/g;
+const LINK = /https:\/\/(sepolia\.basescan\.org|sepolia\.uniscan\.xyz|lasna\.reactscan\.net)\/(tx|address)\/(0x[0-9a-fA-F]+)(\)?\s*<!-- status 0 -->)?/g;
 const BARE_HASH = /0x[0-9a-fA-F]{64}\b/g;
 
 /** Reads every explorer link in a Markdown file. A hash with no explorer link on its line is an error: its chain is unknown. */
@@ -35,11 +35,11 @@ export function extractProof(text: string, file = 'PROOF.md'): { txs: TxRef[]; a
   const problems: string[] = [];
   text.split('\n').forEach((line, i) => {
     const where = `${file}:${i + 1}`;
-    const expect: 0 | 1 = /status 0\b/.test(line) ? 0 : 1;
     const linked = new Set<string>();
     for (const m of line.matchAll(LINK)) {
       const net = HOSTS[m[1]];
       const value = m[3] as Hex;
+      const expect: 0 | 1 = m[4] ? 0 : 1;
       if (m[2] === 'tx') {
         if (!/^0x[0-9a-fA-F]{64}$/.test(value)) problems.push(`${where}: malformed tx hash ${value}`);
         else txs.push({ net, hash: value.toLowerCase() as Hex, expect, where });
@@ -158,6 +158,7 @@ export async function proofCheck(root = REPO_ROOT, chain: Chain = publicChain(),
   const proof = existsSync(proofPath) ? extractProof(readFileSync(proofPath, 'utf8')) : { txs: [], addrs: [], problems: [] };
   if (!existsSync(proofPath)) console.warn('PROOF.md is not in the tree yet: checking the committed deployment only.');
   const res = await checkRefs([...dep.txs, ...proof.txs], [...dep.addrs, ...proof.addrs], chain, opts);
+  if (existsSync(proofPath) && proof.txs.length === 0) proof.problems.push('PROOF.md has no transaction links: nothing in it can be checked');
   const failures = [...proof.problems, ...res.failures];
   console.log(`checked ${res.checkedTxs} transactions and ${res.checkedAddrs} addresses`);
   for (const f of failures) console.error(`FAIL ${f}`);
