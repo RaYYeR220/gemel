@@ -1502,11 +1502,13 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(id, 1);
         assertGe(amount, owed);
         assertLe(amount, SEED_B - 0.5e18);
-        // Acting on gETH answered both chains' shortfalls of it.
-        assertEq(rc.shortfallOf(1, Asset.Base), 0);
+        // Unichain keeps its own shortfall, and the gETH it holds against it.
+        assertEq(rc.shortfallOf(1, Asset.Base), 0.5e18);
 
-        _serve(4 * maturity, [false, false]);
+        _serve(8 * maturity, [false, false]);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        // Unichain's own need was served afterwards.
+        assertEq(rc.shortfallOf(1, Asset.Base), 0);
         assertEq(rc.deficitOf(0, Asset.Base) + rc.deficitOf(0, Asset.Quote), 0);
         assertFalse(rc.cronActive());
         _assertBooksBalance();
@@ -1519,10 +1521,10 @@ contract GemelClearingOpsTest is GemelFixture {
         _tick();
         Call[] memory c = _calls();
         assertEq(c.length, 1);
-        // Base gets up to its target; Unichain keeps what it is short.
+        // Base gets up to its target; Unichain keeps what it is short, and its shortfall with it.
         _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 40e18);
         assertEq(rc.shortfallOf(0, Asset.Base), 0);
-        assertEq(rc.shortfallOf(1, Asset.Base), 0);
+        assertEq(rc.shortfallOf(1, Asset.Base), 1e18);
         _assertBooksBalance();
     }
 
@@ -1633,6 +1635,127 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertPayLp(c[0], 0, 5, lp1, rc.lpPayoutOf(5).baseAmount, rc.lpPayoutOf(5).quoteAmount);
         _lpPaid(0, 5);
         assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    /// @dev A gETH burn still maturing will be minted by the next ticks: it cannot be written off. Once its
+    ///      `teleportIn` is out, it can. A USDC move cannot be written off before its burn is reported.
+    function test_abortMove_refusedUntilNothingElseLandsIt() public {
+        rc.seedPool(RB, RQ, 10e18, 180_000e6, 90e18, 20_000e6);
+        _tick();
+        _tick();
+        _calls();
+        _teleportedOut(1, 1, 40e18);
+        vm.startPrank(owner);
+        vm.expectRevert(Operations.NotInFlight.selector);
+        rc.abortMove(Asset.Base);
+        vm.expectRevert(Operations.NotInFlight.selector);
+        rc.abortMove(Asset.Quote);
+        vm.stopPrank();
+
+        _ticks(maturity);
+        Call[] memory c = _only(_calls(), IGemelHook.teleportIn.selector);
+        assertEq(c.length, 1);
+        _assertTeleport(c[0], IGemelHook.teleportIn.selector, 0, 1, 40e18);
+        vm.prank(owner);
+        rc.abortMove(Asset.Base);
+        (uint256 rb,) = rc.reserves();
+        assertEq(rb, RB - 40e18);
+        _assertBooksBalance();
+    }
+
+    /// @dev A USDC move keeps the fee it was planned with. The owner cannot change it mid-move, and even
+    ///      parameters changed under it do not make its own mint look like someone else's.
+    function test_bridgeFee_fixedPerMove() public {
+        rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
+        uint128 amount = HALF_Q - 20_000e6;
+        _tick();
+        _assertBridge(_calls()[0], 0, 1, amount);
+        vm.expectRevert(GemelClearing.MoveInProgress.selector);
+        vm.prank(owner);
+        rc.setBridgeFee(0, 1e6);
+        _bridgedOut(0, 1, amount);
+        vm.expectRevert(GemelClearing.MoveInProgress.selector);
+        vm.prank(owner);
+        rc.setBridgeFee(0, 1e6);
+
+        // CCTP charged 8 USDC, within the 16.07 offered at the burn; the live parameters now allow only 1.
+        rc.forceBridgeFee(0, 1e6);
+        uint128 fee = 8e6;
+        _minted(1, amount - fee, fee);
+        assertEq(rc.moveOf(Asset.Quote).flags & Operations.MINTED, Operations.MINTED);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 1);
+        _absorbed(1, 1, amount - fee);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ - fee);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.moveOf(Asset.Quote).phase, 0);
+        _assertBooksBalance();
+
+        // With no USDC move under way the fee can change again.
+        vm.prank(owner);
+        rc.setBridgeFee(3, 80_000);
+    }
+
+    /// @dev The same with the move's USDC swept by an absorb asked for another mint: it is still measured against
+    ///      the fee the move was planned with.
+    function test_bridgeFee_fixedPerMove_sweptByAnotherAbsorb() public {
+        rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
+        uint128 amount = HALF_Q - 20_000e6;
+        uint128 fee = 8e6;
+        _tick();
+        _calls();
+        _bridgedOut(0, 1, amount);
+        rc.forceBridgeFee(0, 1e6);
+        // A third party's mint asks for an absorb; the move's own mint arrives while it is out, and it runs after.
+        _minted(1, 2e6, 0);
+        _tick();
+        _assertAbsorb(_calls()[0], 1, 2);
+        _minted(1, amount - fee, fee);
+        _absorbed(1, 2, amount - fee + 2e6);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ - fee + 2e6);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        assertEq(rc.moveOf(Asset.Quote).phase, 0);
+        _assertBooksBalance();
+    }
+
+    /// @dev A short chain sends only what it holds beyond what it was found short.
+    function test_shortSource_sendsOnlyBeyondItsNeed() public {
+        // Base is short 1 gETH; Unichain holds 30 but was found short 25.
+        rc.seedPool(40e18, RQ, 10e18, HALF_Q, 30e18, HALF_Q);
+        rc.setShortfall(0, Asset.Base, 1e18);
+        rc.setShortfall(1, Asset.Base, 25e18);
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        // Base's target is half of 40; Unichain can spare only 5.
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 5e18);
+        assertEq(rc.shortfallOf(1, Asset.Base), 25e18);
+    }
+
+    /// @dev A chain found short is served before one merely below the watermark, and a short chain keeps what it
+    ///      holds against its own need when it sends.
+    function test_forcedMovesFirst_shortChainKeepsItsNeed() public {
+        // Base is below the watermark; Unichain was found short 1 gETH.
+        rc.seedPool(RB, RQ, 10e18, HALF_Q, 90e18, HALF_Q);
+        rc.setShortfall(1, Asset.Base, 1e18);
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 0, 1, 1e18);
+        assertEq(rc.shortfallOf(1, Asset.Base), 0);
+
+        _teleportedOut(0, 1, 1e18);
+        _ticks(maturity);
+        _calls();
+        _teleportedIn(1, 1, 1e18);
+        // Then Base, below the watermark, gets its share from Unichain.
+        _tick();
+        c = _calls();
+        assertEq(c.length, 1);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 2, 41e18);
         _assertBooksBalance();
     }
 

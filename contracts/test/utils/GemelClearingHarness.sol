@@ -54,6 +54,12 @@ contract GemelClearingHarness is GemelClearing {
         _outbox.orderStreak = streak;
     }
 
+    /// @notice Sets the bridge fee parameters directly, bypassing the owner setter's checks.
+    function forceBridgeFee(uint16 bps, uint32 flat) external {
+        _ops.bridgeFeeBps = bps;
+        _ops.bridgeFeeFlat = flat;
+    }
+
     /// @notice Records that `chain` was found short of asset `a`, as a batch that could not pay would.
     function setShortfall(uint8 chain, Asset a, uint128 value) external {
         _ledger.shortfall[chain][uint8(a)] = value;

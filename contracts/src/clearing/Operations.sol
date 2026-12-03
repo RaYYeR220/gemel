@@ -82,6 +82,9 @@ library Operations {
         uint64 lpHead;
         uint16 bridgeFeeBps;
         uint32 bridgeFeeFlat;
+        /// @dev The `maxFee` offered with the USDC move in progress, fixed when it was planned: what its own mint's
+        ///      fee is held to and what an absorb that swept it is measured against.
+        uint64 quoteMaxFee;
         /// @dev Per chain, the absorb waiting for its acknowledgement there; 0 for none.
         uint64[2] absorbing;
         /// @dev Per asset (as in `Asset`), its move in progress.
@@ -369,7 +372,7 @@ library Operations {
         uint8 flags = m.flags;
         if (
             m.phase != MOVE_NONE && m.to == chain && flags & (MINTED | ABSORBED) == 0 && amount + fee == m.amount
-                && fee <= _maxFee(s, m.amount)
+                && fee <= s.quoteMaxFee
         ) {
             m.flags = flags | MINTED;
         } else if (amount < MIN_FREE_ABSORB) {
@@ -402,7 +405,7 @@ library Operations {
         uint8 flags = m.flags;
         if (
             m.phase != MOVE_NONE && m.to == chain && flags & ABSORBED == 0
-                && (m.id == id || (flags & MINTED != 0 && uint256(amount) + _maxFee(s, m.amount) >= m.amount))
+                && (m.id == id || (flags & MINTED != 0 && uint256(amount) + s.quoteMaxFee >= m.amount))
         ) {
             if (m.phase == MOVE_BURNED) {
                 l.addReserves(0, int256(uint256(amount)) - int256(uint256(m.amount)));
@@ -454,18 +457,17 @@ library Operations {
     /// @notice Writes off a move whose landing never came: burned on its sending chain, never credited on the
     ///         other. Its in-flight amount leaves the reserve, and the asset may move again after a pause. Should
     ///         it land after all, it is credited as found inventory (a late absorb or teleport is still applied).
+    ///         Only a move nothing else will land: gETH once its `teleportIn` was sent (while the burn matures,
+    ///         the next ticks send it), USDC once its burn was reported.
     function abort(Data storage s, Ledger.Data storage l, Outbox.Data storage o, uint256 asset) external {
         Move storage m = s.moves[asset];
         uint8 phase = m.phase;
-        if (phase != MOVE_BURNED && phase != MOVE_LANDING) revert NotInFlight();
+        if (phase != (asset == Ledger.BASE ? MOVE_LANDING : MOVE_BURNED)) revert NotInFlight();
         (uint64 id, uint128 amount) = (m.id, m.amount);
-        if (phase == MOVE_LANDING) {
+        if (asset == Ledger.BASE) {
             // Stop waiting for the teleportIn; a late acknowledgement is still applied.
             Outbox.Entry storage e = o.get(Outbox.TELEPORT_IN, id);
             if (Outbox.isLive(e)) o.markStuck(e);
-        }
-        if (asset == Ledger.BASE) {
-            s.wake &= ~WAKE_TELEPORT_IN;
             l.addReserves(-int256(uint256(amount)), 0);
         } else {
             l.addReserves(0, -int256(uint256(amount)));
@@ -818,8 +820,8 @@ library Operations {
         _sent(o, Outbox.PAY_LP, id, chain, 0, 0);
     }
 
-    /// @dev The inventory policy for one asset, when no move of it is in progress: the first chain that should
-    ///      receive some from the other gets its move.
+    /// @dev The inventory policy for one asset, when no move of it is in progress. A chain that owes the asset or
+    ///      was found short of it is served before one that is merely below the watermark.
     // casting to 'uint8' is safe because chain indexes are 0 and 1
     // forge-lint: disable-next-item(unsafe-typecast)
     function _rebalance(
@@ -831,11 +833,15 @@ library Operations {
     ) private returns (bool) {
         Move storage m = s.moves[asset];
         if (m.phase != MOVE_NONE || block.number < m.readyBlock) return false;
-        for (uint256 to; to < 2; ++to) {
-            uint256 amount = _plannable(s, l, asset, to);
-            if (amount == 0) continue;
-            _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount);
-            return true;
+        for (uint256 pass; pass < 2; ++pass) {
+            for (uint256 to; to < 2; ++to) {
+                bool forced = l.deficit[to][asset] != 0 || l.shortfall[to][asset] != 0;
+                if (forced != (pass == 0)) continue;
+                uint256 amount = _plannable(s, l, asset, to);
+                if (amount == 0) continue;
+                _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount);
+                return true;
+            }
         }
         return false;
     }
@@ -916,9 +922,9 @@ library Operations {
         uint8 to,
         uint256 amount
     ) private {
-        // The policy has acted on both chains' shortfalls of the asset; batches still short record them again.
-        l.shortfall[0][asset] = 0;
-        l.shortfall[1][asset] = 0;
+        // The policy has acted on what the receiving chain was found short; batches still short record it again.
+        // The sending chain keeps its own shortfall, and with it what it holds against that need.
+        l.shortfall[to][asset] = 0;
         uint64 id = s.nextMoveId++;
         s.moves[asset] = Move(uint128(amount), id, 0, from, to, MOVE_SENT, 0);
         if (asset == Ledger.BASE) {
@@ -931,6 +937,7 @@ library Operations {
             _sent(o, Outbox.TELEPORT_OUT, id, from, 0, amount);
         } else {
             uint256 maxFee = _maxFee(s, amount);
+            s.quoteMaxFee = uint64(maxFee);
             _request(
                 lanes,
                 from,

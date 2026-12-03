@@ -38,6 +38,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     error BadBatchBlocks();
     error OnlySelf();
     error BadBridgeFee();
+    error MoveInProgress();
 
     event ChainConfigured(uint8 indexed chain, uint256 chainId, address hook, address tokenMessenger);
     event BatchBlocksSet(uint8 batchBlocks);
@@ -137,10 +138,20 @@ contract GemelClearing is AbstractReactive, ClearingState {
         _syncCron();
     }
 
+    // ---- Owner powers, all bounded:
+    // - setBridgeFee: what a USDC move offers CCTP; refused while one is under way, whose fee is fixed anyway.
+    // - setUsdc: once per chain; nothing else can change which token a mint must be.
+    // - retryStuck: sends a Stuck callback again exactly as it was; hooks act once per id, so nothing is paid twice.
+    // - abortMove: writes a move that never landed off the reserve. Until a late landing is credited back, the
+    //   reserve is lower by that amount.
+    // - clearShortfall: inventory-policy bookkeeping only; no funds move.
+
     /// @notice The CCTP `maxFee` offered when moving USDC: `amount * bps / 10_000 + flat`. Circle's forwarder keeps
-    ///         all of it, so it is what a move costs the pool.
+    ///         all of it, so it is what a move costs the pool. Each move keeps the fee it was planned with; a change
+    ///         is refused while a USDC move is under way.
     function setBridgeFee(uint16 bps, uint32 flat) external onlyOwner {
         if (bps > MAX_BRIDGE_FEE_BPS) revert BadBridgeFee();
+        if (_ops.moves[uint8(Asset.Quote)].phase != Operations.MOVE_NONE) revert MoveInProgress();
         _ops.bridgeFeeBps = bps;
         _ops.bridgeFeeFlat = flat;
         emit BridgeFeeSet(bps, flat);
@@ -152,27 +163,30 @@ contract GemelClearing is AbstractReactive, ClearingState {
         Operations.retry(_ops, _outbox, _book, lanes, kind, id);
     }
 
-    /// @notice The USDC that chain `idx`'s CCTP messenger mints into its hook. Set once per chain; until both are
-    ///         set, no USDC moves between the chains and CCTP mints are ignored.
+    /// @notice The USDC that chain `idx`'s CCTP messenger mints into its hook. Set once per chain, never changed;
+    ///         until both are set, no USDC moves between the chains and CCTP mints are ignored.
     function setUsdc(uint8 idx, address usdc) external onlyOwner {
         if (idx > 1) revert BadChainIndex();
         if (usdc == address(0)) revert ZeroAddress();
         emit UsdcSet(idx, usdc);
         Operations.setUsdc(_ops, idx, usdc);
+        _syncCron();
     }
 
-    /// @notice Writes off the move of asset `a` whose landing never came; see `Operations.abort`.
+    /// @notice Writes off the move of asset `a` whose landing never came: the reserve drops by its in-flight
+    ///         amount until a late landing, if any, is credited back. See `Operations.abort`.
     function abortMove(Asset a) external onlyOwner {
         Operations.abort(_ops, _ledger, _outbox, uint8(a));
         _syncCron();
     }
 
-    /// @notice Forgets what `chain` was found short of asset `a`, for a need that is gone. Batches still short
-    ///         record it again.
+    /// @notice Forgets what `chain` was found short of asset `a`, for a need that is gone. It only steers the
+    ///         inventory policy; batches still short record it again.
     function clearShortfall(uint8 chain, Asset a) external onlyOwner {
         if (chain > 1) revert BadChainIndex();
         _ledger.shortfall[chain][uint8(a)] = 0;
         emit ShortfallCleared(chain, a);
+        _syncCron();
     }
 
     // ---------------------------------------------------------------- reactions
