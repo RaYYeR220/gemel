@@ -226,6 +226,40 @@ contract LoopTest is LoopHarness {
         _assertQuietAndSound();
     }
 
+    /// @dev The same USDC move with CCTP keeping the burn's whole `maxFee` (amount * 2 / 10_000 + 70_000), as Circle's
+    ///      forwarder does live. The mint still binds to its move (its fee equals the `maxFee` it is held to), the
+    ///      fee set aside at planning is used up to the unit at landing, and the books, the reserve and the fill all
+    ///      come out exact.
+    function test_e2e_cctpKeepsTheWholeMaxFee() public {
+        _seedPool(75e18, 187_500e6, 25e18, 62_500e6);
+        _cctpFeeAtMax = true;
+        (uint64 id, address recipient) = _sell(1, 40e18, 0, 0);
+        _pump();
+
+        assertEq(movesSeen.length, 1);
+        MoveSeen memory m = movesSeen[0];
+        assertEq(m.asset, uint8(Asset.Quote));
+        (uint16 bps, uint32 flat) = rc.bridgeFee();
+        assertEq(bps, 2);
+        assertEq(flat, 70_000);
+        uint256 maxFee = uint256(m.amount) * 2 / 10_000 + 70_000;
+        assertEq(cctpFees, maxFee);
+        (bool absorbed,, uint128 absorbedAmount) = ch[1].hook.usdcAbsorbs(m.id);
+        assertTrue(absorbed);
+        assertEq(absorbedAmount, m.amount - maxFee);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+
+        assertEq(_status(1, id), STATUS_FILLED);
+        uint256 out = rc.settledOut(1, id);
+        assertEq(ch[1].usdc.balanceOf(recipient), out);
+        // The pool paid exactly the whole maxFee for the move: set aside when planned, none of it returned.
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, 250_000e6 - out - maxFee);
+
+        _assertOrdersSettled();
+        _assertQuietAndSound();
+    }
+
     // ---------------------------------------------------------------- LPs
 
     /// @dev An LP deposits on Base and withdraws everything on Unichain, which holds less than that. Nothing is bridged
@@ -324,6 +358,7 @@ contract LoopTest is LoopHarness {
         _reclaim(1, restingSell);
         _pump();
         assertEq(_status(1, restingSell), STATUS_RECLAIMED);
+        _assertOrdersSettled();
         _assertQuietAndSound();
     }
 
@@ -363,6 +398,8 @@ contract LoopTest is LoopHarness {
         _reclaim(0, resting);
         _pump();
         assertEq(_status(0, resting), STATUS_RECLAIMED);
+        _assertOrdersSettled();
+        _assertQuietAndSound();
     }
 
     // ---------------------------------------------------------------- limit orders
@@ -548,6 +585,58 @@ contract LoopTest is LoopHarness {
 contract LoopRcStateTest is LoopHarness {
     function setUp() public {
         _deployLoop(true);
+    }
+
+    /// @dev The largest settlement a clearing sends, delivered on its first send: fourteen fills on Base (four resting
+    ///      limit orders and ten queued), every recipient fresh so each payout creates a token balance. Its gas limit
+    ///      is 300k + 110k per item; the hook gets what Lasna's callback path leaves of it, (limit - 176k) * 63/64. It
+    ///      must apply every item.
+    function test_fullSizeSettle_fourteenFreshFills_firstSend() public {
+        GemelClearingHarness h = GemelClearingHarness(payable(address(rc)));
+        _seedPool(50e18, 125_000e6, 50e18, 125_000e6);
+        uint40 deadline = uint40(vm.getBlockTimestamp() + 600);
+        uint64[4] memory resting;
+        (resting[0],) = _buy(0, 100e6, 0.01e18, deadline);
+        (resting[1],) = _buy(0, 100e6, 0.01e18, deadline);
+        (resting[2],) = _sell(0, 0.05e18, 50e6, deadline);
+        (resting[3],) = _sell(0, 0.05e18, 50e6, deadline);
+        _reactOrigins();
+        for (uint256 i; i < 4; ++i) {
+            h.rest(0, resting[i]);
+        }
+        // A tick passes their queue entries, as the clearing that rested them would have.
+        _round();
+        assertEq(rc.restingCount(), 4);
+        for (uint256 i; i < 10; ++i) {
+            if (i % 2 == 0) _buy(0, 100e6, 0, 0);
+            else _sell(0, 0.05e18, 0, 0);
+        }
+        uint256 settlesBefore = settleCalls.length;
+        _round();
+
+        assertEq(settleCalls.length, settlesBefore + 1, "one settlement for the batch");
+        SettleCall memory sc = settleCalls[settlesBefore];
+        assertFalse(sc.dropped);
+        assertEq(sc.items, rc.MAX_ITEMS_PER_CALLBACK());
+        assertEq(lastSettleItems, 14);
+        assertEq(lastSettleLimit, 300_000 + 110_000 * 14);
+        assertEq(lastSettleBudget, (lastSettleLimit - CALLBACK_OVERHEAD) * 63 / 64);
+        assertEq(deliveryFailures, 0);
+        (bool applied, uint8 filled,, uint8 skipped) = ch[0].hook.settlements(sc.settleId);
+        assertTrue(applied);
+        assertEq(filled, 14);
+        assertEq(skipped, 0);
+        for (uint256 i; i < orders.length; ++i) {
+            assertEq(_status(orders[i].chain, orders[i].id), STATUS_FILLED);
+        }
+        emit log_named_uint("14-item settle: gas limit", lastSettleLimit);
+        emit log_named_uint("14-item settle: receiver budget", lastSettleBudget);
+        emit log_named_uint("14-item settle: delivery gas (proxy and hook, fresh tx)", lastSettleGas);
+        assertLt(lastSettleGas, lastSettleBudget);
+
+        _pump();
+        _assertOrdersSettled();
+        _assertQuietAndSound();
     }
 
     /// @dev LP payouts are paid however many sit behind one that waits. The oldest payout here waits on a debt nothing

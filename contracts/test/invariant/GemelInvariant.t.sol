@@ -2,6 +2,7 @@
 pragma solidity ^0.8.29;
 
 import {Asset} from "../../src/GemelTypes.sol";
+import {IGemelHook} from "../../src/interfaces/IGemelHook.sol";
 import {Book} from "../../src/clearing/Book.sol";
 import {Operations} from "../../src/clearing/Operations.sol";
 import {Outbox} from "../../src/clearing/Outbox.sol";
@@ -68,10 +69,21 @@ contract GemelInvariantTest is LoopHarness {
     uint256 internal reclaimFailuresOwedBack;
     /// @dev Reclaims of an order on its way to a fill that failed because its input already paid that fill's batch.
     uint256 internal reclaimFailuresInFill;
+    /// @dev Total LP shares once the pool is seeded.
+    uint256 internal seedShares;
+    /// @dev Mid-run mirror checks made (the loop quiet, no settlement open) and those that failed.
+    uint256 internal mirrorChecks;
+    uint256 internal mirrorViolations;
+    /// @dev Repairs the end of a run needed: Stuck callbacks sent again, and owner repayments of reserve debt.
+    uint256 internal retriesNeeded;
+    uint256 internal repaymentsNeeded;
 
     function setUp() public {
         _deployLoop(false);
         _seedPool(50e18, 125_000e6, 50e18, 125_000e6);
+        seedShares = rc.totalShares();
+        // Exits are measured from the seeded pool, not from the empty one before the seed matured.
+        minTotalShares = seedShares;
         lps = [lp, makeAddr("lp2"), makeAddr("lp3")];
         handler = new GemelHandler(this);
         targetContract(address(handler));
@@ -119,8 +131,9 @@ contract GemelInvariantTest is LoopHarness {
         else if (shape == 3) q = 0;
         else if (shape == 4) b = 0;
         // Deposits stay within what a tester could fund: once exits leave the curve at an extreme price, its ratio
-        // would ask for more USDC than exists.
-        if (b == 0 && q == 0 || q > 1_000_000e6) return;
+        // would ask for more USDC than exists, so the USDC side is capped (the pool refunds what it does not take).
+        if (q > 1_000_000e6) q = 1_000_000e6;
+        if (b == 0 && q == 0) return;
         if (!_canMint(c, b)) return;
         // casting to 'uint128' is safe because both amounts are bounded well below 2^128
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -157,6 +170,14 @@ contract GemelInvariantTest is LoopHarness {
 
     function actPump(uint256 roundsSeed) external onlyHandler {
         _rounds(bound(roundsSeed, 1, 8));
+        _checkMirrorMidRun();
+    }
+
+    /// @dev Once the loop has gone quiet with no settlement open, the hooks and the clearing contract agree.
+    function _checkMirrorMidRun() internal {
+        if (!_quiet() || !_noSettleOpen()) return;
+        ++mirrorChecks;
+        if (!_mirrorExplained()) ++mirrorViolations;
     }
 
     // ---------------------------------------------------------------- invariants
@@ -180,6 +201,7 @@ contract GemelInvariantTest is LoopHarness {
             assertGe(ch[c].hook.custody(Asset.Quote), _owedBack(c, Asset.Quote), "USDC custody below what is owed back");
         }
         assertEq(reclaimFailuresOwedBack, 0, "a reclaim of an order owed back failed");
+        assertEq(reclaimFailuresInFill, 0, "a reclaim of an order on its way to a fill failed");
     }
 
     /// @dev No order is ever paid twice or paid other than its status says. That every order ends is checked at
@@ -211,12 +233,30 @@ contract GemelInvariantTest is LoopHarness {
         assertEq(priceMismatches, 0);
     }
 
-    /// @dev No clearing or tick failed, no callback reverted, nothing went astray.
+    /// @dev No clearing or tick failed, no callback reverted, nothing went astray, and no order was given up as
+    ///      stuck: with no payout ever refused for its recipient, every refused item is retried until it fills or is
+    ///      refunded.
     function invariant_noFailedStep() public view {
         assertEq(clearFailures, 0, "clearing failed");
         assertEq(opsFailures, 0, "tick work failed");
         assertEq(deliveryFailures, 0, "callback reverted");
         assertEq(misroutes, 0, "callback or burn astray");
+        assertEq(stuckOrders, 0, "an order was given up as stuck");
+    }
+
+    /// @dev Every reaction moved the reserves (net of debt) by exactly what its flows add up to: a clearing by the
+    ///      batch's trade against the curve, a planned USDC move by its set-aside fee, a withdrawal by its shares'
+    ///      part, an undone fill by that fill, a landing by what CCTP did not keep of the fee, a deposit by what the
+    ///      pool takes.
+    function invariant_reserveDeltasExact() public view {
+        assertEq(reserveDeltaViolations, 0);
+    }
+
+    /// @dev Mid-run, whenever the loop is quiet with no settlement open, each hook's free custody is exactly the
+    ///      clearing contract's count for that chain plus what the hook holds for unpaid payouts, unmatured deposits
+    ///      and a move not yet burned.
+    function invariant_mirrorHoldsMidRun() public view {
+        assertEq(mirrorViolations, 0);
     }
 
     /// @dev The end of a run: lost callbacks stop, the loop runs to rest, the owner sends each Stuck callback once
@@ -227,9 +267,16 @@ contract GemelInvariantTest is LoopHarness {
         _drop[0] = 0;
         _drop[1] = 0;
         _pump();
+        // Before any repair: the hooks and the clearing contract agree, unless a settlement is still open.
+        if (_noSettleOpen()) assertTrue(_mirrorExplained(), "mirror off before repairs");
         _retryAllStuck();
         // A payout refused for lack of funds while the pool was indebted goes through once the debt is repaid.
-        _repayReserveDebt();
+        if (_repayReserveDebt()) {
+            ++repaymentsNeeded;
+            // Reserve debt needs an undone fill larger than what the pool holds: only after LPs took out more than
+            // 90% of the pool.
+            assertLt(minTotalShares * 10, seedShares, "reserve debt without a near-full LP exit");
+        }
         _retryAllStuck();
         uint256 latest = vm.getBlockTimestamp();
         for (uint256 i; i < orders.length; ++i) {
@@ -248,6 +295,8 @@ contract GemelInvariantTest is LoopHarness {
         _assertOrdersSettled();
         _assertQuietAndSound();
         assertEq(reclaimFailuresOwedBack, 0);
+        assertEq(reclaimFailuresInFill, 0);
+        assertEq(stuckOrders, 0);
         for (uint8 c; c < 2; ++c) {
             assertEq(ch[c].hook.owed(Asset.Base), 0);
             assertEq(ch[c].hook.owed(Asset.Quote), 0);
@@ -280,9 +329,10 @@ contract GemelInvariantTest is LoopHarness {
     /// @dev A run that leaves the pool owing reserve debt (an undone fill took back more than a reserve held) ends
     ///      with the owner repaying it, the one way the pool takes: an owner's deposit, first of what each chain owes
     ///      on that chain, then of any debt left, on Base.
-    function _repayReserveDebt() internal {
+    function _repayReserveDebt() internal returns (bool needed) {
         (uint256 debtB, uint256 debtQ) = rc.reserveDebt();
-        if (debtB + debtQ == 0) return;
+        if (debtB + debtQ == 0) return false;
+        needed = true;
         for (uint8 c; c < 2; ++c) {
             uint256 b = rc.deficitOf(c, Asset.Base);
             uint256 q = rc.deficitOf(c, Asset.Quote);
@@ -321,11 +371,25 @@ contract GemelInvariantTest is LoopHarness {
         }
     }
 
+    /// @dev Sends a Stuck callback once more. A callback goes Stuck only when every one of its sends was lost on the
+    ///      way or, for an LP payout, refused by its hook.
     function _retryIfStuck(uint8 kind, uint64 id) internal returns (bool) {
         Outbox.Entry memory e = rc.outboxOf(kind, id);
         if (e.kind == 0 || e.attempts & Outbox.STUCK == 0) return false;
+        bytes32 key = _callbackKey(_selectorOf(kind), id);
+        assertGe(lostSends[key] + refusals[key], 1 + rc.MAX_RESENDS(), "a callback went Stuck that was not lost");
+        ++retriesNeeded;
         rc.retryStuck(kind, id);
         return true;
+    }
+
+    function _selectorOf(uint8 kind) internal pure returns (bytes4) {
+        if (kind == Outbox.SETTLE) return IGemelHook.settle.selector;
+        if (kind == Outbox.PAY_LP) return IGemelHook.payLp.selector;
+        if (kind == Outbox.TELEPORT_IN) return IGemelHook.teleportIn.selector;
+        if (kind == Outbox.TELEPORT_OUT) return IGemelHook.teleportOut.selector;
+        if (kind == Outbox.BRIDGE_OUT) return IGemelHook.bridgeUsdcOut.selector;
+        return IGemelHook.absorbUsdc.selector;
     }
 
     function _canMint(uint8 c, uint256 amount) internal view returns (bool) {
