@@ -65,6 +65,8 @@ interface LreactRecord {
   startWei: string;
   endWei: string;
   orders: number;
+  /** The floor the run stopped at; a summary reports this one, not its own `--floor`. */
+  floorWei?: string;
 }
 
 function gitSha(): string {
@@ -161,7 +163,12 @@ async function run(gemel: Gemel) {
   const placed = readRows(at(paths.jsonl)).filter((r) => r.orderId !== undefined).length;
   const prev: LreactRecord | undefined = existsSync(at(paths.lreact)) ? JSON.parse(readFileSync(at(paths.lreact), 'utf8')) : undefined;
   // A resumed run keeps the first start balance.
-  const rec: LreactRecord = { startWei: prev?.startWei ?? before.rc.balance.toString(), endWei: after.rc.balance.toString(), orders: placed };
+  const rec: LreactRecord = {
+    startWei: prev?.startWei ?? before.rc.balance.toString(),
+    endWei: after.rc.balance.toString(),
+    orders: placed,
+    floorWei: floorWei.toString(),
+  };
   writeFileSync(at(paths.lreact), JSON.stringify(rec, null, 2) + '\n');
   const spent = BigInt(rec.startWei) - BigInt(rec.endWei);
   const per = placed ? lreact(spent) / placed : 0;
@@ -244,7 +251,7 @@ async function summarizeAll(gemel: Gemel) {
       pilot,
       scenario: pilot ? PILOT : fullCfg,
       planned: (pilot ? buildPilot(0) : buildScenario(0, fullCfg)).length,
-      rcFloorLreact: formatEther(floorWei),
+      rcFloorLreact: formatEther(lr?.floorWei ? BigInt(lr.floorWei) : floorWei),
       checkEvery: checkEvery ?? 20,
       sizes: { buy: SIZES.buy.toString(), sell: SIZES.sell.toString() },
       slippageBps: SLIPPAGE_BPS,
