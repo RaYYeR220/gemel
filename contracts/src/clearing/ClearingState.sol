@@ -95,6 +95,9 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     /// @notice While nonzero, ticks refund the queue up to this position (and the resting set) instead of
     ///         clearing: set after `MAX_CLEAR_FAILURES` failed clearings in a row.
     uint64 public drainUntil;
+    /// @dev Set while the pool is paused because it fell into reserve debt rather than by the owner: an undone
+    ///      fill that repays the debt then resumes it.
+    bool internal _pausedForDebt;
 
     /// @dev Deposits, LP payouts and inventory moves.
     Operations.Data internal _ops;
@@ -110,6 +113,7 @@ abstract contract ClearingState is Ownable, IGemelClearing {
     // forge-lint: disable-next-item(reentrancy-events)
     function _pauseForDebt() internal {
         paused = true;
+        _pausedForDebt = true;
         emit PausedSet(true);
     }
 

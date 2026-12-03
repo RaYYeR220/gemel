@@ -21,8 +21,10 @@ library Outbox {
     uint8 internal constant BRIDGE_OUT = 5;
     uint8 internal constant ABSORB = 6;
 
-    /// @notice Most items one `settle` callback carries.
-    uint256 internal constant MAX_ITEMS = 12;
+    /// @notice Most items one `settle` callback carries: a whole batch, `MAX_OPEN_PER_CLEAR` (10) queued orders and
+    ///         `Book.MAX_RESTING` (4) resting ones, so each chain's part of a clearing goes out in one call, where
+    ///         crossing orders on that chain can pay each other. A refund step of more orders goes out in several.
+    uint256 internal constant MAX_ITEMS = 14;
     /// @notice A `settle` callback's gas limit: `SETTLE_GAS_BASE + SETTLE_GAS_PER_ITEM` per item, capped.
     uint256 internal constant SETTLE_GAS_BASE = 300_000;
     uint256 internal constant SETTLE_GAS_PER_ITEM = 110_000;
@@ -59,6 +61,9 @@ library Outbox {
     struct Data {
         mapping(uint256 key => Entry) entries;
         mapping(uint64 settleId => SettleItems) settles;
+        /// @dev Per settlement acknowledged before all of its skips were seen: the skips still to come. It counts
+        ///      as open until they have all undone their fills.
+        mapping(uint64 settleId => uint256) skipsPending;
         /// @dev Entries waiting for an acknowledgement; Stuck entries are not counted.
         uint64 live;
         /// @dev The id the next settlement gets; settle ids start at 1. It keeps the slot it shares with `live`
@@ -116,6 +121,33 @@ library Outbox {
             }
         }
         return true;
+    }
+
+    /// @notice Closes settlement `id` on its acknowledgement. If `unseen` of its items were skipped by its chain
+    ///         and their skips have not been handled yet, it still counts as open until `skipSeen` has seen them
+    ///         all: their fills are undone only then, and no LP may leave in between.
+    function closeSettle(Data storage o, uint64 id, uint256 unseen) internal {
+        if (unseen == 0) {
+            close(o, SETTLE, id);
+            return;
+        }
+        uint256 key = keyOf(SETTLE, id);
+        bool stuck = o.entries[key].attempts & STUCK != 0;
+        delete o.entries[key];
+        if (!stuck) --o.live;
+        o.skipsPending[id] = unseen;
+    }
+
+    /// @notice One skip of settlement `id` that arrived after its acknowledgement has undone its fill.
+    function skipSeen(Data storage o, uint64 id) internal {
+        uint256 n = o.skipsPending[id];
+        if (n == 0) return;
+        o.skipsPending[id] = n - 1;
+        if (n == 1) {
+            unchecked {
+                ++o.settlesClosed;
+            }
+        }
     }
 
     /// @notice Settlements sent and not yet closed, Stuck ones included: while any is open, a fill may still be

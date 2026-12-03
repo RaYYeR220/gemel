@@ -7,7 +7,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 
-import {Asset, Fill, MoveFailure} from "../src/GemelTypes.sol";
+import {Asset, Fill, MoveFailure, SkipReason} from "../src/GemelTypes.sol";
 import {IGemelClearing} from "../src/interfaces/IGemelClearing.sol";
 import {IGemelHook} from "../src/interfaces/IGemelHook.sol";
 import {Book} from "../src/clearing/Book.sol";
@@ -74,6 +74,9 @@ contract GemelClearingOpsTest is GemelFixture {
     uint128 internal constant SEED_Q = 10_000e6;
 
     uint64 internal constant CALLBACK_GAS = 500_000;
+    /// @dev Ticks a waiting exit may take to be valued under continuous trading with settlements answered two ticks
+    ///      late: the streak's ticks, the drain, and the step.
+    uint256 internal constant MAX_EXIT_WAIT_TICKS = 12;
     uint64 internal constant BRIDGE_GAS = 700_000;
 
     /// @dev One decoded callback request.
@@ -922,11 +925,11 @@ contract GemelClearingOpsTest is GemelFixture {
         _seedLp(1);
         uint256 timeout = rc.ACK_TIMEOUT_BLOCKS();
 
-        // A settlement goes out, then a one-sided deposit queues a refund.
+        // A settlement goes out and is answered; a one-sided deposit then queues a refund.
         _place(0, 1, true, 100e6, 0, 0);
         _tick();
         assertEq(_only(_calls(), IGemelHook.settle.selector).length, 1);
-        uint256 settledAt = vm.getBlockNumber();
+        _ack(0, 1);
         _deposit(0, 2, lp2, 0, 50e6);
         _ticks(maturity);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
@@ -938,6 +941,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(c.length, 1);
         assertEq(c[0].selector, IGemelHook.settle.selector);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
+        uint256 settledAt = vm.getBlockNumber();
 
         // The next tick has no batch: the payout goes.
         _tick();
@@ -952,12 +956,11 @@ contract GemelClearingOpsTest is GemelFixture {
         _tick();
         c = _calls();
         assertEq(c.length, 1);
-        assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts, 1);
+        assertEq(rc.outboxOf(Outbox.SETTLE, 2).attempts, 1);
         _tick();
         c = _calls();
         assertEq(c.length, 1);
-        assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts, 2);
-        _ack(0, 1);
+        assertEq(rc.outboxOf(Outbox.SETTLE, 2).attempts, 2);
         _ack(1, 2);
         _ack(0, 3);
 
@@ -1343,12 +1346,14 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    /// @dev The tick that matures a deposit into a pool in debt sends its refund at once, though its chain owes.
+    /// @dev While the pool is in debt, the tick that matures a deposit refunds it at once if its chain owes none of
+    ///      what it refunds (gETH here, where Base owes USDC). One with USDC on Base waits behind what Base owes, and
+    ///      Cron1 rests meanwhile; the owner's repayment lets it go.
     function test_gas_depositIntoDebt_refundedAtOnce_under750k() public {
         rc.seedPool(1e18, 0, 0.5e18, 0, 0.5e18, 0);
         rc.setDeficit(0, Asset.Quote, 1000e6);
         rc.setReserveDebt(Asset.Quote, 1000e6);
-        _deposit(0, 1, lp2, 1e18, 2000e6);
+        _deposit(0, 1, lp2, 1e18, 0);
         vm.roll(vm.getBlockNumber() + maturity - 1);
         (uint256 used, uint256 callbacks) = _meteredTick();
         assertEq(callbacks, 1);
@@ -1356,6 +1361,22 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(rc.deficitOf(0, Asset.Quote), 1000e6);
         emit log_named_uint("deposit into a pool in debt, refunded at once", used);
         assertLt(used, 750_000);
+        _assertBooksBalance();
+        _lpPaid(0, 1);
+
+        _deposit(0, 2, lp2, 0, 500e6);
+        _ticks(maturity + 2);
+        assertEq(_only(_calls(), IGemelHook.payLp.selector).length, 0);
+        assertEq(rc.lpPayoutOf(2).state, Operations.LP_QUEUED);
+        assertFalse(rc.cronActive());
+
+        _deposit(0, 3, owner, 0, 1000e6);
+        _ticks(maturity + 3);
+        Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 0, 2, lp2, 0, 500e6);
+        (, uint256 dq) = rc.reserveDebt();
+        assertEq(dq, 0);
         _assertBooksBalance();
     }
 
@@ -2300,6 +2321,187 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertMirror(ch);
     }
 
+    /// @dev R39: a clearing's part for one chain always fits one `settle` callback.
+    function test_settleCarriesAWholeBatch() public view {
+        assertEq(rc.MAX_ITEMS_PER_CALLBACK(), rc.MAX_OPEN_PER_CLEAR() + Book.MAX_RESTING);
+        assertLe(rc.SETTLE_GAS_BASE() + rc.SETTLE_GAS_PER_ITEM() * rc.MAX_ITEMS_PER_CALLBACK(), rc.SETTLE_GAS_CAP());
+    }
+
+    // ---------------------------------------------------------------- R40 review regressions
+
+    /// @dev Review probe A (I-1): one small order every tick, each settlement acknowledged two ticks after it was
+    ///      sent, so there is never a tick without an open settlement. A withdraw request still gets valued: once it
+    ///      waits, the order flow yields until the open settlements drain.
+    function test_exit_notStarvedByContinuousTrading() public {
+        _seedLp(1);
+        uint256 held = rc.sharesOf(lp1);
+        uint256[] memory sentAt = new uint256[](512);
+        uint64 nextId = 100;
+        _place(0, nextId++, true, 0.1e6, 0, 0);
+        _tick();
+        _noteSettles(sentAt);
+        _withdraw(0, 1, lp1, uint128(held / 2), 0, 0);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+        uint256 valuedAt;
+        for (uint256 r; r < 60 && valuedAt == 0; ++r) {
+            for (uint64 id = 1; id < 512; ++id) {
+                if (sentAt[id] != 0 && vm.getBlockNumber() >= sentAt[id] + 2) {
+                    _ack(0, id);
+                    sentAt[id] = 0;
+                }
+            }
+            _place(0, nextId++, r % 2 == 0, r % 2 == 0 ? 0.1e6 : 1e14, 0, 0);
+            _tick();
+            _noteSettles(sentAt);
+            if (rc.withdrawalOf(0, 1) != type(uint64).max - 1) valuedAt = r + 1;
+        }
+        assertGt(valuedAt, 0, "exit never valued");
+        assertLe(valuedAt, MAX_EXIT_WAIT_TICKS);
+        assertEq(rc.sharesOf(lp1), held - held / 2);
+        _assertBooksBalance();
+    }
+
+    /// @dev A hold cannot halt trading: a settlement that is never answered goes Stuck, and once the hold has run
+    ///      `LP_HOLD_BLOCKS` the order flow clears again; the request keeps waiting for that settlement.
+    function test_exit_holdEndsAtItsBound() public {
+        _seedLp(1);
+        _place(0, 1, true, 100e6, 0, 0);
+        _tick();
+        _calls();
+        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) / 2), 0, 0);
+        uint256 holdEnds = vm.getBlockNumber() + rc.LP_HOLD_BLOCKS() + rc.MAX_ORDER_STREAK() + 2;
+        uint64 id = 10;
+        bool clearedAfter;
+        while (vm.getBlockNumber() <= holdEnds + 2 * rc.MAX_ORDER_STREAK()) {
+            _place(0, id++, true, 100e6, 0, 0);
+            _tick();
+            uint256 sent = _only(_calls(), IGemelHook.settle.selector).length;
+            if (sent != 0 && vm.getBlockNumber() > holdEnds) clearedAfter = true;
+        }
+        assertTrue(clearedAfter, "trading never resumed");
+        assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts & Outbox.STUCK, Outbox.STUCK);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+    }
+
+    /// @dev Review probe C (I-2): the acknowledgement of a settlement is handled before the skip of its only item.
+    ///      The settlement stays counted open, so a withdraw request waits; the skip then undoes the fill, the
+    ///      request is valued after it, and no reserve debt or pause follows.
+    function test_ackBeforeSkip_exitWaitsForTheSkip() public {
+        _seedLp(1);
+        (uint256 rb0, uint256 rq0) = rc.reserves();
+        _place(0, 1, false, 2e18, 0, 0);
+        _tick();
+        _calls();
+        _react(_hookLog(0, SETTLEMENT_APPLIED, 1, 0, abi.encode(uint8(0), uint8(0), uint8(1))));
+        assertEq(rc.orderOf(0, 1).state, Book.DONE);
+        assertEq(rc.outboxOf(Outbox.SETTLE, 1).kind, 0);
+        assertEq(rc.outboxLive(), 0);
+        assertEq(rc.settlesOpen(), 1);
+
+        uint128 shares = uint128(rc.sharesOf(lp1));
+        _withdraw(0, 1, lp1, shares, 0, 0);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+        _ticks(3);
+        assertEq(rc.sharesOf(lp1), shares);
+
+        _react(_hookLog(0, FILL_SKIPPED, 1, 1, abi.encode(uint8(SkipReason.PayoutFailed))));
+        (uint256 rb, uint256 rq) = rc.reserves();
+        assertEq(rb, rb0);
+        assertEq(rq, rq0);
+        assertEq(rc.settlesOpen(), 0);
+        _tick();
+        assertEq(rc.sharesOf(lp1), 0);
+        (uint256 db, uint256 dq) = rc.reserveDebt();
+        assertEq(db + dq, 0);
+        assertFalse(rc.paused());
+        _assertBooksBalance();
+    }
+
+    /// @dev The same with the trader reclaiming the unpaid order instead of the skip arriving: the reclaim undoes
+    ///      it and closes the settlement's count; the skip, arriving after, changes nothing.
+    function test_ackBeforeSkip_reclaimClosesTheCount() public {
+        _seedLp(1);
+        _place(0, 1, false, 2e18, 0, 0);
+        _tick();
+        _calls();
+        _react(_hookLog(0, SETTLEMENT_APPLIED, 1, 0, abi.encode(uint8(0), uint8(0), uint8(1))));
+        assertEq(rc.settlesOpen(), 1);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
+        assertEq(rc.orderOf(0, 1).state, Book.REVERSED);
+        assertEq(rc.settlesOpen(), 0);
+        _react(_hookLog(0, FILL_SKIPPED, 1, 1, abi.encode(uint8(SkipReason.NotPending))));
+        assertEq(rc.settlesOpen(), 0);
+        (uint256 rb2, uint256 rq2) = rc.reserves();
+        assertLt(rb2, rb);
+        assertGt(rq2, rq);
+        _assertBooksBalance();
+    }
+
+    /// @dev Review probe E (I-3): the owner repays exactly the debt, which leaves the USDC reserve empty. The pool
+    ///      cannot be unpaused so: nothing could clear. Another LP's deposit is refunded, not turned into shares;
+    ///      the owner's next deposit is a gift that restores the reserve, and the pool clears again.
+    function test_reserveDebt_exactRepay_thenGiftRestores() public {
+        _seedLp(1);
+        uint256 t = rc.totalShares();
+        _place(0, 1, true, 40_000e6, 0, 0);
+        _place(0, 2, false, 20e18, 0, 0);
+        _tick();
+        _calls();
+        _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
+        _ack(0, 1);
+        (, uint256 dq) = rc.reserveDebt();
+        assertGt(dq, 0);
+        _deposit(0, 2, owner, 0, uint128(dq));
+        _ticks(maturity + 2);
+        _calls();
+        (uint256 rb, uint256 rq) = rc.reserves();
+        (, dq) = rc.reserveDebt();
+        assertEq(dq, 0);
+        assertEq(rq, 0);
+        assertGt(rb, 0);
+        vm.expectRevert(GemelClearing.ReserveEmpty.selector);
+        vm.prank(owner);
+        rc.setPaused(false);
+
+        // Another LP's deposit mints nothing against the empty reserve: it is refunded whole.
+        _deposit(1, 3, lp2, 1e18, 2000e6);
+        _ticks(maturity + 2);
+        Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 1, 1, lp2, 1e18, 2000e6);
+        assertEq(rc.sharesOf(lp2), 0);
+
+        // The owner gifts the USDC that puts the reserves back at 2,000 per gETH; then the pool may resume.
+        uint128 gift = uint128(rb * 2000e6 / 1e18);
+        _deposit(1, 4, owner, 0, gift);
+        _ticks(maturity + 2);
+        _calls();
+        (rb, rq) = rc.reserves();
+        // All of it went to the reserve, less the fee a USDC move planned since then set aside.
+        Operations.Move memory m = rc.moveOf(Asset.Quote);
+        assertEq(rq + (m.phase == 0 ? 0 : uint256(m.amount) * 2 / 10_000 + 70_000), gift);
+        assertEq(rc.totalShares(), t);
+        assertEq(rc.sharesOf(owner), 0);
+        vm.prank(owner);
+        rc.setPaused(false);
+        _place(1, 9, true, 100e6, 0, 0);
+        _tick();
+        c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertFalse(fills[0].refund);
+        _assertBooksBalance();
+    }
+
+    function _noteSettles(uint256[] memory sentAt) internal {
+        Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+        for (uint256 i; i < c.length; ++i) {
+            (, uint64 settleId,,,) = abi.decode(_args(c[i].payload), (address, uint64, uint64, uint256, Fill[]));
+            if (sentAt[settleId] == 0) sentAt[settleId] = vm.getBlockNumber();
+        }
+    }
+
     // ---------------------------------------------------------------- reserve debt (R35)
 
     /// @dev Regression for the reserve floor: a buy and a sell cross in one batch on Base, so the pool's USDC moves
@@ -2351,9 +2553,12 @@ contract GemelClearingOpsTest is GemelFixture {
         }
         _assertBooksBalance();
 
-        // The sell's chain skips it: undoing it gives the pool back the 4,000 USDC it paid, which repays the debt.
+        // The sell's chain skips it: undoing it gives the pool back the 4,000 USDC it paid, which repays the debt,
+        // and the pool, whole again at its own prices, resumes by itself.
         vm.expectEmit(address(rc));
         emit IGemelClearing.ReserveDebtRepaid(uint8(Asset.Quote), 2000e6);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.PausedSet(false);
         _react(_hookLog(0, FILL_SKIPPED, 2, 1, abi.encode(uint8(0))));
         (rb, rq) = rc.reserves();
         (db, dq) = rc.reserveDebt();
@@ -2361,10 +2566,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(rq, 2000e6);
         assertEq(dq, 0);
         _assertBooksBalance();
-        // Still paused until the owner resumes; now that is allowed.
-        assertTrue(rc.paused());
-        vm.prank(owner);
-        rc.setPaused(false);
+        assertFalse(rc.paused());
     }
 
     /// @dev The debt stays when the other side was paid. A pool in debt with nothing to refund rests; the owner's
@@ -2442,12 +2644,13 @@ contract GemelClearingOpsTest is GemelFixture {
         assertTrue(fills[0].refund);
     }
 
-    /// @dev R36, against two real hooks. A buy and a sell cross on Base and the batch's settlement is held back; the
-    ///      buyer reclaims, so the pool falls into reserve debt and Base owes USDC. An LP deposit on Base then never
-    ///      enters the books: it is refunded whole on the tick it matures, though Base still owes, from what the hook
-    ///      holds for it. Once the held settlement lands and everything settles, each hook holds exactly what the
-    ///      clearing contract counts.
-    function test_reserveDebt_depositRefundedAtOnce_realHooks() public {
+    /// @dev Against two real hooks. A buy and a sell cross on Base and their settlement is held back; the buyer
+    ///      reclaims, so the pool falls into reserve debt and pauses. An LP deposit on Base meanwhile does not mature
+    ///      while that settlement is open. The settlement then lands: the hook pays the sell only from its free
+    ///      custody and this call's own inputs, so it skips it; undoing it repays the debt exactly and the pool
+    ///      resumes by itself. The deposit then joins at the pool's own prices, and each hook again holds exactly
+    ///      what the clearing contract counts.
+    function test_reserveDebt_settlementLands_depositJoinsAfter_realHooks() public {
         GemelClearingHarness live = new GemelClearingHarness(owner);
         GemelChain memory a = _deployChain(0, address(live), 10);
         GemelChain memory b = _deployChain(1, address(live), 6);
@@ -2483,31 +2686,16 @@ contract GemelClearingOpsTest is GemelFixture {
         (, uint256 dq) = rc.reserveDebt();
         assertGt(dq, 0);
         assertTrue(rc.paused());
-        uint256 owes = rc.deficitOf(0, Asset.Quote);
-        assertGt(owes, 0);
         _assertBooksBalance();
 
-        // An LP deposits on Base while the pool is in debt and Base owes USDC.
-        (uint256 rb, uint256 rq) = rc.reserves();
-        uint256 custodyB = rc.custodyOf(0, Asset.Base);
+        // A deposit on Base waits while the settlement is open: nothing is valued or refunded.
         _depositOn(a, lp2, 0.5e18, 1000e6);
-        for (uint256 i; i < 3 * maturity && a.usdc.balanceOf(lp2) == 0; ++i) {
-            _pump(ch, 1);
-            _assertBooksBalance();
-        }
-        assertEq(a.gEth.balanceOf(lp2), 0.5e18, "gETH not refunded");
-        assertEq(a.usdc.balanceOf(lp2), 1000e6, "USDC not refunded");
+        _pump(ch, 3 * maturity);
+        assertEq(rc.depositOf(0, 2).state, Operations.DEPOSIT_PENDING);
         assertEq(rc.sharesOf(lp2), 0);
-        // It never touched the books: same reserves, same debt, Base still owes as much, holds as much gETH.
-        (uint256 rb2, uint256 rq2) = rc.reserves();
-        (, uint256 dq2) = rc.reserveDebt();
-        assertEq(rb2, rb);
-        assertEq(rq2, rq);
-        assertEq(dq2, dq);
-        assertEq(rc.deficitOf(0, Asset.Quote), owes);
-        assertEq(rc.custodyOf(0, Asset.Base), custodyB);
+        assertEq(a.gEth.balanceOf(lp2) + a.usdc.balanceOf(lp2), 0);
 
-        // The held settlement lands; then everything settles, and the hooks hold what the books say.
+        // The held settlement lands: the sell is skipped, the debt repaid, the pool resumes, the deposit joins.
         holdSettles = false;
         for (uint256 i; i < heldCalls.length; ++i) {
             ISystemContract.CallbackConfiguration_V_1_0 memory c = heldCalls[i];
@@ -2517,13 +2705,9 @@ contract GemelClearingOpsTest is GemelFixture {
         delete heldCalls;
         _pump(ch, 8 * maturity);
         (, dq) = rc.reserveDebt();
-        if (dq != 0) {
-            // The sell was paid after all: the owner repays what Base owes.
-            _depositOn(a, owner, 0, uint128(rc.deficitOf(0, Asset.Quote)));
-            _pump(ch, 4 * maturity);
-            (, dq) = rc.reserveDebt();
-        }
         assertEq(dq, 0);
+        assertFalse(rc.paused());
+        assertGt(rc.sharesOf(lp2), 0);
         _assertMirror(ch);
     }
 
@@ -2937,8 +3121,10 @@ contract GemelClearingOpsTest is GemelFixture {
         }
     }
 
+    /// @dev The chain applied settlement `settleId` and paid every item still in it.
     function _ack(uint8 chain, uint64 settleId) internal {
-        _react(_hookLog(chain, SETTLEMENT_APPLIED, settleId, 0, abi.encode(uint8(0), uint8(0), uint8(0))));
+        uint8 n = rc.outboxOf(Outbox.SETTLE, settleId).count;
+        _react(_hookLog(chain, SETTLEMENT_APPLIED, settleId, 0, abi.encode(n, uint8(0), uint8(0))));
     }
 
     function _deposit(uint8 chain, uint64 id, address lp, uint128 b, uint128 q) internal {

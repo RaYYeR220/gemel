@@ -305,13 +305,14 @@ contract GemelClearingClearTest is Test {
         assertTrue(rc.cronActive());
     }
 
-    function test_clear_splitsCallbacksAt12Items() public {
+    /// @dev R39: a full batch on one chain, every resting and queued order, goes out in one `settle` callback, so
+    ///      its crossing orders can pay each other.
+    function test_clear_wholeBatchInOneCallbackPerChain() public {
         uint256 maxOpen = rc.MAX_OPEN_PER_CLEAR();
-        uint256 total = 13;
-        require(total <= maxOpen + Book.MAX_RESTING, "batch caps too small for the split");
-        uint256 resting = total > maxOpen ? total - maxOpen : 0;
+        uint256 total = maxOpen + Book.MAX_RESTING;
+        uint256 resting = total - maxOpen;
 
-        // Thirteen limit buys on Base that all cross: the first ones rest, the rest wait in the queue.
+        // Fourteen limit buys on Base that all cross: the first ones rest, the rest wait in the queue.
         for (uint64 id = 1; id <= total; ++id) {
             _place(0, id, true, 100e6, 0.01e18, uint40(vm.getBlockTimestamp() + 600));
             if (id <= resting) rc.rest(0, id);
@@ -319,21 +320,15 @@ contract GemelClearingClearTest is Test {
         _tick();
 
         Sent[] memory s = _sent();
-        assertEq(s.length, 2);
+        assertEq(s.length, 1);
         assertEq(s[0].chain, 0);
-        assertEq(s[1].chain, 0);
-        assertEq(s[0].fills.length, 12);
-        assertEq(s[1].fills.length, 1);
-        assertEq(s[0].gasLimit, 300_000 + 12 * 110_000);
-        assertEq(s[1].gasLimit, 300_000 + 110_000);
-        assertEq(s[0].settleId + 1, s[1].settleId);
-        assertEq(s[0].priceX96, s[1].priceX96);
-        assertEq(s[0].batchId, s[1].batchId);
+        assertEq(s[0].fills.length, total);
+        assertEq(s[0].gasLimit, 300_000 + total * 110_000);
         for (uint64 id = 1; id <= total; ++id) {
             assertEq(rc.orderOf(0, id).state, Book.SETTLING);
         }
         assertEq(rc.restingCount(), 0);
-        assertEq(rc.outboxLive(), 2);
+        assertEq(rc.outboxLive(), 1);
         _assertBooksBalance();
     }
 
@@ -1099,7 +1094,8 @@ contract GemelClearingClearTest is Test {
 
         assertEq(rc.openCount(), 0);
         assertEq(rc.restingCount(), 0);
-        assertEq(callbacks, (maxRest + maxOpen - 1 + 11) / 12 + 1);
+        uint256 perCall = rc.MAX_ITEMS_PER_CALLBACK();
+        assertEq(callbacks, (maxRest + maxOpen - 1 + perCall - 1) / perCall + 1);
         emit log_named_uint("settle callbacks", callbacks);
         emit log_named_uint("worst clearing reaction gas, every order filled", used);
         assertLt(used, 750_000);
@@ -1112,9 +1108,9 @@ contract GemelClearingClearTest is Test {
         uint64 maxRest = uint64(Book.MAX_RESTING);
         _warmUp();
         _restCrossingOrders(maxRest);
-        // 13 refunds on Base (12 + 1) and the rest on Unichain: three callbacks.
-        _placeSmallOnBase(100, 13 - maxRest, uint40(vm.getBlockTimestamp() + 600));
-        for (uint64 id = 1; id <= cap - 13; ++id) {
+        // 15 refunds on Base (14 + 1) and the rest on Unichain: three callbacks.
+        _placeSmallOnBase(100, 15 - maxRest, uint40(vm.getBlockTimestamp() + 600));
+        for (uint64 id = 1; id <= cap - 15; ++id) {
             _place(1, id, true, 100e6, 0, 0);
         }
         vm.prank(owner);
@@ -1263,7 +1259,12 @@ contract GemelClearingClearTest is Test {
     function _ack(uint8 chain, uint64 settleId) internal {
         _react(
             _log(
-                _chainId(chain), _hook(chain), SETTLEMENT_APPLIED, settleId, 0, abi.encode(uint8(0), uint8(0), uint8(0))
+                _chainId(chain),
+                _hook(chain),
+                SETTLEMENT_APPLIED,
+                settleId,
+                0,
+                abi.encode(rc.outboxOf(Outbox.SETTLE, settleId).count, uint8(0), uint8(0))
             )
         );
     }
@@ -1315,8 +1316,8 @@ contract GemelClearingClearTest is Test {
         assertEq(f.refund, refund, "refund");
     }
 
-    /// @dev The pool's inventory on the two chains, less what they owe, always adds up to its reserves.
-    /// @dev Per asset: inventory less deficits equals the reserve less the reserve debt.
+    /// @dev Per asset: the pool's inventory on the two chains, less what they owe, equals the reserve less the
+    ///      reserve debt.
     function _assertBooksBalance() internal view {
         (uint256 rb, uint256 rq) = rc.reserves();
         (uint256 db, uint256 dq) = rc.reserveDebt();

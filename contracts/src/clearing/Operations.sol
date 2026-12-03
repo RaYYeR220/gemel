@@ -10,6 +10,7 @@ import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {Book} from "./Book.sol";
 import {ClearingState} from "./ClearingState.sol";
 import {Ledger} from "./Ledger.sol";
+import {LpOps} from "./LpOps.sol";
 import {Outbox} from "./Outbox.sol";
 
 /// @title Gemel operations
@@ -32,6 +33,7 @@ import {Outbox} from "./Outbox.sol";
 // The only external call anywhere below is the system contract's callback request, which never calls back.
 // forge-lint: disable-start(reentrancy-events)
 library Operations {
+    using Book for Book.Data;
     using Ledger for Ledger.Data;
     using Outbox for Outbox.Data;
 
@@ -129,6 +131,9 @@ library Operations {
         /// @dev Payouts in the order their `payLp` was first sent, for the resend scan: position `p` at
         ///      `sentQueue[p / 4][p % 4]`.
         mapping(uint256 word => uint64[4]) sentQueue;
+        /// @dev While nonzero, the last block of the current LP hold: the order flow yields so the open settlements
+        ///      drain and a waiting LP exit or deposit can go. See `LpOps.holdForLp`.
+        uint32 lpHoldUntil;
     }
 
     uint8 internal constant DEPOSIT_PENDING = 1;
@@ -212,12 +217,6 @@ library Operations {
         return s.depositHead != s.depositTail || s.lpQueued != 0 || s.wake != 0 || s.exitHead != s.exitTail;
     }
 
-    /// @notice Whether a deposit or a step of a move needs a tick. Queued LP payouts and withdraw requests are
-    ///         checked apart, by `payoutsCanMove` and against the open settlements.
-    function due(Data storage s) internal view returns (bool) {
-        return s.depositHead != s.depositTail || s.wake != 0;
-    }
-
     /// @notice Whether a tick can move a queued LP payout on: a class of them is covered (its chain owes nothing
     ///         of what they pay), or a move that would repay what such a chain owes can be planned (if only after a
     ///         failed move's pause). Payouts waiting on a move already under way need no tick: the landing arrives
@@ -225,7 +224,7 @@ library Operations {
     function payoutsCanMove(Data storage s, Ledger.Data storage l) external view returns (bool) {
         for (uint256 k; k < 8; ++k) {
             if (s.payEnds[2 * k] == s.payEnds[2 * k + 1]) continue;
-            (uint256 chain, bool base, bool quote) = _owing(l, k);
+            (uint256 chain, bool base, bool quote) = LpOps.owing(l, k);
             if (!base && !quote) return true;
             if (base && _canStart(s, l, Ledger.BASE, chain)) return true;
             if (quote && _canStart(s, l, Ledger.QUOTE, chain)) return true;
@@ -240,60 +239,6 @@ library Operations {
         uint8 phase = m.phase;
         if (phase == MOVE_NONE || m.flags & ABSORBED != 0) return 0;
         return asset == Ledger.QUOTE ? m.amount - s.quoteMaxFee : m.amount;
-    }
-
-    // ---------------------------------------------------------------- LP events
-
-    /// @notice Records a deposit; its shares are minted once it has matured. A replay is ignored.
-    // A Reactive block number fits 32 bits for well over a century; a key is an 8-bit chain over a 64-bit id.
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function onDeposited(
-        Data storage s,
-        uint8 chain,
-        uint64 depositId,
-        address lp,
-        uint128 baseAmount,
-        uint128 quoteAmount
-    ) external {
-        uint256 key = _key(chain, depositId);
-        if (s.deposits[key].state != 0) return;
-        s.deposits[key] = Deposit(lp, chain, DEPOSIT_PENDING, uint32(block.number), baseAmount, quoteAmount);
-        uint32 pos = s.depositTail;
-        s.depositQueue[pos / 3][pos % 3] = uint72(key);
-        s.depositTail = pos + 1;
-    }
-
-    /// @notice A withdraw request. It is valued at once if no settlement is open, the pool owes no reserve debt
-    ///         and none is waiting ahead of it; otherwise it waits its turn, so no fill it is valued with can be
-    ///         undone after the LP has left, and no LP leaves a pool in debt. A replay is ignored.
-    function onWithdrawRequested(
-        Data storage s,
-        Ledger.Data storage l,
-        Outbox.Data storage o,
-        uint8 chain,
-        uint64 withdrawId,
-        address lp,
-        uint128 shares,
-        uint128 minBase,
-        uint128 minQuote
-    ) external {
-        uint256 key = _key(chain, withdrawId);
-        if (s.withdrawals[key] != 0) return;
-        uint32 tail = s.exitTail;
-        if (tail == s.exitHead && o.settlesOpen() == 0 && !l.indebted()) {
-            _exit(s, l, chain, withdrawId, lp, shares, minBase, minQuote);
-            return;
-        }
-        s.exits[tail] = Exit(lp, chain, withdrawId, shares, minBase, minQuote);
-        s.exitTail = tail + 1;
-        s.withdrawals[key] = WAITING;
-    }
-
-    /// @notice The LP was paid. Accepted only from the chain the payout was sent to, and once.
-    function onLpPaid(Data storage s, Outbox.Data storage o, uint8 chain, uint64 opId) external {
-        if (!_ack(o, Outbox.PAY_LP, opId, chain)) return;
-        s.lpOps[opId].state = LP_PAID;
-        _advanceSent(s);
     }
 
     // ---------------------------------------------------------------- inventory events
@@ -486,11 +431,39 @@ library Operations {
         o.close(Outbox.SETTLE, settleId);
     }
 
+    /// @notice A chain applied settlement `settleId` and paid `paid` of its items: every item still waiting on it
+    ///         is done, and the outbox entry closes. Items the chain skipped have normally been handled by their
+    ///         `FillSkipped` already; should this acknowledgement come first, the items it did not pay are marked
+    ///         done with the rest, and the settlement still counts as open until their skips (or their traders'
+    ///         reclaims) have undone them, so no LP leaves in between. A replay, or an acknowledgement from another
+    ///         chain, finds no entry and changes nothing.
+    function settlementApplied(Outbox.Data storage o, Book.Data storage b, uint8 chain, uint64 settleId, uint256 paid)
+        external
+    {
+        Outbox.Entry storage e = o.get(Outbox.SETTLE, settleId);
+        if (e.kind == 0 || e.chain != chain) return;
+        uint256 count = e.count;
+        Outbox.SettleItems storage items = o.settles[settleId];
+        uint256 open = 0;
+        for (uint256 i; i < count; ++i) {
+            uint256 key = Book.keyOf(chain, items.orderIds[i]);
+            Book.Rec storage r = b.recs[key];
+            if (r.state == Book.SETTLING && r.settleId == settleId) {
+                b.setState(key, Book.DONE);
+                ++open;
+            }
+        }
+        o.closeSettle(settleId, open > paid ? open - paid : 0);
+    }
+
     /// @notice Writes off a move whose landing never came: burned on its sending chain, never credited on the
     ///         other. Its in-flight amount leaves the reserve, and the asset may move again after a pause. Should
     ///         it land after all, it is credited as found inventory (a late absorb or teleport is still applied).
     ///         Only a move nothing else will land: gETH once its `teleportIn` was sent (while the burn matures,
-    ///         the next ticks send it), USDC once its burn was reported. Refused if the reserve cannot bear it.
+    ///         the next ticks send it), USDC once its burn was reported. Refused if the reserve cannot bear it: after
+    ///         a large LP exit, part of what is in flight may be owed to that LP's payout (its remainder lands with
+    ///         the move), and the reserve left can be smaller than the move. Writing it off then takes deposits that
+    ///         raise the reserve first (the owner's included, which mint shares as any other).
     function abort(Data storage s, Ledger.Data storage l, Outbox.Data storage o, uint256 asset) external {
         Move storage m = s.moves[asset];
         uint8 phase = m.phase;
@@ -597,7 +570,7 @@ library Operations {
         if (id < end) sc.next = block.number + 1;
 
         // Sent payouts, oldest first: a queued payout that cannot be paid yet is never in the way.
-        _advanceSent(s);
+        LpOps.advanceSent(s);
         uint32 pos = s.sentHead;
         uint32 last = s.sentTail;
         for (uint256 k = 0; k < LP_SCAN && pos < last; ++k) {
@@ -729,9 +702,7 @@ library Operations {
             _teleportIn(s, o, lanes, m);
             return;
         }
-        if (_mature(s, l, o, lanes, owner)) return;
-        if (_nextExit(s, l, o)) return;
-        if (_payLp(s, l, o, lanes)) return;
+        if (LpOps.step(s, l, o, lanes, owner)) return;
         if (_rebalance(s, l, o, lanes, Ledger.BASE)) return;
         _rebalance(s, l, o, lanes, Ledger.QUOTE);
     }
@@ -762,243 +733,6 @@ library Operations {
         (uint64 id, uint8 to, uint128 amount) = (m.id, m.to, m.amount);
         _request(lanes, to, CALLBACK_GAS_LIMIT, abi.encodeCall(IGemelHook.teleportIn, (address(0), id, amount)));
         _sent(o, Outbox.TELEPORT_IN, id, to, 0, amount);
-    }
-
-    /// @dev Mints the shares of the oldest deposit once it has matured. The first deposit sets the reserves and the
-    ///      price; a later one gets `min(b·T/Rb, q·T/Rq)` shares, and the pool takes only what those are worth,
-    ///      rounded up. Whatever it does not take, everything when no shares are due, is refunded on the deposit's
-    ///      chain.
-    ///      While the pool owes reserve debt no shares are minted against it: a deposit is refunded whole, at once,
-    ///      except the owner's, which repays the debt (see `_repay`). Such a refund never enters the pool's books,
-    ///      so it does not wait for its chain to repay what it owes: its tokens are still in the hook.
-    function _mature(
-        Data storage s,
-        Ledger.Data storage l,
-        Outbox.Data storage o,
-        ClearingState.Lane[2] storage lanes,
-        address owner
-    ) private returns (bool) {
-        uint32 pos = s.depositHead;
-        if (pos == s.depositTail) return false;
-        Deposit storage d = s.deposits[s.depositQueue[pos / 3][pos % 3]];
-        if (block.number < uint256(d.arrivalBlock) + MATURITY_BLOCKS) return false;
-        s.depositHead = pos + 1;
-        d.state = DEPOSIT_MATURED;
-        if (!l.indebted()) {
-            _join(s, l, d);
-        } else if (d.lp == owner) {
-            _repay(l, d.chain, d.baseAmount, d.quoteAmount);
-        } else {
-            _sendPayout(s, o, lanes, _record(s, d.lp, d.chain, d.baseAmount, d.quoteAmount));
-        }
-        return true;
-    }
-
-    /// @dev A matured deposit into a pool that owes nothing: the shares it is worth, the rest refunded.
-    // casting to 'uint128' is safe because each refund is part of a 128-bit deposit
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function _join(Data storage s, Ledger.Data storage l, Deposit storage d) private {
-        (address lp, uint8 chain, uint128 b, uint128 q) = (d.lp, d.chain, d.baseAmount, d.quoteAmount);
-        (uint256 minted, uint256 usedB, uint256 usedQ) = _shares(l, b, q);
-        if (minted != 0) {
-            l.shares[lp] += minted;
-            l.addReserves(int256(usedB), int256(usedQ));
-            l.credit(chain, Ledger.BASE, usedB);
-            l.credit(chain, Ledger.QUOTE, usedQ);
-            emit IGemelClearing.SharesMinted(lp, minted);
-        }
-        if (b > usedB || q > usedQ) _owe(s, lp, chain, uint128(b - usedB), uint128(q - usedQ));
-    }
-
-    /// @dev The owner's deposit while the pool owes reserve debt: the repayment. It mints no shares. All of it goes
-    ///      onto its chain's books and into the reserves, where it repays the debt first; whatever is left over
-    ///      stays in the reserve as a gift to the shares already out.
-    function _repay(Ledger.Data storage l, uint8 chain, uint128 b, uint128 q) private {
-        l.credit(chain, Ledger.BASE, b);
-        l.credit(chain, Ledger.QUOTE, q);
-        l.addReserves(int256(uint256(b)), int256(uint256(q)));
-    }
-
-    /// @dev Shares a deposit of `b` gETH and `q` USDC mints, and how much of each the pool takes for them.
-    function _shares(Ledger.Data storage l, uint128 b, uint128 q)
-        private
-        returns (uint256 minted, uint256 usedB, uint256 usedQ)
-    {
-        uint256 total = l.totalShares;
-        if (total == 0) {
-            uint256 root = _sqrt(uint256(b) * q);
-            if (root <= MINIMUM_LIQUIDITY) return (0, 0, 0);
-            l.totalShares = root;
-            l.shares[address(0)] = MINIMUM_LIQUIDITY;
-            emit IGemelClearing.SharesMinted(address(0), MINIMUM_LIQUIDITY);
-            return (root - MINIMUM_LIQUIDITY, b, q);
-        }
-        uint256 rb = l.reserveBase;
-        uint256 rq = l.reserveQuote;
-        if (rb == 0 || rq == 0) return (0, 0, 0);
-        minted = FullMath.mulDiv(b, total, rb);
-        uint256 byQuote = FullMath.mulDiv(q, total, rq);
-        if (byQuote < minted) minted = byQuote;
-        if (minted == 0) return (0, 0, 0);
-        l.totalShares = total + minted;
-        usedB = FullMath.mulDivRoundingUp(minted, rb, total);
-        usedQ = FullMath.mulDivRoundingUp(minted, rq, total);
-    }
-
-    /// @dev Values the oldest waiting withdraw request, once no settlement is open and no reserve debt is owed.
-    function _nextExit(Data storage s, Ledger.Data storage l, Outbox.Data storage o) private returns (bool) {
-        uint32 pos = s.exitHead;
-        if (pos == s.exitTail || o.settlesOpen() != 0 || l.indebted()) return false;
-        Exit memory x = s.exits[pos];
-        delete s.exits[pos];
-        s.exitHead = pos + 1;
-        _exit(s, l, x.chain, x.withdrawId, x.lp, x.shares, x.minBase, x.minQuote);
-        return true;
-    }
-
-    /// @dev Values a withdraw request at the current reserves and pays it, or rejects it: reason 1 when the LP holds
-    ///      too few shares, reason 2 when its part is below its minimums (the shares are never taken).
-    // casting to 'uint128' is safe because each amount is a part of a 128-bit reserve
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function _exit(
-        Data storage s,
-        Ledger.Data storage l,
-        uint8 chain,
-        uint64 withdrawId,
-        address lp,
-        uint128 shares,
-        uint128 minBase,
-        uint128 minQuote
-    ) private {
-        uint256 key = _key(chain, withdrawId);
-        uint256 held = l.shares[lp];
-        if (shares == 0 || held < shares) {
-            s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 1);
-            return;
-        }
-        uint256 total = l.totalShares;
-        uint256 baseAmount = FullMath.mulDiv(l.reserveBase, shares, total);
-        uint256 quoteAmount = FullMath.mulDiv(l.reserveQuote, shares, total);
-        if (baseAmount < minBase || quoteAmount < minQuote || baseAmount + quoteAmount == 0) {
-            s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 2);
-            return;
-        }
-        l.shares[lp] = held - shares;
-        l.totalShares = total - shares;
-        emit IGemelClearing.SharesBurned(lp, shares);
-        l.addReserves(-int256(baseAmount), -int256(quoteAmount));
-        s.withdrawals[key] = _payOut(s, l, lp, chain, baseAmount, quoteAmount);
-    }
-
-    /// @dev Pays an LP `baseAmount` and `quoteAmount` from what `chain` holds, the rest from what the other chain
-    ///      holds, one payout per chain. If both together hold less (some of the asset is moving between them), the
-    ///      rest is owed on the chain the move lands on and paid when it does. Returns the first payout's id.
-    // casting to 'uint128' is safe because each part is at most a 128-bit amount
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function _payOut(
-        Data storage s,
-        Ledger.Data storage l,
-        address lp,
-        uint8 chain,
-        uint256 baseAmount,
-        uint256 quoteAmount
-    ) private returns (uint64 first) {
-        (uint256 baseHere, uint256 baseThere) = _split(s, l, chain, Ledger.BASE, baseAmount);
-        (uint256 quoteHere, uint256 quoteThere) = _split(s, l, chain, Ledger.QUOTE, quoteAmount);
-        if (baseHere + quoteHere != 0) first = _owe(s, lp, chain, uint128(baseHere), uint128(quoteHere));
-        if (baseThere + quoteThere != 0) {
-            uint64 op = _owe(s, lp, 1 - chain, uint128(baseThere), uint128(quoteThere));
-            if (first == 0) first = op;
-        }
-    }
-
-    /// @dev Splits `amount` of `asset` between `chain` (first) and the other chain by what each holds, and takes
-    ///      each part off its chain. What neither holds is in flight; it goes to the chain the move lands on, which
-    ///      owes it until then.
-    function _split(Data storage s, Ledger.Data storage l, uint8 chain, uint256 asset, uint256 amount)
-        private
-        returns (uint256 here, uint256 there)
-    {
-        uint256 other = 1 - chain;
-        uint256 held = l.custody[chain][asset];
-        here = amount < held ? amount : held;
-        uint256 rest = amount - here;
-        held = l.custody[other][asset];
-        there = rest < held ? rest : held;
-        rest -= there;
-        if (rest != 0) {
-            Move storage m = s.moves[asset];
-            if (m.phase != MOVE_NONE && m.to == other) there += rest;
-            else here += rest;
-        }
-        l.debit(chain, asset, here);
-        l.debit(other, asset, there);
-    }
-
-    /// @dev Sends the oldest payout of the first class its chain can cover (owing nothing of what it pays), looking
-    ///      first at the class after the one served last, so classes take turns.
-    // casting to 'uint8' is safe because a class is below 8
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function _payLp(Data storage s, Ledger.Data storage l, Outbox.Data storage o, ClearingState.Lane[2] storage lanes)
-        private
-        returns (bool)
-    {
-        if (s.lpQueued == 0) return false;
-        uint256 start = s.payNext;
-        for (uint256 i; i < 8; ++i) {
-            uint256 k = (start + i) & 7;
-            uint32 head = s.payEnds[2 * k];
-            if (head == s.payEnds[2 * k + 1]) continue;
-            (, bool base, bool quote) = _owing(l, k);
-            if (base || quote) continue;
-            s.payEnds[2 * k] = head + 1;
-            s.payNext = uint8((k + 1) & 7);
-            --s.lpQueued;
-            _sendPayout(s, o, lanes, s.payQueue[(k << 32) | (head >> 2)][head & 3]);
-            return true;
-        }
-        return false;
-    }
-
-    /// @dev For payout class `k`: its chain, and whether that chain owes gETH or USDC the class pays.
-    function _owing(Ledger.Data storage l, uint256 k) private view returns (uint256 chain, bool base, bool quote) {
-        chain = k >> 2;
-        uint128[2] storage owed = l.deficit[chain];
-        base = k & 1 != 0 && owed[Ledger.BASE] != 0;
-        quote = k & 2 != 0 && owed[Ledger.QUOTE] != 0;
-    }
-
-    /// @dev Moves the sent-payout head past payouts already paid or given up, a bounded number at a time.
-    function _advanceSent(Data storage s) private {
-        uint32 head = s.sentHead;
-        uint32 last = s.sentTail;
-        uint32 pos = head;
-        for (uint256 k = 0; k < LP_SCAN && pos < last; ++k) {
-            if (s.lpOps[s.sentQueue[pos >> 2][pos & 3]].state == LP_SENT) break;
-            ++pos;
-        }
-        if (pos != head) s.sentHead = pos;
-    }
-
-    /// @dev Sends payout `id` and puts it in line for the resend scan.
-    function _sendPayout(Data storage s, Outbox.Data storage o, ClearingState.Lane[2] storage lanes, uint64 id)
-        private
-    {
-        LpOp storage op = s.lpOps[id];
-        op.state = LP_SENT;
-        uint32 pos = s.sentTail;
-        s.sentQueue[pos >> 2][pos & 3] = id;
-        s.sentTail = pos + 1;
-        uint8 chain = op.chain;
-        _request(
-            lanes,
-            chain,
-            CALLBACK_GAS_LIMIT,
-            abi.encodeCall(IGemelHook.payLp, (address(0), id, op.lp, op.baseAmount, op.quoteAmount))
-        );
-        _sent(o, Outbox.PAY_LP, id, chain, 0, 0);
     }
 
     /// @dev The inventory policy for one asset, when no move of it is in progress. A chain that owes the asset or
@@ -1138,29 +872,6 @@ library Operations {
 
     // ---------------------------------------------------------------- helpers
 
-    /// @dev Records a payout owed to `lp` on `chain` and queues it in its class until that chain can cover it.
-    function _owe(Data storage s, address lp, uint8 chain, uint128 baseAmount, uint128 quoteAmount)
-        private
-        returns (uint64 opId)
-    {
-        opId = _record(s, lp, chain, baseAmount, quoteAmount);
-        uint256 k = uint256(chain) * 4 + (baseAmount != 0 ? 1 : 0) + (quoteAmount != 0 ? 2 : 0);
-        uint32 tail = s.payEnds[2 * k + 1];
-        s.payQueue[(k << 32) | (tail >> 2)][tail & 3] = opId;
-        s.payEnds[2 * k + 1] = tail + 1;
-        ++s.lpQueued;
-    }
-
-    /// @dev Records a payout owed to `lp` on `chain`.
-    function _record(Data storage s, address lp, uint8 chain, uint128 baseAmount, uint128 quoteAmount)
-        private
-        returns (uint64 opId)
-    {
-        opId = s.nextLpOp++;
-        s.lpOps[opId] = LpOp(lp, chain, LP_QUEUED, baseAmount, quoteAmount);
-        emit IGemelClearing.LpPayoutQueued(opId, lp, chain, baseAmount, quoteAmount);
-    }
-
     /// @dev Closes the entry an acknowledgement answers, if it is ours: present and sent to that chain.
     function _ack(Outbox.Data storage o, uint8 kind, uint64 id, uint8 chain) private returns (bool) {
         Outbox.Entry storage e = o.get(kind, id);
@@ -1196,21 +907,6 @@ library Operations {
                 chainId: lane.chainId, recipient: lane.hook, gasLimit: gasLimit, payload: payload
             })
         );
-    }
-
-    function _key(uint8 chain, uint64 id) private pure returns (uint256) {
-        return (uint256(chain) << 64) | id;
-    }
-
-    /// @dev Integer square root, rounded down.
-    function _sqrt(uint256 x) private pure returns (uint256 r) {
-        if (x < 4) return x == 0 ? 0 : 1;
-        r = x;
-        uint256 y = x / 2 + 1;
-        while (y < r) {
-            r = y;
-            y = (x / y + y) / 2;
-        }
     }
 }
 // forge-lint: disable-end(reentrancy-events)

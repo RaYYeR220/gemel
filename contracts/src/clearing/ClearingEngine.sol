@@ -390,7 +390,7 @@ contract ClearingEngine is ClearingState {
         if (i == 0) {
             settleId = o.nextSettleId++;
             o.settleId[chain] = settleId;
-            o.fills[chain] = new Fill[](MAX_ITEMS_PER_CALLBACK);
+            o.fills[chain] = _fillsBuffer();
         }
         uint128 amountOut = refund ? 0 : c.amountOut;
         _book.enterSettlement(c.key, uint256(settleId).toUint32(), refund, amountOut);
@@ -398,6 +398,17 @@ contract ClearingEngine is ClearingState {
         o.fills[chain][i] = Fill(c.orderId, amountOut, refund);
         o.n[chain] = ++i;
         if (i == MAX_ITEMS_PER_CALLBACK) _send(o, chain);
+    }
+
+    /// @dev Room for one settlement's items. Each entry is written before it is read, and `_send` trims the length
+    ///      to the items added, so unlike `new Fill[](n)` it builds no empty structs only to replace them.
+    function _fillsBuffer() private pure returns (Fill[] memory f) {
+        uint256 size = MAX_ITEMS_PER_CALLBACK;
+        assembly ("memory-safe") {
+            f := mload(0x40)
+            mstore(f, size)
+            mstore(0x40, add(f, shl(5, add(size, 1))))
+        }
     }
 
     function _finish(Out memory o) internal {
