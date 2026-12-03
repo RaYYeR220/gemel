@@ -1,0 +1,132 @@
+.section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.twice {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: var(--rule-strong);
+  border-bottom: var(--rule);
+}
+
+.pane {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  padding: var(--space-4) var(--space-4) var(--space-4) 0;
+  min-width: 0;
+}
+
+.pane[data-side='unichain'] {
+  padding: var(--space-4) 0 var(--space-4) var(--space-4);
+  border-left: var(--rule);
+  text-align: right;
+}
+
+.chain {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.price {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-price);
+  font-weight: 640;
+  font-stretch: calc(var(--display-wdth) * 1%);
+  font-variation-settings: 'wdth' var(--display-wdth);
+  letter-spacing: var(--display-tracking);
+  line-height: 1;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.value {
+  display: inline-block;
+  animation: stamp var(--dur-enter) var(--ease-out);
+}
+
+.empty {
+  color: var(--fg-subtle);
+}
+
+.meta {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.seam {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -50%);
+  display: flex;
+  justify-content: center;
+}
+
+.match,
+.mismatch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-3) 2px var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mismatch {
+  border-color: var(--alert);
+  color: var(--alert);
+  padding: 2px var(--space-3);
+}
+
+.rings {
+  width: 22px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+.caption {
+  margin: 0;
+  max-width: var(--measure);
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+@keyframes stamp {
+  from {
+    opacity: 0.35;
+    transform: translateY(0.06em);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .pane {
+    padding: var(--space-4) var(--space-2) var(--space-3) 0;
+  }
+
+  .pane[data-side='unichain'] {
+    padding: var(--space-4) 0 var(--space-3) var(--space-2);
+  }
+
+  .chain,
+  .meta {
+    font-size: var(--text-xs);
+  }
+}

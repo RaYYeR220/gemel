@@ -18,7 +18,7 @@ export function getGemel(instance: Instance = 'main'): Gemel {
 }
 
 /** Fixture files hold bigints as "123n" strings. */
-const revive = (_k: string, v: unknown): unknown => (typeof v === 'string' && /^\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v);
+const revive = (_k: string, v: unknown): unknown => (typeof v === 'string' && /^-?\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v);
 
 export function readFixture<T>(name: string, dir = join(process.cwd(), 'test', 'fixtures')): T {
   const file = JSON.parse(readFileSync(join(dir, `${name}.json`), 'utf8'), revive) as { value: T };
@@ -33,6 +33,7 @@ function fixtureGemel(instance: Instance): Gemel {
     scoreboard: async () => readFixture('scoreboard'),
     recentBatches: async (limit: number) => readFixture<unknown[]>('batches').slice(0, limit),
     inventoryMoves: async (limit: number) => readFixture<unknown[]>('moves').slice(0, limit),
+    lpShares: async () => readFixture('lp'),
     traceOrder: async (chain: ChainKey, orderId: bigint) => {
       for (const name of ORDER_FIXTURES) {
         const t = readFixture<{ chain: ChainKey; orderId: bigint }>(name);

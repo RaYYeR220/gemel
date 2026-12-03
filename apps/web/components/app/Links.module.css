@@ -1,0 +1,15 @@
+.link {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--dur-quick) var(--ease-out);
+}
+
+.link:hover {
+  text-decoration-color: currentColor;
+}
+
+.full {
+  overflow-wrap: anywhere;
+}

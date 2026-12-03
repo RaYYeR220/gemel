@@ -1,0 +1,127 @@
+.page {
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: var(--space-4) var(--gutter) var(--space-5);
+}
+
+.top {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-decoration: none;
+  font-size: var(--text-xl);
+  font-weight: 700;
+  font-stretch: 118%;
+  letter-spacing: -0.01em;
+}
+
+.rings {
+  width: 28px;
+  height: 16px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.where {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.fresh {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg);
+  animation: pulse 2s var(--ease-out) infinite;
+}
+
+.staleWord {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.banner:not(:empty) {
+  margin-bottom: var(--space-4);
+}
+
+.block {
+  margin-top: var(--space-5);
+}
+
+.live {
+  transition: opacity var(--dur-quick) var(--ease-out);
+}
+
+/* Stale data keeps its frame, a step quieter. */
+.page[data-stale] .live {
+  opacity: 0.62;
+}
+
+.error {
+  margin: var(--space-2) 0 0;
+  color: var(--alert);
+  font-size: var(--text-sm);
+}
+
+.foot {
+  margin-top: var(--space-6);
+  padding-top: var(--space-3);
+  border-top: var(--rule);
+  color: var(--fg-subtle);
+  font-size: var(--text-xs);
+}
+
+.foot p {
+  margin: 0;
+  max-width: var(--measure);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (max-width: 760px) {
+  .page {
+    padding-top: var(--space-3);
+  }
+
+  .top {
+    grid-template-columns: 1fr auto;
+  }
+
+  .where {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .block {
+    margin-top: var(--space-5);
+  }
+}

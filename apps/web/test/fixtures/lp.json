@@ -1,0 +1,11 @@
+{
+  "capturedAt": "2026-12-03T08:12:08.146Z",
+  "value": {
+    "shares": "1000n",
+    "totalShares": "1000n",
+    "reserves": {
+      "base": "24764640n",
+      "quote": "1n"
+    }
+  }
+}

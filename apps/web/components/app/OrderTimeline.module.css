@@ -1,0 +1,185 @@
+.timeline {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: var(--rule);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: var(--rule);
+}
+
+.order {
+  margin: 0;
+  font-weight: 600;
+}
+
+.what {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.total {
+  text-align: right;
+}
+
+.totalValue {
+  margin: 0;
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  font-stretch: 112%;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.totalLabel {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+}
+
+.step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+
+.step:last-child {
+  padding-bottom: 0;
+}
+
+/* The line that joins one step to the next. */
+.step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 6.5px;
+  top: 16px;
+  bottom: 0;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+
+.dot {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border-radius: 50%;
+  background: var(--fg);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.step[data-state='waiting'] .dot {
+  background: var(--surface);
+  border: 1.5px solid var(--fg-muted);
+}
+
+.step[data-state='end'] .dot {
+  background: var(--surface);
+  border: 4px solid var(--fg);
+}
+
+.step[data-state='alert'] .dot {
+  background: var(--surface);
+  border: 4px solid var(--alert);
+}
+
+.spinner {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--fg);
+  animation: spin 0.9s linear infinite;
+}
+
+.stepText {
+  min-width: 0;
+}
+
+.stepTitle {
+  margin: 0;
+  font-weight: 500;
+}
+
+.step[data-state='alert'] .stepTitle {
+  color: var(--alert);
+}
+
+.stepBody {
+  margin: 2px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.price {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.note,
+.alertNote,
+.fine {
+  margin: 0;
+  max-width: var(--measure);
+  font-size: var(--text-sm);
+}
+
+.note {
+  color: var(--fg);
+}
+
+.alertNote {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--alert);
+  color: var(--fg);
+}
+
+.alertNote code,
+.note code {
+  overflow-wrap: anywhere;
+}
+
+.fine {
+  color: var(--fg-subtle);
+  font-size: var(--text-xs);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 640px) {
+  .timeline {
+    padding: var(--space-3);
+  }
+
+  .total {
+    text-align: left;
+  }
+}

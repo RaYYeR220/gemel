@@ -322,3 +322,22 @@ describe('cache headers', () => {
     expect((await getState()).headers.get('cache-control')).toBe('no-store');
   });
 });
+
+describe('fixtures', () => {
+  it('fixture_revivesNegativeBigints', async () => {
+    const [b] = readFixture<{ ammQuoteDelta: bigint }[]>('batches');
+    expect(b.ammQuoteDelta).toBe(-154908n);
+    const body = await (await getBatches(req('/api/batches?limit=1'))).json();
+    expect(body.batches[0].ammQuoteDelta).toBe('-154908');
+  });
+
+  it('state_carriesTotalSharesWhenRead', async () => {
+    hoisted.current = fixtureGemel({ lpShares: async () => readFixture<never>('lp') });
+    expect((await (await getState()).json()).totalShares).toMatch(/^\d+$/);
+    resetCache();
+    hoisted.current = fixtureGemel({ lpShares: async () => Promise.reject(new Error('lasna down')) });
+    const body = await (await getState()).json();
+    expect(body.stale).toBe(false);
+    expect(body).not.toHaveProperty('totalShares');
+  });
+});
