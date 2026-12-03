@@ -2,10 +2,10 @@
 // a results file; the sentences are fixed and only their numbers move.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult } from '@gemel/sdk';
+import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult, type ReplayResult } from '@gemel/sdk';
 import { LABEL, chainOf, sec } from '../latency/render.ts';
 import { PATHS } from '../latency/summary.ts';
-import { type Results, type ReplayView, RESULT_FILES } from './inputs.ts';
+import { type Results, RESULT_FILES } from './inputs.ts';
 
 export const NOT_MEASURED = '_not measured yet_';
 
@@ -79,7 +79,7 @@ const realGap: Block = ({ results: { realGap: g } }) => {
   return `Today's real Base and Unichain WETH/USDC pools averaged ${bps(g.twGapBps)} bps apart over ${h} hour${h === 1 ? '' : 's'} (${utc(g.window.fromSec)} to ${utc(g.window.toSec)}).`;
 };
 
-const scenarioOf = (r: ReplayView, depth: string, feePips: number) =>
+const scenarioOf = (r: ReplayResult, depth: string, feePips: number) =>
   r.scenarios.find((s) => s.depth === depth && s.feePips === feePips && s.control.split === 'depth');
 
 /** The reviewed replay claims. The thin-depth (median-tenth) level is never quoted. */

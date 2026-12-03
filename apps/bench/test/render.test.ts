@@ -2,33 +2,18 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LatencyResult, OmniAbResult, RealGapResult } from '@gemel/sdk';
+import { LatencyResult, OmniAbResult, RealGapResult, ReplayResult } from '@gemel/sdk';
 import { BLOCKS, NOT_MEASURED, latencyTableOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
 import { checkRefs, extractProof, type Chain } from '../src/render/check-links.ts';
-import { loadResults, type ReplayView } from '../src/render/inputs.ts';
+import { loadResults } from '../src/render/inputs.ts';
 import { sec } from '../src/latency/render.ts';
 
 const latency = LatencyResult.parse(JSON.parse(readFileSync(join(REPO_ROOT, 'results/latency.json'), 'utf8')));
 const realGap = RealGapResult.parse(JSON.parse(readFileSync(join(REPO_ROOT, 'results/real-gap.json'), 'utf8')));
 const omniAb = OmniAbResult.parse(JSON.parse(readFileSync(join(REPO_ROOT, 'results/omni-ab.json'), 'utf8')));
 
-const cost = (mean: number) => ({ mean });
-const replay: ReplayView = {
-  schema: 'gemel.replay/1',
-  generatedAt: '2026-12-03T00:00:00.000Z',
-  gitSha: 'a'.repeat(40),
-  window: { fromSec: 0, toSec: 10800 },
-  depth: { label: 'first-swap' },
-  costVsOwnMidBps: { gemel: cost(29.63), control: cost(30.31) },
-  lp: { gemelPnlVsHoldBps: 0.116, controlPnlVsHoldBps: 0.119 },
-  cow: { matchedVolumeShare: 0.0212 },
-  scenarios: [
-    { depth: 'median', feePips: 3000, control: { split: 'depth' }, costVsOwnMidBps: { gemel: cost(30.41), control: cost(31.22) } },
-    { depth: 'first-swap', feePips: 500, control: { split: 'depth' }, costVsOwnMidBps: { gemel: cost(5.12), control: cost(5.27) } },
-    { depth: 'median-tenth', feePips: 3000, control: { split: 'depth' }, costVsOwnMidBps: { gemel: cost(39.37), control: cost(41.76) } },
-  ],
-};
+const replay = ReplayResult.parse(JSON.parse(readFileSync(join(REPO_ROOT, 'results/replay.json'), 'utf8')));
 const ctx = (over: Partial<Ctx['results']> = {}): Ctx => ({ results: { latency, realGap, omniAb, ...over }, deployments: {} });
 
 const dirs: string[] = [];
@@ -162,8 +147,8 @@ describe('blocks', () => {
 
   it('replayTable: does not call a loss a win', () => {
     const r = structuredClone(replay);
-    r.costVsOwnMidBps = { gemel: cost(31), control: cost(30) };
-    r.lp = { gemelPnlVsHoldBps: 0.2, controlPnlVsHoldBps: 0.1 };
+    r.costVsOwnMidBps.gemel.mean = r.costVsOwnMidBps.control.mean + 1;
+    r.lp.gemelPnlVsHoldBps = r.lp.controlPnlVsHoldBps + 0.1;
     const out = BLOCKS['replay-table'](ctx({ replay: r }))!;
     expect(out).toContain('1.00 bps dearer');
     expect(out).toContain('at least as much as');
