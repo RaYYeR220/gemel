@@ -1,7 +1,17 @@
 {
   "name": "gemel",
   "private": true,
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
-    "fetch:data": "pnpm --filter @gemel/bench fetch:data"
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "export-artifacts": "pnpm --filter @gemel/sdk export-artifacts",
+    "fetch:data": "pnpm --filter @gemel/bench fetch:data",
+    "bench:latency": "pnpm --filter @gemel/bench bench:latency",
+    "replay": "pnpm --filter @gemel/bench replay",
+    "verify:onchain": "pnpm --filter @gemel/bench verify:onchain",
+    "render": "pnpm --filter @gemel/bench render",
+    "proof:check": "pnpm --filter @gemel/bench proof:check",
+    "gemel": "pnpm --filter @gemel/sdk gemel"
   }
 }

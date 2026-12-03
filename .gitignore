@@ -5,3 +5,4 @@ broadcast/
 node_modules/
 .superpowers/
 *.log
+.env*.local
