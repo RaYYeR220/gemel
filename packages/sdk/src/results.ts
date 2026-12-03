@@ -469,7 +469,7 @@ export const ForgeSummary = z.object({
   fuzzRuns: z.number().int().positive(),
   invariantRuns: z.number().int().positive(),
   invariantDepth: z.number().int().positive(),
-});
+}).strict();
 export type ForgeSummary = z.infer<typeof ForgeSummary>;
 
 /**
@@ -493,7 +493,14 @@ export const SafetyControl = z.object({
   replay: z.enum(['block', 'latest']).optional(),
   /** Order id, for the controls that place an order. */
   orderId: z.string().optional(),
-});
+  /** What the control shows, in words. */
+  label: z.string().optional(),
+  /** Refund control: the settlement that paid the refund, its batch and the Lasna transaction that cleared it. */
+  refund: z
+    .object({ settleTx: Hex, settleId: z.string(), batchId: z.string().optional(), lasnaTx: Hex.optional(), lasnaBlock: z.string().optional() })
+    .strict()
+    .optional(),
+}).strict();
 export type SafetyControl = z.infer<typeof SafetyControl>;
 
 export const SafetyResult = z.object({
@@ -503,6 +510,9 @@ export const SafetyResult = z.object({
   inputs: z.record(z.unknown()),
   forge: ForgeSummary,
   live: z.array(SafetyControl),
+  /** Raw units: gETH in wei, USDC in 6-decimal units; the safety result itself holds no amounts beyond these notes. */
+  units: z.record(z.string()),
+  scoreboardNote: z.string(),
   scoreboard: z.object({
     orders: z.number().int().nonnegative(),
     filled: z.number().int().nonnegative(),
@@ -513,8 +523,8 @@ export const SafetyResult = z.object({
     stuckCallbacks: z.number().int().nonnegative(),
     clearFailed: z.number().int().nonnegative(),
     batches: z.number().int().nonnegative(),
-  }),
-});
+  }).strict(),
+}).strict();
 export type SafetyResult = z.infer<typeof SafetyResult>;
 
 /** One inventory move the clearing contract made, joined from its plan on Lasna to its burn and landing on the chains. */
@@ -548,8 +558,8 @@ export const MoveRecord = z.object({
   /** CCTP: what the burn carried minus what the hook absorbed, in USDC smallest units. */
   feeUsdc: z.string().optional(),
   absorbedUsdc: z.string().optional(),
-  resolutionMs: z.object({ out: z.number(), in: z.number() }).optional(),
-});
+  resolutionMs: z.object({ out: z.number(), in: z.number() }).strict().optional(),
+}).strict();
 export type MoveRecord = z.infer<typeof MoveRecord>;
 
 export const MovesResult = z.object({
@@ -563,7 +573,11 @@ export const MovesResult = z.object({
     watermarkPct: z.number(),
     before: z.record(z.unknown()),
     plan: z.record(z.unknown()),
-  }),
+  }).strict(),
+  /** What `triggerBatchId` and `triggerToLandMs` mean on each move. */
+  triggerDefinition: z.string(),
+  /** Raw units: gETH in wei, USDC in 6-decimal units, lREACT in wei; ms are block-clock milliseconds. */
+  units: z.record(z.string()),
   /** The orders that moved custody: netted Unichain buys and Base sells. */
   orders: z.array(
     z.object({
@@ -576,12 +590,12 @@ export const MovesResult = z.object({
       originTx: Hex.optional(),
       settleTx: Hex.optional(),
       batchId: z.string().optional(),
-    }),
+    }).strict(),
   ),
   moves: z.array(MoveRecord),
   /** Why a kind did not move, when it did not. */
   notes: z.array(z.string()),
-  spent: z.object({ lreactWei: z.string(), usdcDeployerUnichain: z.string(), gEthBenchBase: z.string() }),
-});
+  spent: z.object({ lreactWei: z.string(), usdcDeployerUnichain: z.string(), gEthBenchBase: z.string() }).strict(),
+}).strict();
 export type MovesResult = z.infer<typeof MovesResult>;
 export { Sha };

@@ -329,6 +329,7 @@ async function limitNeverViolated(env: Env, chain: ChainKey): Promise<SafetyCont
   const waitedSec = Math.round((Date.now() - t0) / 1000);
   const v = judgeRefund({ status, inputBefore: expected, inputAfter: after, waitedSec });
   env.log(`limitNeverViolated ${chain}: ${v.observed} (USDC ${formatUnits(before, 6)} -> ${formatUnits(after, 6)})`);
+  const refund = status === 3 ? await refundOf(env, chain, placed.orderId) : undefined;
   return {
     name: 'limitNeverViolated',
     chain,
@@ -339,10 +340,32 @@ async function limitNeverViolated(env: Env, chain: ChainKey): Promise<SafetyCont
     block: Number(placed.blockNumber),
     link: link(chain, placed.txHash),
     orderId: placed.orderId.toString(),
+    ...(refund ? { refund } : {}),
+  };
+}
+
+/** The settlement that paid an order's refund and the batch whose clearing carried it, from the SDK's trace. */
+export async function refundOf(env: Pick<Env, 'gemel'>, chain: ChainKey, orderId: bigint): Promise<NonNullable<SafetyControl['refund']> | undefined> {
+  const t = await env.gemel.traceOrder(chain, orderId);
+  if (t.outcome !== 'refunded' || !t.settle) return undefined;
+  return {
+    settleTx: t.settle.tx,
+    settleId: t.settle.settleId.toString(),
+    ...(t.batch ? { batchId: t.batch.batchId.toString(), lasnaTx: t.batch.lasnaTx, lasnaBlock: t.batch.lasnaBlock.toString() } : {}),
   };
 }
 
 const swapHookData = (recipient: Address) => encodeHookData(recipient, 0n, 0);
+
+/** What each control shows, in words (the stable key is `name`). */
+export const CONTROL_LABEL: Record<string, string> = {
+  reclaimTooEarly: 'a resting limit order cannot be reclaimed before its reclaim time',
+  limitNeverViolated: 'a resting limit that cannot be met is refunded with its input intact',
+  exactOutputRejected: 'an exact-output swap is refused by the hook',
+  missingHookDataRejected: 'a swap with no order data is refused by the hook',
+  belowMinimumRejected: 'an order below the minimum size is refused by the hook',
+  unpayableRecipientRejected: 'an order whose payout address is the USDC token itself is refused',
+};
 
 export const CONTROL_ORDER = [
   'reclaimTooEarly',
@@ -396,7 +419,7 @@ async function runControls(env: Env): Promise<SafetyControl[]> {
     const usdc = env.gemel.deployment.chains[chain].usdc;
     await push(revertControl(env, 'unpayableRecipientRejected', chain, 'UnpayableRecipient', routerTx(env, chain, 'buy', 200_000n, getAddress(usdc))));
   }
-  return out;
+  return out.map((r) => ({ ...r, label: CONTROL_LABEL[r.name] }));
 }
 
 /** A control name passes when every row of it ran and is ok; a skipped row never counts as a pass. */
@@ -431,38 +454,64 @@ export async function main(): Promise<number> {
   });
   console.log(`forge: ${forge.suites} suites, ${forge.tests} tests, ${forge.passed} passed, ${forge.failed} failed`);
 
-  const account = loadAccount('GEMEL_BENCH_KEY');
-  const gemel = createGemel({ account });
+  const patch = process.argv.includes('--patch');
+  const outPath = join(root, 'results/safety.json');
+  const previous = patch ? JSON.parse(readFileSync(outPath, 'utf8')) : undefined;
+  const account = patch ? undefined : loadAccount('GEMEL_BENCH_KEY');
+  const gemel = createGemel(account ? { account } : {});
   const mk = (url: (c: ChainKey) => string) =>
     Object.fromEntries(CHAIN_KEYS.map((c) => [c, createPublicClient({ chain: CHAINS[c], transport: http(url(c)) })])) as unknown as Record<ChainKey, PublicClient>;
-  const env: Env = { gemel, account, read: mk(readRpcUrl), send: mk(sendRpcUrl), log: (l) => console.log(l) };
+  const env = { gemel, account, read: mk(readRpcUrl), send: mk(sendRpcUrl), log: (l: string) => console.log(l) } as Env;
 
-  const s = await gemel.status();
-  if (s.rc.debt > 0n || s.rc.balance < 3n * 10n ** 18n) throw new Error(`clearing contract balance ${s.rc.balance} wei or debt ${s.rc.debt}: not running controls`);
-  for (const c of CHAIN_KEYS) {
-    const sent = await gemel.ensureApprovals(c);
-    if (sent.length) console.log(`${c}: ${sent.length} approvals sent`);
+  let live: SafetyControl[];
+  if (previous) {
+    // Patch mode: no transactions. The recorded controls stay as they were; their labels and the refund's settlement are filled in.
+    live = [];
+    for (const r of previous.live as SafetyControl[]) {
+      const row: SafetyControl = { ...r, label: CONTROL_LABEL[r.name] };
+      if (r.expect === 'refund' && r.orderId && !r.refund) {
+        const refund = await refundOf(env, r.chain, BigInt(r.orderId));
+        if (refund) row.refund = refund;
+      }
+      live.push(row);
+    }
+  } else {
+    const s = await gemel.status();
+    if (s.rc.debt > 0n || s.rc.balance < 3n * 10n ** 18n) throw new Error(`clearing contract balance ${s.rc.balance} wei or debt ${s.rc.debt}: not running controls`);
+    for (const c of CHAIN_KEYS) {
+      const sent = await gemel.ensureApprovals(c);
+      if (sent.length) console.log(`${c}: ${sent.length} approvals sent`);
+    }
+    live = await runControls(env);
   }
-
-  const live = await runControls(env);
   const board = await gemel.scoreboard();
+  const st = await gemel.status();
+  const unsettled = board.orders - board.filled - board.refunded - board.reclaimed;
+  const scoreboardNote =
+    `Counts every order since deployment on both hooks (not only the controls). ${unsettled} of ${board.orders} orders are neither filled, refunded nor reclaimed: ` +
+    `${st.rc.restingCount} of them were resting limit orders (${st.rc.openCount} open) at the time of this read, and a resting limit is refunded by the next clearing after its deadline, ` +
+    `so it stays in this gap until another order arrives.`;
   const result = SafetyResult.parse({
     schema: 'gemel.safety/1',
     generatedAt: new Date().toISOString(),
     gitSha: gitSha(),
     inputs: {
       gitShaMeaning: 'code version that wrote this file',
-      forgeCommand: `FOUNDRY_FUZZ_RUNS=${fuzzRuns} forge test --json`,
+      forgeCommand: `FOUNDRY_FUZZ_RUNS=${forge.fuzzRuns} forge test --json`,
+      forgeCommandMeaning: 'the command that produced results/raw/forge-tests.json, with the fuzz runs the capture itself reports',
       forgeRaw: 'results/raw/forge-tests.json',
-      trader: account.address,
+      trader: account?.address ?? previous?.inputs?.trader,
       revertGas: REVERT_GAS.toString(),
       deployment: { rc: gemel.deployment.lasna.rc, base: gemel.deployment.chains.base.hook, unichain: gemel.deployment.chains.unichain.hook },
       poolSwapTest: { base: POOL_SWAP_TEST.base, unichain: POOL_SWAP_TEST.unichain },
       rpc: Object.fromEntries(CHAIN_KEYS.flatMap((c) => [[c, origin(readRpcUrl(c))], [`${c}Send`, origin(sendRpcUrl(c))]])),
       script: 'apps/bench/src/safety.ts',
+      ...(patch ? { patchedFrom: 'the recorded controls; no transactions were sent' } : {}),
     },
     forge,
     live,
+    units: { gETH: 'wei (18 dp)', USDC: 'raw units (6 dp); 1000000 = 1 USDC', gas: 'gas units' },
+    scoreboardNote,
     scoreboard: board,
   });
   const out = join(root, 'results/safety.json');

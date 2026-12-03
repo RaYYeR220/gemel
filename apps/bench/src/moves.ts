@@ -213,7 +213,45 @@ function recordOf(ctx: Ctx, m: MoveTrace, planTx: Hex, rows: ReturnType<typeof r
   };
 }
 
+export const TRIGGER_DEFINITION =
+  `triggerBatchId is the latest batch with an order on the receiving chain cleared before the move was planned; triggerToLandMs counts from that batch's settlement on the receiving chain, so it is an upper bound on trigger to landing (the crossing may have come in an earlier batch). burnToLandMs is the directly observed figure.`;
+
+export const POLICY_RULE =
+  'a chain is below the watermark while its custody x 4 < the asset across both chains; a watermark move sends the receiving chain toward its demand share clamped to 37.5% to 62.5%, and with one-sided flow that is the top of the band (62.5%); at least 0.001 gETH or 1 USDC';
+
+export const UNITS = {
+  gETH: 'wei (18 dp)',
+  USDC: 'raw units (6 dp); 1000000 = 1 USDC',
+  lREACT: 'wei (18 dp)',
+  ms: 'milliseconds of origin-chain block time',
+  amount: 'smallest units of the moved asset',
+  feeUsdc: 'raw USDC units (6 dp)',
+};
+
+export const CAVEATS = [
+  'The Lasna acknowledgement reactions (the clearing contract hearing TeleportedOut/TeleportedIn/UsdcBridgedOut/UsdcAbsorbed) are not recorded; only the Lasna plan transaction of each move is.',
+  `burnToLandMs spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (resolutionMs) and any clock offset between the chains.`,
+  `triggerToLandMs uses the receiving chain's clock only (burn and trigger are both read against the landing chain's block times).`,
+];
+
+/** Rewrites the framing fields of an existing result without sending anything. */
+function patchResult(): number {
+  const path = join(root, 'results/moves.json');
+  const r = JSON.parse(readFileSync(path, 'utf8'));
+  r.policy.plan.rule = POLICY_RULE;
+  r.triggerDefinition = TRIGGER_DEFINITION;
+  r.units = UNITS;
+  r.notes = [...r.notes.filter((n: string) => !CAVEATS.includes(n)), ...CAVEATS];
+  r.inputs.gitShaMeaning = 'code version that wrote this file';
+  r.inputs.patchedFrom = 'the recorded run; no orders were sent';
+  r.gitSha = gitSha();
+  writeFileSync(path, JSON.stringify(MovesResult.parse(r), null, 2) + '\n');
+  console.log('results/moves.json patched');
+  return 0;
+}
+
 export async function main(): Promise<number> {
+  if (process.argv.includes('--patch')) return patchResult();
   const bench = createGemel({ account: loadAccount('GEMEL_BENCH_KEY') });
   const deployer = createGemel({ account: loadAccount('GEMEL_DEPLOYER_KEY') });
   const mk = (url: (c: ChainKey | 'lasna') => string) =>
@@ -352,7 +390,7 @@ export async function main(): Promise<number> {
       before: jsonSafe(before as object),
       plan: jsonSafe({
         ...plan,
-        rule: 'a chain is below the watermark while its custody x 4 < the asset across both chains; a move aims at 37.5% to 62.5% and takes at least 0.001 gETH or 1 USDC',
+        rule: POLICY_RULE,
       }),
     },
     orders: rows.map((r) => ({
@@ -366,8 +404,10 @@ export async function main(): Promise<number> {
       ...(r.trace?.settle ? { settleTx: r.trace.settle.tx } : {}),
       ...(r.trace?.batch ? { batchId: r.trace.batch.batchId.toString() } : {}),
     })),
+    triggerDefinition: TRIGGER_DEFINITION,
+    units: UNITS,
     moves: records,
-    notes,
+    notes: [...notes, ...CAVEATS],
     spent: {
       lreactWei: (lreactStart - lreactEnd).toString(),
       usdcDeployerUnichain: (dUsdc - dUsdcEnd).toString(),
