@@ -335,9 +335,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         settlements[settleId].applied = true;
 
         receipt.applied = true;
+        bool[] memory funded = _planFills(fills);
         for (uint256 i; i < fills.length; ++i) {
             Fill calldata fill = fills[i];
-            (bool paid, SkipReason reason) = _applyFill(fill);
+            (bool paid, SkipReason reason) = _applyFill(fill, funded[i]);
             if (!paid) {
                 ++receipt.skipped;
                 emit FillSkipped(fill.orderId, settleId, uint8(reason));
@@ -534,20 +535,74 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         return abi.encode(CustodyAction.Pay, to, baseAmount, quoteAmount);
     }
 
+    /// @dev Chooses the fills this settlement pays. A fill may only use free custody plus the inputs of the
+    ///      other fills paid in this same call, the batch's own counterparties; any other pending order's input
+    ///      stays untouched. Refunds return the order's own escrow and need no budget.
+    ///      Every pending fill that meets its limit is counted first; while an asset's payouts exceed its
+    ///      budget, the last fill paying that asset is dropped together with its input. All drops happen before
+    ///      any payout, so no dropped order's input is ever spent.
+    function _planFills(Fill[] calldata fills) internal view returns (bool[] memory funded) {
+        uint256 n = fills.length;
+        funded = new bool[](n);
+        uint64[] memory ids = new uint64[](n);
+        uint256[2] memory budget = [_free(Asset.Base), _free(Asset.Quote)];
+        uint256[2] memory spend;
+        for (uint256 i; i < n; ++i) {
+            Fill calldata fill = fills[i];
+            uint64 orderId = fill.orderId;
+            ids[i] = orderId;
+            if (fill.refund || _seenBefore(ids, i)) continue;
+            Order storage o = _orders[orderId];
+            if (o.status != STATUS_PENDING || fill.amountOut < o.minOut) continue;
+            funded[i] = true;
+            budget[uint8(_inputAsset(o.isBuy))] += o.amountIn;
+            spend[uint8(_outputAsset(o.isBuy))] += fill.amountOut;
+        }
+
+        // Check gETH (0), then USDC (1); a drop sends the check back to gETH.
+        uint256 a = 0;
+        while (a < 2) {
+            if (spend[a] <= budget[a]) {
+                ++a;
+                continue;
+            }
+            // Some funded fill pays this asset, or its spend would be zero.
+            uint256 j = n;
+            do {
+                --j;
+            } while (!funded[j] || uint8(_outputAsset(_orders[ids[j]].isBuy)) != a);
+            Order storage dropped = _orders[ids[j]];
+            funded[j] = false;
+            spend[a] -= fills[j].amountOut;
+            budget[uint8(_inputAsset(dropped.isBuy))] -= dropped.amountIn;
+            // Its input no longer funds the other asset either: check both again.
+            a = 0;
+        }
+    }
+
+    /// @dev Whether an earlier item of the same settlement names the same order, so its input counts once.
+    function _seenBefore(uint64[] memory ids, uint256 i) internal pure returns (bool) {
+        uint64 orderId = ids[i];
+        for (uint256 j; j < i; ++j) {
+            if (ids[j] == orderId) return true;
+        }
+        return false;
+    }
+
     /// @dev Pays one settlement item. The order leaves Pending (and its input stops being owed) before the
     ///      payout; if the payout fails, both are put back, so a skipped item never changes the order. A payout
     ///      that fails for lack of gas reverts the whole call instead, so the resend finds nothing recorded.
-    function _applyFill(Fill calldata fill) internal returns (bool paid, SkipReason reason) {
+    function _applyFill(Fill calldata fill, bool funded) internal returns (bool paid, SkipReason reason) {
         Order storage o = _orders[fill.orderId];
         if (o.status != STATUS_PENDING) return (false, SkipReason.NotPending);
 
         uint256 amount = fill.refund ? o.amountIn : fill.amountOut;
         if (!fill.refund && amount < o.minOut) return (false, SkipReason.BelowMinOut);
 
-        // A buy is paid in gETH and refunded in USDC; a sell the other way round. Settlement checks total
-        // custody: the batch's counterparty inputs legitimately fund its fills.
+        // A buy is paid in gETH and refunded in USDC; a sell the other way round. A fill needs its place in
+        // the settlement's budget (`_planFills`); either way the custody itself must hold the amount.
         bool paysBase = o.isBuy != fill.refund;
-        if (_custody(paysBase ? Asset.Base : Asset.Quote) < amount) {
+        if ((!fill.refund && !funded) || _custody(paysBase ? Asset.Base : Asset.Quote) < amount) {
             return (false, SkipReason.InsufficientCustody);
         }
 
@@ -572,6 +627,11 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     /// @dev A buy pays USDC in, a sell pays gETH in.
     function _inputAsset(bool isBuy) internal pure returns (Asset) {
         return isBuy ? Asset.Quote : Asset.Base;
+    }
+
+    /// @dev A filled buy is paid in gETH, a filled sell in USDC.
+    function _outputAsset(bool isBuy) internal pure returns (Asset) {
+        return isBuy ? Asset.Base : Asset.Quote;
     }
 
     function _custody(Asset a) internal view returns (uint256) {

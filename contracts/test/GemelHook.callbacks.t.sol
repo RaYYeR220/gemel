@@ -126,7 +126,6 @@ contract GemelHookCallbacksTest is GemelFixture {
 
     function test_settle_insufficientCustody_skipped() public {
         uint64 buyId = _buy(alice, 100e6, 0, 0);
-        uint64 buyFunded = _buy(bob, 100e6, 0, 0);
         uint64 sellRefund = _sell(bob, 0.1e18, 0, 0);
         uint64 sellFill = _sell(alice, 0.1e18, 0, 0);
 
@@ -140,36 +139,168 @@ contract GemelHookCallbacksTest is GemelFixture {
         assertTrue(_deliver(c, abi.encodeCall(IGemelHook.teleportOut, (address(0), 2, SEED_BASE))));
         assertEq(c.hook.custody(Asset.Base), 0.2e18);
         assertEq(c.hook.owed(Asset.Base), 0.2e18);
-
-        // A fill may still be paid from the batch's counterparty inputs: settlement checks total custody.
-        assertTrue(_settle(1, _one(buyFunded, 0.15e18, false)));
-        assertEq(c.hook.custody(Asset.Base), 0.05e18);
         uint256 quote = c.hook.custody(Asset.Quote);
 
         Fill[] memory fills = new Fill[](3);
-        fills[0] = Fill(buyId, 0.06e18, false); // pays gETH: 0.06 > 0.05
-        fills[1] = Fill(sellRefund, 0, true); // returns gETH: 0.1 > 0.05
-        fills[2] = Fill(sellFill, uint128(quote + 1), false); // pays USDC beyond custody
+        // Its gETH could only come from the sell below, which cannot be paid.
+        fills[0] = Fill(buyId, 0.05e18, false);
+        // A refund returns the order's own escrow, so it is always payable.
+        fills[1] = Fill(sellRefund, 0, true);
+        // More USDC than free custody plus the buy's input.
+        fills[2] = Fill(sellFill, uint128(quote + 1), false);
 
         uint8 reason = uint8(SkipReason.InsufficientCustody);
         vm.expectEmit(true, true, false, true, address(c.hook));
-        emit IGemelHook.FillSkipped(buyId, 2, reason);
+        emit IGemelHook.FillSkipped(buyId, 1, reason);
         vm.expectEmit(true, true, false, true, address(c.hook));
-        emit IGemelHook.FillSkipped(sellRefund, 2, reason);
+        emit IGemelHook.FillSkipped(sellFill, 1, reason);
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.SettlementApplied(1, 0, 1, 2);
+        assertTrue(_settle(1, fills));
+
+        assertEq(c.hook.orders(buyId).status, c.hook.STATUS_PENDING());
+        assertEq(c.hook.orders(sellRefund).status, c.hook.STATUS_REFUNDED());
+        assertEq(c.hook.orders(sellFill).status, c.hook.STATUS_PENDING());
+        assertEq(c.gEth.balanceOf(bob), 0.1e18);
+        assertEq(c.hook.custody(Asset.Base), 0.1e18);
+        assertEq(c.hook.custody(Asset.Quote), quote);
+        assertEq(c.gEth.balanceOf(alice), 0);
+        assertEq(c.usdc.balanceOf(alice) + c.usdc.balanceOf(bob), 0);
+        _assertCovered(c);
+    }
+
+    function test_settle_crossedBatch_fundsFillsFromItsOwnInputs() public {
+        // No free inventory at all: every payout must come from the other side of the batch.
+        _drainFreeCustody();
+        uint64 resting = _buy(makeAddr("carol"), 3_000e6, 100e18, T0 + 3_000);
+        uint64 buyId = _buy(alice, 2_000e6, 0.9e18, 0);
+        uint64 sellId = _sell(bob, 1e18, 1_900e6, 0);
+
+        Fill[] memory fills = new Fill[](2);
+        fills[0] = Fill(sellId, 2_000e6, false);
+        fills[1] = Fill(buyId, 1e18, false);
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.SettlementApplied(1, 2, 0, 0);
+        assertTrue(_settle(1, fills));
+
+        assertEq(c.usdc.balanceOf(bob), 2_000e6);
+        assertEq(c.gEth.balanceOf(alice), 1e18);
+        assertEq(c.hook.orders(sellId).status, c.hook.STATUS_FILLED());
+        assertEq(c.hook.orders(buyId).status, c.hook.STATUS_FILLED());
+
+        // The order outside the batch keeps its escrow.
+        assertEq(c.hook.custody(Asset.Quote), 3_000e6);
+        assertEq(c.hook.owed(Asset.Quote), 3_000e6);
+        assertEq(c.hook.orders(resting).status, c.hook.STATUS_PENDING());
+        _assertCovered(c);
+    }
+
+    function test_settle_reclaimedCounterparty_neverSpendsAnotherOrdersInput() public {
+        // The pool holds 1 gETH / 2,500 USDC here, and a limit buy rests with 3,000 USDC escrowed.
+        assertTrue(
+            _deliver(c, abi.encodeCall(IGemelHook.payLp, (address(0), 99, lp, SEED_BASE - 1e18, SEED_QUOTE - 2_500e6)))
+        );
+        address carol = makeAddr("carol");
+        uint64 resting = _buy(carol, 3_000e6, 100e18, T0 + 3_000);
+
+        // A sell and a buy cross; the settlement is lost, and the buyer reclaims before it is sent again.
+        uint64 sellId = _sell(bob, 2e18, 0, 0);
+        uint64 buyId = _buy(alice, 5_000e6, 0, 0);
+        vm.warp(T0 + 420);
+        c.hook.reclaim(buyId);
+
+        // The resend cannot pay the seller from the resting order's USDC: free custody is only 2,500.
+        Fill[] memory fills = new Fill[](2);
+        fills[0] = Fill(sellId, 5_000e6, false);
+        fills[1] = Fill(buyId, 2e18, false);
         vm.expectEmit(true, true, false, true, address(c.hook));
-        emit IGemelHook.FillSkipped(sellFill, 2, reason);
+        emit IGemelHook.FillSkipped(sellId, 1, uint8(SkipReason.InsufficientCustody));
+        vm.expectEmit(true, true, false, true, address(c.hook));
+        emit IGemelHook.FillSkipped(buyId, 1, uint8(SkipReason.NotPending));
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.SettlementApplied(1, 0, 0, 2);
+        assertTrue(_settle(1, fills));
+
+        assertEq(c.usdc.balanceOf(bob), 0);
+        assertEq(c.hook.orders(sellId).status, c.hook.STATUS_PENDING());
+        assertEq(c.hook.custody(Asset.Quote), 2_500e6 + 3_000e6);
+        _assertCovered(c);
+
+        // Both pending orders still get their whole input back.
+        assertTrue(_settle(2, _one(sellId, 0, true)));
+        assertEq(c.gEth.balanceOf(bob), 2e18);
+        vm.warp(c.hook.reclaimAt(resting));
+        c.hook.reclaim(resting);
+        assertEq(c.usdc.balanceOf(carol), 3_000e6);
+        assertEq(c.hook.owed(Asset.Quote), 0);
+    }
+
+    function test_settle_unbalancedCross_spendsNoSkippedOrdersInput() public {
+        _drainFreeCustody();
+        uint64 sellId = _sell(bob, 1e18, 0, 0);
+        uint64 buyA = _buy(alice, 1_000e6, 0, 0);
+        uint64 buyB = _buy(makeAddr("dave"), 1_000e6, 0, 0);
+
+        // The sell is paid by both buys' USDC, but the sell's gETH covers only one buy. Paying in order would
+        // hand the seller the USDC of a buy that is then skipped; no subset balances, so nothing is paid.
+        Fill[] memory fills = new Fill[](3);
+        fills[0] = Fill(sellId, 2_000e6, false);
+        fills[1] = Fill(buyA, 0.5e18, false);
+        fills[2] = Fill(buyB, 0.6e18, false);
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.SettlementApplied(1, 0, 0, 3);
+        assertTrue(_settle(1, fills));
+
+        assertEq(c.usdc.balanceOf(bob), 0);
+        assertEq(c.gEth.balanceOf(alice), 0);
+        _assertCovered(c);
+
+        // Without the buy that does not fit, the rest of the cross balances and settles.
+        Fill[] memory again = new Fill[](2);
+        again[0] = Fill(sellId, 1_000e6, false);
+        again[1] = Fill(buyA, 1e18, false);
+        vm.expectEmit(true, false, false, true, address(c.hook));
+        emit IGemelHook.SettlementApplied(2, 2, 0, 0);
+        assertTrue(_settle(2, again));
+        _assertCovered(c);
+        assertEq(c.hook.custody(Asset.Quote), 1_000e6);
+        assertEq(c.hook.owed(Asset.Quote), 1_000e6);
+    }
+
+    function test_settle_itemsThatCannotFill_lendNoInput() public {
+        _drainFreeCustody();
+        uint64 resting = _buy(makeAddr("carol"), 3_000e6, 100e18, T0 + 3_000);
+        uint64 buyId = _buy(alice, 1_000e6, 0.6e18, 0);
+        // Enough gETH for the buy twice over: only USDC can hold the sell back.
+        uint64 sellId = _sell(bob, 2e18, 0, 0);
+
+        // Below its limit, the buy will not fill, so its USDC cannot pay the seller.
+        Fill[] memory fills = new Fill[](2);
+        fills[0] = Fill(buyId, 0.5e18, false);
+        fills[1] = Fill(sellId, 1_000e6, false);
+        vm.expectEmit(true, true, false, true, address(c.hook));
+        emit IGemelHook.FillSkipped(buyId, 1, uint8(SkipReason.BelowMinOut));
+        vm.expectEmit(true, true, false, true, address(c.hook));
+        emit IGemelHook.FillSkipped(sellId, 1, uint8(SkipReason.InsufficientCustody));
+        assertTrue(_settle(1, fills));
+        _assertCovered(c);
+
+        // Named twice, the buy's USDC still counts once: it cannot pay for a sell twice its size.
+        fills = new Fill[](3);
+        fills[0] = Fill(buyId, 0.6e18, false);
+        fills[1] = Fill(buyId, 0.6e18, false);
+        fills[2] = Fill(sellId, 2_000e6, false);
         vm.expectEmit(true, false, false, true, address(c.hook));
         emit IGemelHook.SettlementApplied(2, 0, 0, 3);
         assertTrue(_settle(2, fills));
 
-        assertEq(c.hook.orders(buyId).status, c.hook.STATUS_PENDING());
-        assertEq(c.hook.orders(sellRefund).status, c.hook.STATUS_PENDING());
-        assertEq(c.hook.orders(sellFill).status, c.hook.STATUS_PENDING());
-        assertEq(c.hook.custody(Asset.Base), 0.05e18);
-        assertEq(c.hook.custody(Asset.Quote), quote);
+        assertEq(c.usdc.balanceOf(bob), 0);
         assertEq(c.gEth.balanceOf(alice), 0);
-        assertEq(c.gEth.balanceOf(bob), 0.15e18);
-        assertEq(c.usdc.balanceOf(alice) + c.usdc.balanceOf(bob), 0);
+        assertEq(c.hook.orders(buyId).status, c.hook.STATUS_PENDING());
+        assertEq(c.hook.orders(sellId).status, c.hook.STATUS_PENDING());
+        assertEq(c.hook.orders(resting).status, c.hook.STATUS_PENDING());
+        assertEq(c.hook.custody(Asset.Quote), 4_000e6);
+        _assertCovered(c);
     }
 
     function test_owed_followsOrderLifecycle() public {
@@ -1095,6 +1226,19 @@ contract GemelHookCallbacksTest is GemelFixture {
     function _assertBacked(GemelChain memory chain) internal view {
         assertEq(chain.gEth.balanceOf(address(chain.manager)), chain.hook.custody(Asset.Base));
         assertEq(chain.usdc.balanceOf(address(chain.manager)), chain.hook.custody(Asset.Quote));
+    }
+
+    /// @dev Pays every free unit of both assets out to the LP, leaving only order escrow in custody.
+    function _drainFreeCustody() internal {
+        assertTrue(_deliver(c, abi.encodeCall(IGemelHook.payLp, (address(0), 99, lp, SEED_BASE, SEED_QUOTE))));
+        assertEq(c.hook.custody(Asset.Base), c.hook.owed(Asset.Base));
+        assertEq(c.hook.custody(Asset.Quote), c.hook.owed(Asset.Quote));
+    }
+
+    /// @dev Every pending order's input is still in custody.
+    function _assertCovered(GemelChain memory chain) internal view {
+        assertGe(chain.hook.custody(Asset.Base), chain.hook.owed(Asset.Base), "gETH owed back is not covered");
+        assertGe(chain.hook.custody(Asset.Quote), chain.hook.owed(Asset.Quote), "USDC owed back is not covered");
     }
 
     /// @dev Marks everything a settlement touches as cold, as in a fresh transaction.
