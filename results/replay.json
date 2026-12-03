@@ -1,7 +1,7 @@
 {
   "schema": "gemel.replay/1",
-  "generatedAt": "2026-12-03T06:57:57.912Z",
-  "gitSha": "2fc528e10ae7126f3fffe38a662d918c4376e4da",
+  "generatedAt": "2026-12-03T07:05:47.879Z",
+  "gitSha": "f79bda2703401ddb224e6acb40cf43d63a44a329",
   "inputs": {
     "tape": "data/tape-20261202T22Z.json",
     "tapeSha256": "00e0fdfaeeb106058c63dd4228520dc186676af687be2023cb41eca25b7d9c38",
@@ -24,8 +24,9 @@
       }
     },
     "realGap": "results/real-gap.json",
-    "sourcesSha256": "daae4338aa7b4204ea9e484c8f4780554d66673b267ae76da40af8c94d4cbfe2",
-    "gitShaMeaning": "repository HEAD when this file was generated; sourcesSha256 pins the contracts, the replay harness and the scorer that produced it"
+    "sourcesSha256": "797888c87ca62abf0aa57e0105467c01565b9f77f8f6544388d53d21628f769c",
+    "gitDirty": true,
+    "gitShaMeaning": "repository HEAD when this file was generated. A results file is committed together with the code change that produced it, so gitSha is that commit's parent and gitDirty says the replay sources differed from it; sourcesSha256 pins the exact contracts, replay harness and scorer that produced the file (recompute it from any checkout to verify)."
   },
   "window": {
     "fromSec": 1796238000,
@@ -181,6 +182,12 @@
           "p90": 30.536035945561316
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 30.332572807759973,
+        "median": 30.110310406363805,
+        "p90": 30.212671592311224
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -241,6 +248,12 @@
           "median": 30.14642895000419,
           "p90": 30.398934655137655
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 30.237166155830906,
+        "median": 30.10834939046969,
+        "p90": 30.208222489608083
       },
       "traderCostBps": {
         "gemel": {
@@ -303,6 +316,12 @@
           "p90": 5.484623430145774
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 5.2919461983989935,
+        "median": 5.03688118774992,
+        "p90": 5.1487286943565636
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -363,6 +382,12 @@
           "median": 5.07971965832521,
           "p90": 5.342862212990519
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 5.19626447784625,
+        "median": 5.054745067560873,
+        "p90": 5.148498841647697
       },
       "traderCostBps": {
         "gemel": {
@@ -425,6 +450,12 @@
           "p90": 32.1576007170723
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 31.322295562478896,
+        "median": 30.19177114225169,
+        "p90": 30.711264212633704
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -485,6 +516,12 @@
           "median": 30.392419551806825,
           "p90": 31.53899008762373
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 30.90045495245645,
+        "median": 30.25756160896398,
+        "p90": 30.69407489507481
       },
       "traderCostBps": {
         "gemel": {
@@ -547,6 +584,12 @@
           "p90": 7.141882864067918
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 6.2847764603456,
+        "median": 5.139303052175137,
+        "p90": 5.649199027695673
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -607,6 +650,12 @@
           "median": 5.338076782706036,
           "p90": 6.500134170627893
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 5.8613136882753745,
+        "median": 5.22880298759576,
+        "p90": 5.646989642938083
       },
       "traderCostBps": {
         "gemel": {
@@ -669,6 +718,12 @@
           "p90": 51.276047014654075
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 42.712879686372766,
+        "median": 31.40963219776083,
+        "p90": 36.65738856517464
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -729,6 +784,12 @@
           "median": 33.40094350534506,
           "p90": 45.15531703216546
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 38.542556519733786,
+        "median": 32.25999394685708,
+        "p90": 36.41658336821774
       },
       "traderCostBps": {
         "gemel": {
@@ -791,6 +852,12 @@
           "p90": 26.23375820169006
         }
       },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 17.711661919281603,
+        "median": 6.384381870855327,
+        "p90": 11.677848766070031
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -851,6 +918,12 @@
           "median": 8.375831056066652,
           "p90": 20.211543311466688
         }
+      },
+      "controlCostVsPreTradeBps": {
+        "n": 2413,
+        "mean": 13.52235708952892,
+        "median": 7.221220053352795,
+        "p90": 11.336334845501561
       },
       "traderCostBps": {
         "gemel": {
@@ -1061,7 +1134,7 @@
     }
   ],
   "claims": {
-    "traderCost": "Same 0.30% fee, replayed on the contracts: against each venue's own price at the start of the second, Gemel cost traders 29.63 bps and two pools split 85/15 like the real ones 30.31 bps (volume-weighted mean, first-swap depth); Gemel was cheaper by 0.68 / 0.81 / 2.39 bps at the 3 depth levels (first-swap, median, median-tenth). The difference comes from netting opposite flow inside a batch (2.1% of Gemel's volume was matched) and, as depth thins, from every order meeting the whole pool instead of its own chain's share of it. The control did better on 9 of the 42 statistics compared at 0.30%, the largest: p90 cost vs reference at first-swap depth, even split: control 80.41 vs Gemel 87.84 bps; median cost vs reference at median depth, even split: control 22.37 vs Gemel 27.12 bps; LP P&L vs hold at median-tenth depth, even split: control 9.823 vs Gemel 7.476 bps; p90 cost vs reference at median-tenth depth, depth split: control 747.17 vs Gemel 748.39 bps. Fee caveat: today's real Base and Unichain WETH/USDC pools charge 0.05%; on fees alone a trader there pays ~24.36 bps less than on Gemel at 0.30% (replayed 0.05% control 5.27 bps; Gemel at 0.05%, MODELED with the exact clearing formula, 5.12 bps).",
+    "traderCost": "Same 0.30% fee, replayed on the contracts: against each venue's own price at the start of the second, Gemel cost traders 29.63 bps and two pools split 85/15 like the real ones 30.31 bps (volume-weighted mean, first-swap depth). Gemel was cheaper by 0.68 bps at the first-swap level and 0.81 bps at the median level. At the median-tenth level the edge is definition-sensitive: 2.39 bps against the start-of-second price, -0.82 bps against each control trade's own pre-trade price. The difference comes from netting opposite flow inside a batch (2.1% of Gemel's volume was matched) and, as depth thins, from every order meeting the whole pool instead of its own chain's share of it. At the real pools' 0.05% tier the same-fee edge (control minus Gemel, start-of-second price) is 0.15 / 0.28 / 1.86 bps (first-swap / median / median-tenth depth; 5.12 vs 5.27 bps at first-swap) and 0.07 / -0.04 / -1.36 bps against each control trade's own pre-trade price, so it holds under both definitions only at the first-swap level; Gemel's side is MODELED with the exact clearing formula, not replayed on the contracts. The control did better on 9 of the 42 statistics compared at 0.30%, the largest: p90 cost vs reference at first-swap depth, even split: control 80.41 vs Gemel 87.84 bps; median cost vs reference at median depth, even split: control 22.37 vs Gemel 27.12 bps; LP P&L vs hold at median-tenth depth, even split: control 9.823 vs Gemel 7.476 bps; p90 cost vs reference at median-tenth depth, depth split: control 747.17 vs Gemel 748.39 bps. Fee caveat: today's real Base and Unichain WETH/USDC pools charge 0.05%; on fees alone a trader there pays ~24.36 bps less than on Gemel at 0.30% (replayed 0.05% control 5.27 bps). Nothing here says Gemel at 0.30% is cheaper than today's real pools.",
     "lp": "Gemel LPs earned slightly less: 0.116 vs 0.119 bps against holding over the three hours (first-swap depth, 0.30%, 85/15 control). What traders save on netted flow is fee LPs don't collect: 0.73 USDC at replay scale (0.003 bps of the pool). Across depths at 0.30%: Gemel 0.116 / 0.530 / 7.476 vs control 0.119 / 0.542 / 7.660 bps.",
     "gap": "Gemel quotes one price on both chains by construction. The control pools, arbitraged only against each other, averaged 1.33 / 5.89 / 26.28 bps apart split 85/15 and 19.62 / 39.60 / 42.85 bps split evenly (0.30%; first-swap / median / median-tenth depth); the real Base and Unichain pools (0.05%, real arbitrage) were 0.83 bps apart over the same window. The control's gap comes from this setup (no outside arbitrage, a 0.30% band) and is context, not a measured win.",
     "arbitrage": "The cross-chain arbitrageur took 0.000 / 0.000 / 0.009 bps of control TVL over the three hours split 85/15, and 0.000 / 0.004 / 0.838 bps split evenly (0.30%; first-swap / median / median-tenth depth). Gemel has no cross-chain gap to take.",
@@ -1069,6 +1142,7 @@
   },
   "definitions": {
     "costVsOwnMid": "Headline trader cost: each fill against its own venue's price at the start of the second it was placed in (Gemel: pool price before that second's batch; control: the chain's pool price before that second's first trade), signed against the trader, bps; volume-weighted mean, median and p90 over the orders Gemel filled.",
+    "controlCostVsPreTrade": "Sensitivity only: the control's fills against each trade's own pre-trade pool price (later trades of a second are not charged for earlier ones). A same-fee edge is stated as Gemel's only where this and the start-of-second definition agree; elsewhere it is marked definition-sensitive.",
     "costVsReference": "Footnote: the same fills against the Binance ETHUSDT 1 s close of the placement second. Neither venue is arbitraged against the outside market in the replay, so this mostly measures each venue drifting from the reference (plus the USDT/USDC basis), not execution quality.",
     "depth": "Each source pool's in-range liquidity as full-range-equivalent virtual reserves (x = L·2^96/√P, y = L·√P/2^96), summed and scaled down 100x with the trades. Gemel holds all of it in one pool.",
     "split": "How a control's depth is divided between its Base and Unichain pools: even (50/50), or depth (in proportion to the real pools' median in-range depth on each chain). Gemel's custody sits half on each chain; one curve prices both, so its split does not move its price.",

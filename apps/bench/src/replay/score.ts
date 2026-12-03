@@ -259,6 +259,8 @@ export function cowOf(run: GemelRun, tvlUsd: number): ReplayCow {
 
 export interface Comparison {
   costVsOwnMid: { gemel: CostStats; control: CostStats };
+  /** The control against each trade's own pre-trade pool price (the per-trade definition). */
+  controlVsPreTrade: CostStats;
   vsRef: { gemel: CostStats; control: CostStats };
   byChain: { gemel: CostStats; control: CostStats }[];
   waits: number[];
@@ -282,6 +284,7 @@ export function compare(ledger: Ledger, run: GemelRun, v: number, prices: Prices
   const mk = () => ({ gemel: [] as Row[], control: [] as Row[] });
   const vsRef = mk();
   const vsMid = mk();
+  const preTrade: Row[] = [];
   const byChain = [mk(), mk()];
   const waits: number[] = [];
   ledger.orders.forEach((o: Order, i) => {
@@ -299,6 +302,7 @@ export function compare(ledger: Ledger, run: GemelRun, v: number, prices: Prices
     byChain[o.chain].control.push(c);
     vsMid.gemel.push({ cost: costBps(o.side, gExec, run.midAt(o.placedSec)), w });
     vsMid.control.push({ cost: costBps(o.side, cExec, startMid.get(`${o.placedSec}:${o.chain}`)!), w });
+    preTrade.push({ cost: costBps(o.side, cExec, priceOfSqrt(BigInt(o.control.preSqrtPriceX96[v]))), w });
     waits.push((o.gemel.filledSec as number) - o.placedSec);
   });
   const stats = (x: { gemel: Row[]; control: Row[] }) => ({ gemel: costStats(x.gemel), control: costStats(x.control) });
@@ -325,6 +329,7 @@ export function compare(ledger: Ledger, run: GemelRun, v: number, prices: Prices
   const g = gapOf(ledger, v);
   return {
     costVsOwnMid: stats(vsMid),
+    controlVsPreTrade: costStats(preTrade),
     vsRef: stats(vsRef),
     byChain: byChain.map(stats),
     waits,
@@ -374,6 +379,7 @@ export function scenariosOf(
         gemelSource: run.source,
         control: { label: ledger.controls[v].label, split, baseShare: shares.get(ledger.controls[v].label)!, feePips: fee },
         costVsOwnMidBps: c.costVsOwnMid,
+        controlCostVsPreTradeBps: c.controlVsPreTrade,
         traderCostBps: c.vsRef,
         lp: c.lp,
         gap: c.gap,
@@ -495,6 +501,40 @@ function pick(rows: readonly ReplayScenario[], depth: string, feePips: number, s
   return rows.find((r) => r.depth === depth && r.feePips === feePips && r.control.split === split);
 }
 
+/** Same-fee edge, control minus Gemel, both against the start-of-second price; positive: Gemel cheaper. */
+const edgeOf = (r: ReplayScenario) => r.costVsOwnMidBps.control.mean - r.costVsOwnMidBps.gemel.mean;
+/** The same edge with the control priced from each trade's own pre-trade price instead. */
+const edgePreTradeOf = (r: ReplayScenario) => r.controlCostVsPreTradeBps.mean - r.costVsOwnMidBps.gemel.mean;
+/** The depth levels where both definitions put Gemel ahead, in words. */
+const tierRobust = (rows: readonly ReplayScenario[]) => {
+  const d = rows.filter((r) => edgeOf(r) > 0 && edgePreTradeOf(r) > 0).map((r) => r.depth);
+  return d.length ? `${d.join(' and ')} level${d.length > 1 ? 's' : ''}` : 'no level';
+};
+
+/**
+ * The same-fee edges in words: a level counts as a Gemel edge only when both mid definitions agree; a level where
+ * they disagree is reported as definition-sensitive with both numbers, and one where both favour the control as such.
+ */
+export function sameFeeEdges(rows: readonly ReplayScenario[]): string {
+  const robust = rows.filter((r) => edgeOf(r) > 0 && edgePreTradeOf(r) > 0);
+  const control = rows.filter((r) => edgeOf(r) <= 0 && edgePreTradeOf(r) <= 0);
+  const sensitive = rows.filter((r) => !robust.includes(r) && !control.includes(r));
+  const parts: string[] = [];
+  if (robust.length) {
+    parts.push(`Gemel was cheaper by ${robust.map((r) => `${f2(edgeOf(r))} bps at the ${r.depth} level`).join(' and ')}.`);
+  }
+  for (const r of sensitive) {
+    parts.push(
+      `At the ${r.depth} level the edge is definition-sensitive: ${f2(edgeOf(r))} bps against the start-of-second ` +
+        `price, ${f2(edgePreTradeOf(r))} bps against each control trade's own pre-trade price.`,
+    );
+  }
+  for (const r of control) {
+    parts.push(`At the ${r.depth} level the control was cheaper: ${f2(-edgeOf(r))} bps against the start-of-second price.`);
+  }
+  return parts.join(' ');
+}
+
 /** The result in words. Every number comes from the scenarios above. */
 function claims(
   s: ScoreInput,
@@ -507,13 +547,18 @@ function claims(
   const at = (fee: number, split: ReplaySplit) => depths.map((d) => pick(rows, d, fee, split)).filter((r): r is ReplayScenario => !!r);
   const sameFee = at(3000, 'depth');
   const share = Math.round(h.control.baseShare * 100);
-  const edge = (r: ReplayScenario) => r.costVsOwnMidBps.control.mean - r.costVsOwnMidBps.gemel.mean;
   const realFee = pick(rows, h.depth, 500, h.control.split);
   const feeGap = realFee ? h.costVsOwnMidBps.gemel.mean - realFee.costVsOwnMidBps.control.mean : NaN;
-  const edges = sameFee.map(edge);
-  const edgeText = edges.every((e) => e > 0)
-    ? `Gemel was cheaper by ${edges.map(f2).join(' / ')} bps at the ${depths.length} depth levels (${depths.join(', ')})`
-    : `control minus Gemel was ${edges.map(f2).join(' / ')} bps at the ${depths.length} depth levels (${depths.join(', ')}; negative: the control was cheaper)`;
+  const edgeText = sameFeeEdges(sameFee);
+  const tier5 = at(500, h.control.split);
+  const tier5Text = tier5.length
+    ? `At the real pools' 0.05% tier the same-fee edge (control minus Gemel, start-of-second price) is ` +
+      `${tier5.map((r) => f2(edgeOf(r))).join(' / ')} bps (${tier5.map((r) => r.depth).join(' / ')} depth; ` +
+      `${realFee ? `${f2(realFee.costVsOwnMidBps.gemel.mean)} vs ${f2(realFee.costVsOwnMidBps.control.mean)} bps at ${h.depth}` : ''}) ` +
+      `and ${tier5.map((r) => f2(edgePreTradeOf(r))).join(' / ')} bps against each control trade's own pre-trade price, ` +
+      `so it holds under both definitions only at the ${tierRobust(tier5)}; Gemel's side is MODELED with the exact ` +
+      `clearing formula, not replayed on the contracts.`
+    : '';
   const at30 = wins.filter((w) => w.feePips === 3000);
   const compared = rows.filter((r) => r.feePips === 3000).length * 7;
   const examples = [...at30]
@@ -527,14 +572,14 @@ function claims(
   const traderCost =
     `Same 0.30% fee, replayed on the contracts: against each venue's own price at the start of the second, Gemel ` +
     `cost traders ${f2(h.costVsOwnMidBps.gemel.mean)} bps and two pools split ${share}/${100 - share} like the real ones ` +
-    `${f2(h.costVsOwnMidBps.control.mean)} bps (volume-weighted mean, ${h.depth} depth); ${edgeText}. The difference ` +
+    `${f2(h.costVsOwnMidBps.control.mean)} bps (volume-weighted mean, ${h.depth} depth). ${edgeText} The difference ` +
     `comes from netting opposite flow inside a batch (${pct(h.cow.matchedVolumeShare)}% of Gemel's volume was matched) ` +
-    `and, as depth thins, from every order meeting the whole pool instead of its own chain's share of it. ` +
+    `and, as depth thins, from every order meeting the whole pool instead of its own chain's share of it. ${tier5Text} ` +
     `The control did better on ${at30.length} of the ${compared} statistics compared at 0.30%${examples ? `, the largest: ${examples}` : ''}. ` +
     `Fee caveat: today's real Base and Unichain WETH/USDC pools charge 0.05%; on fees alone a trader there pays ` +
     `~${f2(feeGap)} bps less than on Gemel at 0.30% (replayed 0.05% control ` +
-    `${realFee ? f2(realFee.costVsOwnMidBps.control.mean) : 'n/a'} bps; Gemel at 0.05%, MODELED with the exact clearing ` +
-    `formula, ${realFee ? f2(realFee.costVsOwnMidBps.gemel.mean) : 'n/a'} bps).`;
+    `${realFee ? f2(realFee.costVsOwnMidBps.control.mean) : 'n/a'} bps). Nothing here says Gemel at 0.30% is cheaper ` +
+    `than today's real pools.`;
   const lpLess = h.lp.gemelPnlVsHoldBps < h.lp.controlPnlVsHoldBps;
   const lp =
     `${lpLess ? 'Gemel LPs earned slightly less' : 'Gemel LPs earned more'}: ${h.lp.gemelPnlVsHoldBps.toFixed(3)} vs ` +
@@ -568,6 +613,10 @@ function definitions(scaleDiv: number): Record<string, string> {
       "Headline trader cost: each fill against its own venue's price at the start of the second it was placed in " +
       "(Gemel: pool price before that second's batch; control: the chain's pool price before that second's first " +
       'trade), signed against the trader, bps; volume-weighted mean, median and p90 over the orders Gemel filled.',
+    controlCostVsPreTrade:
+      "Sensitivity only: the control's fills against each trade's own pre-trade pool price (later trades of a second " +
+      "are not charged for earlier ones). A same-fee edge is stated as Gemel's only where this and the start-of-second " +
+      'definition agree; elsewhere it is marked definition-sensitive.',
     costVsReference:
       'Footnote: the same fills against the Binance ETHUSDT 1 s close of the placement second. Neither venue is ' +
       'arbitraged against the outside market in the replay, so this mostly measures each venue drifting from the ' +
@@ -655,7 +704,12 @@ export function main(root = repoRoot()): ReplayResult {
   if (existsSync(realGapPath)) realGapBps = RealGapResult.parse(JSON.parse(readFileSync(realGapPath, 'utf8'))).twGapBps;
 
   let gitSha = 'unknown';
-  try { gitSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim(); } catch { /* not a checkout */ }
+  let gitDirty: boolean | null = null;
+  try {
+    gitSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+    const paths = ['contracts/src', 'contracts/test/replay', 'contracts/test/utils', 'contracts/foundry.toml', 'apps/bench/src/replay', 'packages/sdk/src'];
+    gitDirty = execFileSync('git', ['status', '--porcelain', '--', ...paths], { cwd: root }).toString().trim() !== '';
+  } catch { /* not a checkout */ }
   const out = score({
     ledgers,
     prices,
@@ -674,8 +728,12 @@ export function main(root = repoRoot()): ReplayResult {
       ledgers: ledgerFiles,
       realGap: realGapBps === undefined ? null : 'results/real-gap.json',
       sourcesSha256: sourcesSha256(root),
+      gitDirty,
       gitShaMeaning:
-        'repository HEAD when this file was generated; sourcesSha256 pins the contracts, the replay harness and the scorer that produced it',
+        'repository HEAD when this file was generated. A results file is committed together with the code change that ' +
+        'produced it, so gitSha is that commit\'s parent and gitDirty says the replay sources differed from it; ' +
+        'sourcesSha256 pins the exact contracts, replay harness and scorer that produced the file (recompute it from ' +
+        'any checkout to verify).',
     },
   });
   writeFileSync(join(root, 'results', 'replay.json'), JSON.stringify(out, null, 2) + '\n');

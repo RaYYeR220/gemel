@@ -361,6 +361,13 @@ describe('replay result', () => {
     for (const s of r.scenarios) expect(s.gemelSource).toBe(s.feePips === 3000 ? 'contracts' : 'modeled');
     expect(Object.keys(r.claims).sort()).toEqual(['arbitrage', 'gap', 'latency', 'lp', 'traderCost']);
     expect(r.claims.traderCost).toMatch(/MODELED/);
+    expect(r.claims.traderCost).toMatch(/Nothing here says Gemel at 0.30% is cheaper than today's real pools/);
+    // A level counts as Gemel's edge in the claim only where both mid definitions agree.
+    for (const s of r.scenarios.filter((x) => x.feePips === 3000 && x.control.split === 'depth')) {
+      const start = s.costVsOwnMidBps.control.mean - s.costVsOwnMidBps.gemel.mean;
+      const perTrade = s.controlCostVsPreTradeBps.mean - s.costVsOwnMidBps.gemel.mean;
+      if (Math.sign(start) !== Math.sign(perTrade)) expect(r.claims.traderCost).toContain(`At the ${s.depth} level the edge is definition-sensitive`);
+    }
     expect(r.controlWins.length).toBeGreaterThan(0);
   });
 });

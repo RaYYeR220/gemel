@@ -381,6 +381,8 @@ export const ReplayScenario = z.object({
   gemelSource: z.enum(['contracts', 'modeled']),
   control: ControlRef,
   costVsOwnMidBps: VenueCosts,
+  /** The control against each trade's own pre-trade pool price: the per-trade definition, for sensitivity. */
+  controlCostVsPreTradeBps: CostStats,
   traderCostBps: VenueCosts,
   lp: ReplayLp,
   gap: ReplayGap,
