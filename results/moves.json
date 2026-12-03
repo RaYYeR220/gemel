@@ -24,7 +24,7 @@
       "unichainSend": "https://sepolia.unichain.org",
       "lasna": "https://lasna-rpc.rnk.dev"
     },
-    "patchedFrom": "the recorded run; no orders were sent"
+    "regeneratedFrom": "rewritten from the recorded run; no transactions sent"
   },
   "instance": "main",
   "policy": {

@@ -506,7 +506,7 @@ export async function main(): Promise<number> {
       poolSwapTest: { base: POOL_SWAP_TEST.base, unichain: POOL_SWAP_TEST.unichain },
       rpc: Object.fromEntries(CHAIN_KEYS.flatMap((c) => [[c, origin(readRpcUrl(c))], [`${c}Send`, origin(sendRpcUrl(c))]])),
       script: 'apps/bench/src/safety.ts',
-      ...(patch ? { patchedFrom: 'the recorded controls; no transactions were sent' } : {}),
+      ...(patch ? { regeneratedFrom: 'rewritten from the recorded run; no transactions sent' } : {}),
     },
     forge,
     live,
