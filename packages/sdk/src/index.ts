@@ -4,3 +4,6 @@ export * from './chains.ts';
 export * from './constants.ts';
 export * from './deployments.ts';
 export * from './abi/index.ts';
+export * from './math/fullMath.ts';
+export * from './math/batchMath.ts';
+export * from './quote.ts';

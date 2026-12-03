@@ -8,5 +8,10 @@ optimizer = true
 optimizer_runs = 200
 # Every test call runs as its own transaction, as the gas tests assume.
 isolate = true
-fs_permissions = [{ access = "read", path = "./out" }]
+fs_permissions = [
+    { access = "read", path = "./out" },
+    { access = "read-write", path = "../packages/sdk/test/fixtures" },
+    { access = "read-write", path = "../results" },
+    { access = "read", path = "../data" },
+]
 ignored_warnings_from = ["lib"]
