@@ -3,6 +3,7 @@ import {
   createWalletClient,
   encodeFunctionData,
   http,
+  keccak256,
   toHex,
   type Address,
   type Hex,
@@ -70,8 +71,19 @@ export interface GemelWriter {
   signSwap(p: SwapParams, nonce: number): Promise<Hex>;
   /** `p` with its minimum fill decided: as given, or from a quote at the clearing contract's current reserves. */
   resolveMinOut(p: SwapParams): Promise<ResolvedSwap>;
-  /** Sends a signed swap and waits for the hook to take it. */
+  /** Sends a signed swap and waits for the hook to take it: `broadcast`, then `placedBy`. */
   sendSigned(chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder>;
+  /**
+   * Hands a signed transaction to the chain's send endpoint and returns its hash without waiting for a receipt. An
+   * endpoint that already holds the same transaction counts as accepted.
+   */
+  broadcast(chain: ChainKey, raw: Hex): Promise<Hex>;
+  /** Waits for a broadcast swap's receipt and reads the order the hook took. */
+  placedBy(chain: ChainKey, txHash: Hex, sentAtMs: number): Promise<PlacedOrder>;
+  /** The signer's next nonce on `chain`, counting transactions the send endpoint holds as pending. */
+  pendingNonce(chain: ChainKey): Promise<number>;
+  /** What the signer holds on `chain`, raw: ETH for gas, and the pool's two tokens. */
+  holdings(chain: ChainKey): Promise<Holdings>;
   swap(p: SwapParams): Promise<PlacedOrder>;
   /** Sends whatever approvals the chain's swap route still lacks for USDC and gETH; returns their hashes. */
   ensureApprovals(chain: ChainKey): Promise<Hex[]>;
@@ -79,6 +91,16 @@ export interface GemelWriter {
   requestWithdraw(chain: ChainKey, shares: bigint, minBase: bigint, minQuote: bigint): Promise<Hex>;
   reclaim(chain: ChainKey, orderId: bigint): Promise<Hex>;
 }
+
+/** A signer's balances on one chain, raw units (ETH and gETH 18 decimals, USDC 6). */
+export interface Holdings {
+  eth: bigint;
+  usdc: bigint;
+  gEth: bigint;
+}
+
+/** Send endpoints answer a resend of a transaction they hold with one of these; it is not a failure. */
+const ALREADY_KNOWN = /already known|known transaction|already imported/i;
 
 const POLL_MS: Record<ChainKey, number> = { base: 200, unichain: 500 };
 const RECEIPT_TIMEOUT_MS = 120_000;
@@ -182,10 +204,17 @@ export function createWriter(opts: WriterOptions): GemelWriter {
     });
   };
 
-  const sendSigned = async (chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder> => {
+  const broadcast = async (chain: ChainKey, raw: Hex): Promise<Hex> => {
+    try {
+      return await clients(chain).send.sendRawTransaction({ serializedTransaction: raw });
+    } catch (err) {
+      if (err instanceof Error && ALREADY_KNOWN.test(err.message)) return keccak256(raw);
+      throw err;
+    }
+  };
+
+  const placedBy = async (chain: ChainKey, txHash: Hex, sentAtMs: number): Promise<PlacedOrder> => {
     const { send } = clients(chain);
-    const sent = sentAtMs ?? now();
-    const txHash = await send.sendRawTransaction({ serializedTransaction: raw });
     const receipt = await send.waitForTransactionReceipt({ hash: txHash, pollingInterval: POLL_MS[chain], timeout: RECEIPT_TIMEOUT_MS });
     if (receipt.status !== 'success') throw new SwapReverted(chain, txHash);
     const placed = orderPlacedIn(dep().chains[chain].hook, receipt.logs);
@@ -198,8 +227,24 @@ export function createWriter(opts: WriterOptions): GemelWriter {
       blockNumber: receipt.blockNumber,
       originTsMs: t.ms,
       resolutionMs: t.resolutionMs,
-      sentAtMs: sent,
+      sentAtMs,
     };
+  };
+
+  const sendSigned = async (chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder> => {
+    const sent = sentAtMs ?? now();
+    return placedBy(chain, await broadcast(chain, raw), sent);
+  };
+
+  const pendingNonce = (chain: ChainKey) =>
+    clients(chain).send.getTransactionCount({ address: account.address, blockTag: 'pending' });
+
+  const holdings = async (chain: ChainKey): Promise<Holdings> => {
+    const { read } = clients(chain);
+    const c = dep().chains[chain];
+    const bal = (token: Address) => read.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
+    const [eth, usdc, gEth] = await Promise.all([read.getBalance({ address: account.address }), bal(c.usdc), bal(c.gEth)]);
+    return { eth, usdc, gEth };
   };
 
   return {
@@ -207,10 +252,14 @@ export function createWriter(opts: WriterOptions): GemelWriter {
     signSwap,
     resolveMinOut,
     sendSigned,
+    broadcast,
+    placedBy,
+    pendingNonce,
+    holdings,
 
     async swap(p) {
       validateSwap(p, nowSec());
-      const nonce = await clients(p.chain).send.getTransactionCount({ address: account.address, blockTag: 'pending' });
+      const nonce = await pendingNonce(p.chain);
       const raw = await signSwap(p, nonce);
       return sendSigned(p.chain, raw);
     },

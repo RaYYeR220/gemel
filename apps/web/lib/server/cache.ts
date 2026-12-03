@@ -117,6 +117,11 @@ export async function cached<T>(
   }
 }
 
+/** Drops `key`'s value, so the next read waits for a fresh one (used after a write changes what it holds). */
+export function forget(key: string): void {
+  store.delete(key);
+}
+
 /** Test hook: number of stored entries. */
 export const cacheSize = (): number => store.size;
 

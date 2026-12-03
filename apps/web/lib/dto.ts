@@ -1,5 +1,5 @@
 import { latencySample } from '@gemel/sdk';
-import type { BatchView, GemelStatus, MoveTrace, OrderTrace, Scoreboard } from '@gemel/sdk';
+import type { BatchView, ChainKey, GemelStatus, Hex, MoveTrace, OrderTrace, Scoreboard, Side } from '@gemel/sdk';
 
 /** A value as it crosses the wire: every bigint becomes a decimal string. */
 export type Serialized<T> = T extends bigint
@@ -44,3 +44,87 @@ export function batchDTO(b: BatchView): BatchDTO {
 }
 
 export const moveDTO = (m: MoveTrace): MoveTraceDTO => toDTO(m);
+
+/** The judge demo's five buttons, by route name. */
+export const DEMO_ACTIONS = ['swap-base', 'swap-unichain', 'burst', 'drain-base', 'control'] as const;
+export type DemoAction = (typeof DEMO_ACTIONS)[number];
+
+/** Why the demo signer refuses to send right now. */
+export type GuardReason = 'rc-balance' | 'rc-debt' | 'proxy-debt' | 'signer-funds' | 'paused' | 'stale';
+
+/** One order the demo signer placed: enough to follow it on `/api/order/<chain>/<orderId>`. */
+export interface DemoOrderDTO {
+  chain: ChainKey;
+  orderId: string;
+  txHash: Hex;
+  /** Block time of the origin block, ms. */
+  originTsMs: number;
+  side: Side;
+  /** Raw input: USDC (6 decimals) for a buy, gETH (18) for a sell. */
+  amountIn: string;
+}
+
+/** The same swap on the plain pools: the price gap it opens and what one arbitrage step takes from the LPs. */
+export interface ControlResultDTO {
+  swapTx: Hex;
+  gapBpsBefore: number;
+  gapBpsAfter: number;
+  arbTxs: Hex[];
+  /** The arbitrage profit, which the plain pools' LPs lose, in raw USDC. */
+  lpLossQuote: string;
+}
+
+export interface DemoResultDTO {
+  action: DemoAction;
+  orders: DemoOrderDTO[];
+  control?: ControlResultDTO;
+  note?: string;
+}
+
+/** A chain's free inventory of each asset, as the clearing contract books it (raw). */
+export interface CustodyDTO {
+  gEth: string;
+  usdc: string;
+}
+
+/** `drain-base` would cost more than the demo may spend: the state of Base's inventory instead. */
+export interface DrainRefusalDTO {
+  error: 'drain-over-cap' | 'drain-not-needed';
+  /** USDC the buy would take (raw), when sized. */
+  needUsdc?: string;
+  capUsdc: string;
+  signerUsdc: string;
+  custody: Record<ChainKey, CustodyDTO>;
+  /** Base's share of the pool's gETH inventory, in basis points; a move starts below `watermarkBps`. */
+  baseShareBps: number;
+  watermarkBps: number;
+  lastMove?: MoveTraceDTO;
+}
+
+/** One button's state: usable, or refused with its reason, plus what a click would send. */
+export interface DemoButtonDTO {
+  ok: boolean;
+  /** Why the button is off. */
+  reason?: GuardReason | 'not-configured' | 'not-deployed';
+  note?: string;
+  /** For the swaps: the side the signer's balances pick. */
+  side?: Side;
+  /** For the burst: which chain buys (the other sells). */
+  buyChain?: ChainKey;
+  /** For `drain-base`: the buy it would send now (raw USDC), when one would move inventory at all. */
+  needUsdc?: string;
+  /** For `drain-base`: a click answers with Base's inventory and the last move instead of sending. */
+  overCap?: boolean;
+  /** What stops the drain: the demo's cap, or the signer's own USDC on Base. */
+  limitedBy?: 'cap' | 'signer';
+  /** For `drain-base`: Base is already below the watermark, so a move is due without any buy. */
+  notNeeded?: boolean;
+}
+
+export interface DemoStatusDTO {
+  configured: boolean;
+  signer?: Hex;
+  buttons: Record<DemoAction, DemoButtonDTO>;
+  limits: { perMinute: number; perDay: number; dailyCap: number; ordersToday: number; capUsdc: string };
+  asOfMs: number;
+}

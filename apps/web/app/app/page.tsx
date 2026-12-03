@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import { RealGapResult, ReplayResult, loadDeployment } from '@gemel/sdk';
 import { AppView } from '@/components/app/AppView';
+import { DemoPanel } from '@/components/app/DemoPanel';
 import type { LatencyResult } from '@/components/app/LatencyPanel';
 import { ProofPanel, type ContractList, type ControlSlice } from '@/components/app/ProofPanel';
+import { demoConfig } from '@/lib/server/demo/limits';
 import { readResult, type ResultName } from '@/lib/server/results';
 
 export const metadata: Metadata = {
@@ -42,23 +44,14 @@ function contracts(): ContractList {
   }
 }
 
-const LREACT = 10n ** 18n;
-
-/** `DEMO_RC_FLOOR_LREACT` (whole or decimal lREACT, default 3) in wei. */
-function rcFloorWei(): string {
-  const raw = process.env.DEMO_RC_FLOOR_LREACT ?? '3';
-  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(raw.trim());
-  if (!m) return (3n * LREACT).toString();
-  return (BigInt(m[1]) * LREACT + BigInt((m[2] ?? '').padEnd(18, '0') || '0')).toString();
-}
-
 export default function AppPage() {
   const replay = ReplayResult.safeParse(result('replay'));
   const realGap = RealGapResult.safeParse(result('real-gap'));
   return (
     <AppView
       latency={result('latency') as LatencyResult | null}
-      rcFloorWei={rcFloorWei()}
+      rcFloorWei={demoConfig().rcFloorWei.toString()}
+      demo={<DemoPanel />}
       proof={
         <ProofPanel
           replay={replay.success ? replay.data : null}

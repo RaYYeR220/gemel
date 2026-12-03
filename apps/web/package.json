@@ -17,7 +17,8 @@
     "@gemel/sdk": "workspace:*",
     "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "viem": "^2.21.0"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
