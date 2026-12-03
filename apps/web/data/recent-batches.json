@@ -1,6 +1,312 @@
 {
-  "generatedAt": "2026-12-03T07:42:07.165Z",
+  "generatedAt": "2026-12-03T07:48:55.905Z",
   "batches": [
+    {
+      "batchId": "13",
+      "lasnaBlock": "9838198",
+      "lasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+      "priceX96": "129641567123389099967",
+      "buyQuoteIn": "200000",
+      "sellBaseIn": "120000000000000",
+      "ammBaseDelta": "-2226480707159",
+      "ammQuoteDelta": "3644",
+      "filled": 2,
+      "waiting": 0,
+      "settles": [
+        {
+          "chain": "unichain",
+          "settleId": "15",
+          "appliedTx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c"
+        }
+      ],
+      "orders": [
+        {
+          "chain": "unichain",
+          "orderId": "8",
+          "isBuy": false,
+          "amountIn": "120000000000000",
+          "originTx": "0x3e22a1455cf13d6ec4e29f3d46cf3b4d94efe083f1c5ebf9593e87a984f768d5",
+          "originBlock": "69431296",
+          "originTsMs": 1796283724000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "196356",
+          "resolutionMs": 1000,
+          "seen": {
+            "lasnaBlock": "9838197",
+            "lasnaTx": "0x385eb90081ce75d1b9e118b3932f72b94450a28da17ea04a5b6d8867ae71b631"
+          },
+          "batch": {
+            "batchId": "13",
+            "lasnaBlock": "9838198",
+            "lasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+            "priceX96": "129641567123389099967",
+            "crossChain": false
+          },
+          "settle": {
+            "settleId": "15",
+            "tx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c",
+            "block": "69431300",
+            "tsMs": 1796283728000
+          },
+          "latencyMs": 4000
+        },
+        {
+          "chain": "unichain",
+          "orderId": "9",
+          "isBuy": true,
+          "amountIn": "200000",
+          "originTx": "0x0caac6ef9ebc4f600562baa9ce6e28725cd33646974b567ea9662c4dec3c7d35",
+          "originBlock": "69431296",
+          "originTsMs": 1796283724000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "122226480707159",
+          "resolutionMs": 1000,
+          "seen": {
+            "lasnaBlock": "9838197",
+            "lasnaTx": "0xc267fdc19d2c1d19fa4279f8a2e43049f99b68190b613aa9c1e37b3e43d69a59"
+          },
+          "batch": {
+            "batchId": "13",
+            "lasnaBlock": "9838198",
+            "lasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+            "priceX96": "129641567123389099967",
+            "crossChain": false
+          },
+          "settle": {
+            "settleId": "15",
+            "tx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c",
+            "block": "69431300",
+            "tsMs": 1796283728000
+          },
+          "latencyMs": 4000
+        }
+      ]
+    },
+    {
+      "batchId": "12",
+      "lasnaBlock": "9838197",
+      "lasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+      "priceX96": "129594645328338318515",
+      "buyQuoteIn": "200000",
+      "sellBaseIn": "120000000000000",
+      "ammBaseDelta": "-2270734741444",
+      "ammQuoteDelta": "3715",
+      "filled": 2,
+      "waiting": 0,
+      "settles": [
+        {
+          "chain": "base",
+          "settleId": "14",
+          "appliedTx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25"
+        }
+      ],
+      "orders": [
+        {
+          "chain": "base",
+          "orderId": "7",
+          "isBuy": true,
+          "amountIn": "200000",
+          "originTx": "0xa90c5c7c2c64420662daeb8c08184afb900f059796a37daaa30c580008611bcf",
+          "originBlock": "66809276",
+          "originTsMs": 1796283724000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "122270734741444",
+          "resolutionMs": 200,
+          "seen": {
+            "lasnaBlock": "9838196",
+            "lasnaTx": "0x799575959a0f1a063103c9471f51315fb49aceae389aa0689e70697c0644e83c"
+          },
+          "batch": {
+            "batchId": "12",
+            "lasnaBlock": "9838197",
+            "lasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+            "priceX96": "129594645328338318515",
+            "crossChain": false
+          },
+          "settle": {
+            "settleId": "14",
+            "tx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+            "block": "66809286",
+            "tsMs": 1796283726000
+          },
+          "latencyMs": 2000
+        },
+        {
+          "chain": "base",
+          "orderId": "8",
+          "isBuy": false,
+          "amountIn": "120000000000000",
+          "originTx": "0x97d46929364a4f281c861b56b3d888c14e6d92d6a868660e774e6d3371bb4f06",
+          "originBlock": "66809276",
+          "originTsMs": 1796283724000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "196285",
+          "resolutionMs": 200,
+          "seen": {
+            "lasnaBlock": "9838196",
+            "lasnaTx": "0x122969e75bfa3a09187aceacc562d924ba6aae072bc173a52368453ccb456966"
+          },
+          "batch": {
+            "batchId": "12",
+            "lasnaBlock": "9838197",
+            "lasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+            "priceX96": "129594645328338318515",
+            "crossChain": false
+          },
+          "settle": {
+            "settleId": "14",
+            "tx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+            "block": "66809286",
+            "tsMs": 1796283726000
+          },
+          "latencyMs": 2000
+        }
+      ]
+    },
+    {
+      "batchId": "11",
+      "lasnaBlock": "9838194",
+      "lasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+      "priceX96": "129546819947051999813",
+      "buyQuoteIn": "200000",
+      "sellBaseIn": "120000000000000",
+      "ammBaseDelta": "-2315873977680",
+      "ammQuoteDelta": "3787",
+      "filled": 2,
+      "waiting": 0,
+      "settles": [
+        {
+          "chain": "base",
+          "settleId": "12",
+          "appliedTx": "0xb1baa314fcfb61f15d401ea9f7faa61fb21db7e2e3b49048d55efb287bb96e77"
+        },
+        {
+          "chain": "unichain",
+          "settleId": "13",
+          "appliedTx": "0xb10cbe14c9322b33a83cdbdb1b53353c284e80709ee605ade6d5db8cef6b0f69"
+        }
+      ],
+      "orders": [
+        {
+          "chain": "base",
+          "orderId": "6",
+          "isBuy": true,
+          "amountIn": "200000",
+          "originTx": "0x615bef44a28f401416e95b497410d75350d0dde94aa767476adf7a8ce70d2928",
+          "originBlock": "66809256",
+          "originTsMs": 1796283720000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "122315873977680",
+          "resolutionMs": 200,
+          "seen": {
+            "lasnaBlock": "9838193",
+            "lasnaTx": "0x36cff1ea6144733b931178de2bc2d8e02ed621a746ff407954cdd037c002860b"
+          },
+          "batch": {
+            "batchId": "11",
+            "lasnaBlock": "9838194",
+            "lasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+            "priceX96": "129546819947051999813",
+            "crossChain": true
+          },
+          "settle": {
+            "settleId": "12",
+            "tx": "0xb1baa314fcfb61f15d401ea9f7faa61fb21db7e2e3b49048d55efb287bb96e77",
+            "block": "66809269",
+            "tsMs": 1796283722600
+          },
+          "latencyMs": 2600
+        },
+        {
+          "chain": "unichain",
+          "orderId": "7",
+          "isBuy": false,
+          "amountIn": "120000000000000",
+          "originTx": "0x37b3c2e954d1cb205ffad2c64345d97441bf951399f27a40da213c4404c0f9ae",
+          "originBlock": "69431292",
+          "originTsMs": 1796283720000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "196213",
+          "resolutionMs": 1000,
+          "seen": {
+            "lasnaBlock": "9838193",
+            "lasnaTx": "0x79f4fcea9c8a8f917a2fbc35381918d156dee90219c86bbe13af0d8ffc6bb237"
+          },
+          "batch": {
+            "batchId": "11",
+            "lasnaBlock": "9838194",
+            "lasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+            "priceX96": "129546819947051999813",
+            "crossChain": true
+          },
+          "settle": {
+            "settleId": "13",
+            "tx": "0xb10cbe14c9322b33a83cdbdb1b53353c284e80709ee605ade6d5db8cef6b0f69",
+            "block": "69431295",
+            "tsMs": 1796283723000
+          },
+          "latencyMs": 3000
+        }
+      ]
+    },
+    {
+      "batchId": "10",
+      "lasnaBlock": "9838191",
+      "lasnaTx": "0xa97a9a2e194e4638f1a3e7d1b9b8257e444bb4a970a8691f8ab7ce2294f6317d",
+      "priceX96": "129999966599092846500",
+      "buyQuoteIn": "0",
+      "sellBaseIn": "120000000000000",
+      "ammBaseDelta": "120000000000000",
+      "ammQuoteDelta": "-196899",
+      "filled": 1,
+      "waiting": 0,
+      "settles": [
+        {
+          "chain": "unichain",
+          "settleId": "11",
+          "appliedTx": "0xc4b171128c9677d527066bb71d9386f411f32fb07cb9c9bd6979f6f4450493f0"
+        }
+      ],
+      "orders": [
+        {
+          "chain": "unichain",
+          "orderId": "6",
+          "isBuy": false,
+          "amountIn": "120000000000000",
+          "originTx": "0xd0ef196b0168a32d556edde9619b4d2a7fb445baa016faacb48ddc800fbe0816",
+          "originBlock": "69431289",
+          "originTsMs": 1796283717000,
+          "skips": 0,
+          "outcome": "filled",
+          "amountOut": "196899",
+          "resolutionMs": 1000,
+          "seen": {
+            "lasnaBlock": "9838190",
+            "lasnaTx": "0xe5c50954bc9b41161c5aa97d71803e80ca61a0489581a95bf1afba5a624a1638"
+          },
+          "batch": {
+            "batchId": "10",
+            "lasnaBlock": "9838191",
+            "lasnaTx": "0xa97a9a2e194e4638f1a3e7d1b9b8257e444bb4a970a8691f8ab7ce2294f6317d",
+            "priceX96": "129999966599092846500",
+            "crossChain": false
+          },
+          "settle": {
+            "settleId": "11",
+            "tx": "0xc4b171128c9677d527066bb71d9386f411f32fb07cb9c9bd6979f6f4450493f0",
+            "block": "69431292",
+            "tsMs": 1796283720000
+          },
+          "latencyMs": 3000
+        }
+      ]
+    },
     {
       "batchId": "9",
       "lasnaBlock": "9838187",

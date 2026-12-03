@@ -8,7 +8,9 @@ const clients = new Map<Instance, Gemel>();
 export function getGemel(instance: Instance = 'main'): Gemel {
   let g = clients.get(instance);
   if (!g) {
-    g = process.env.GEMEL_FIXTURES === '1' ? fixtureGemel(instance) : createGemel({ instance });
+    // Fixtures are for local and test runs; a hosted deployment always reads the chains.
+    const fixtures = process.env.GEMEL_FIXTURES === '1' && !process.env.VERCEL;
+    g = fixtures ? fixtureGemel(instance) : createGemel({ instance });
     clients.set(instance, g);
   }
   return g;

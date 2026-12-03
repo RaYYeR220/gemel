@@ -68,3 +68,6 @@ export async function cached<T>(
   }
   return pending;
 }
+
+/** Test hook: number of stored entries. */
+export const cacheSize = (): number => store.size;

@@ -1,7 +1,7 @@
 import { OrderNotFound, type Gemel } from '@gemel/sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toDTO } from '@/lib/dto';
-import { cached, clock, resetCache } from '@/lib/server/cache';
+import { cached, cacheSize, clock, resetCache } from '@/lib/server/cache';
 import { readFixture } from '@/lib/server/gemel';
 
 const hoisted = vi.hoisted(() => ({ current: undefined as unknown as Partial<Gemel> }));
@@ -204,6 +204,60 @@ describe('cache', () => {
     const [a, b] = await Promise.all([cached('k', 1000, fn), cached('k', 1000, fn)]);
     expect(calls).toBe(1);
     expect(a.value).toBe(b.value);
+  });
+});
+
+describe('cache more', () => {
+  it('state_twoFailures_keepFirstStaleSince_thenRecovers', async () => {
+    const first = await (await getState()).json();
+    const down = fixtureGemel({ status: async () => Promise.reject(new Error('x')) });
+    hoisted.current = down;
+    now += 2000;
+    const a = await (await getState()).json();
+    now += 2000;
+    const b = await (await getState()).json();
+    expect(a.stale && b.stale).toBe(true);
+    expect(a.staleSinceMs).toBe(first.asOfMs);
+    expect(b.staleSinceMs).toBe(first.asOfMs);
+    hoisted.current = fixtureGemel();
+    now += 2000;
+    const c = await (await getState()).json();
+    expect(c.stale).toBe(false);
+    expect(c).not.toHaveProperty('staleSinceMs');
+  });
+
+  it('cache_evictsPast500Entries', async () => {
+    for (let i = 0; i < 520; i++) await cached(`k${i}`, 1000, async () => i);
+    expect(cacheSize()).toBe(500);
+  });
+
+  it('order_incompleteFill_gets500msTtl', async () => {
+    const t = readFixture<{ chain: string; orderId: bigint }>('order-filled');
+    const traceOrder = vi.fn(async () => ({ ...t, incomplete: true }) as never);
+    hoisted.current = fixtureGemel({ traceOrder });
+    const call = () => getOrder(req('/x'), params({ chain: t.chain, id: String(t.orderId) }));
+    await call();
+    now += 600;
+    await call();
+    expect(traceOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('order_unknownId_cachedTenSeconds', async () => {
+    const traceOrder = vi.fn(async (c: string, id: bigint) => Promise.reject(new OrderNotFound(c as never, id)));
+    hoisted.current = fixtureGemel({ traceOrder });
+    const call = () => getOrder(req('/x'), params({ chain: 'base', id: '777' }));
+    expect((await call()).status).toBe(404);
+    now += 9000;
+    expect((await call()).status).toBe(404);
+    expect(traceOrder).toHaveBeenCalledTimes(1);
+    now += 2000;
+    await call();
+    expect(traceOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('order_idAboveUint64_400', async () => {
+    const res = await getOrder(req('/x'), params({ chain: 'base', id: '18446744073709551616' }));
+    expect(res.status).toBe(400);
   });
 });
 
