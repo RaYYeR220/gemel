@@ -3,12 +3,26 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "test": "vitest run",
     "export-artifacts": "tsx scripts/export-artifacts.ts",
-    "capture-fixtures": "tsx scripts/capture-fixtures.ts"
+    "capture-fixtures": "tsx scripts/capture-fixtures.ts",
+    "gemel": "tsx src/cli/index.ts"
   },
-  "dependencies": { "viem": "^2.21.0", "zod": "^3.23.8" },
-  "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.6.0", "vitest": "^2.1.0", "@types/node": "^22.0.0" }
+  "dependencies": {
+    "viem": "^2.21.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
+    "@types/node": "^22.0.0"
+  },
+  "bin": {
+    "gemel": "./bin/gemel.mjs"
+  }
 }
