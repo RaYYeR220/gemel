@@ -3,7 +3,17 @@ export * from './logs.ts';
 export * from './time.ts';
 export type { ReadContext } from './context.ts';
 export { NotAnOrder, OrderNotFound, latencyOf, latencySample, legsOf, orderSpanSec, traceOrder } from './join.ts';
-export { callbackRequestsIn, recentBatches, type CallbackRequests, type SettleItem } from './batches.ts';
+export {
+  batchFeed,
+  batchFeedFrom,
+  batchIsFinal,
+  callbackRequestsIn,
+  recentBatches,
+  type BatchFeed,
+  type BatchSource,
+  type CallbackRequests,
+  type SettleItem,
+} from './batches.ts';
 export { inventoryMoves } from './moves.ts';
 export { status as readStatus } from './status.ts';
 export { RESCAN_SEC, newScoreCache, scoreboard as readScoreboard, tallyHook, tallyRc, type ScoreCache } from './scoreboard.ts';

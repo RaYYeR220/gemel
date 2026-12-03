@@ -10,6 +10,7 @@ interface Props {
   error?: string;
   /** The lREACT balance below which demo orders stop, in wei. */
   rcFloorWei: string;
+  /** Wall clock; 0 while unknown (server render and hydration). */
   nowMs: number;
 }
 
@@ -28,7 +29,11 @@ export function serviceReasons({ state, stale, staleSinceMs, error, rcFloorWei, 
         text:
           error === 'rpc-unavailable'
             ? 'No chain data yet: the public RPC endpoints did not answer. Asking again every second.'
-            : 'No chain data yet: the data API did not answer. Asking again every second.',
+            : error === 'bad-body'
+              ? 'No chain data yet: the data API sent an answer this page cannot read. Asking again every second.'
+              : error === 'timeout'
+                ? 'No chain data yet: the data API took more than 20 s to answer. Asking again.'
+                : 'No chain data yet: the data API did not answer. Asking again every second.',
       });
     }
     return out;
@@ -39,8 +44,9 @@ export function serviceReasons({ state, stale, staleSinceMs, error, rcFloorWei, 
       key: 'stale',
       text: (
         <>
-          Stale since {formatClock(since)} ({formatAgo(since, nowMs)}): the chains stopped answering, so the figures
-          below are the last ones read.
+          Stale since {formatClock(since)}
+          {nowMs ? ` (${formatAgo(since, nowMs)})` : ''}: the chains stopped answering, so the figures below are the last
+          ones read.
         </>
       ),
     });

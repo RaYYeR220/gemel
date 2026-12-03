@@ -1,7 +1,7 @@
 import { OrderNotFound, type Gemel } from '@gemel/sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toDTO } from '@/lib/dto';
-import { cached, cacheSize, clock, negativeSize, resetCache } from '@/lib/server/cache';
+import { GRACE_MS, cached, cacheSize, clock, negativeSize, resetCache, settleRefreshes } from '@/lib/server/cache';
 import { readFixture } from '@/lib/server/gemel';
 
 const hoisted = vi.hoisted(() => ({ current: undefined as unknown as Partial<Gemel> }));
@@ -63,6 +63,9 @@ describe('state', () => {
     expect(first.stale).toBe(false);
     now += 5000;
     hoisted.current = fixtureGemel({ status: async () => Promise.reject(new Error('rpc down')) });
+    // The expired value is answered at once while the refresh runs; once that refresh has failed, it is stale.
+    expect((await (await getState()).json()).stale).toBe(false);
+    await settleRefreshes();
     const res = await getState();
     expect(res.status).toBe(200);
     const second = await res.json();
@@ -215,14 +218,19 @@ describe('cache more', () => {
     const down = fixtureGemel({ status: async () => Promise.reject(new Error('x')) });
     hoisted.current = down;
     now += 2000;
+    await getState();
+    await settleRefreshes();
     const a = await (await getState()).json();
     now += 2000;
+    await settleRefreshes();
     const b = await (await getState()).json();
     expect(a.stale && b.stale).toBe(true);
     expect(a.staleSinceMs).toBe(first.asOfMs);
     expect(b.staleSinceMs).toBe(first.asOfMs);
     hoisted.current = fixtureGemel();
     now += 2000;
+    await getState();
+    await settleRefreshes();
     const c = await (await getState()).json();
     expect(c.stale).toBe(false);
     expect(c).not.toHaveProperty('staleSinceMs');
@@ -339,5 +347,75 @@ describe('fixtures', () => {
     const body = await (await getState()).json();
     expect(body.stale).toBe(false);
     expect(body).not.toHaveProperty('totalShares');
+  });
+});
+
+describe('background refresh', () => {
+  const deferred = <T>() => {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  };
+
+  it('cache_expiredValueAnsweredAtOnce_oneRefreshInBackground', async () => {
+    await cached('k', 1000, async () => 'v1');
+    now += 1500;
+    const next = deferred<string>();
+    const fn = vi.fn(() => next.promise);
+    const [a, b] = await Promise.all([cached('k', 1000, fn), cached('k', 1000, fn)]);
+    expect(a).toMatchObject({ value: 'v1', stale: false });
+    expect(b.value).toBe('v1');
+    expect(fn).toHaveBeenCalledTimes(1);
+    next.resolve('v2');
+    await settleRefreshes();
+    const c = await cached('k', 1000, fn);
+    expect(c).toMatchObject({ value: 'v2', stale: false });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('cache_slowRefreshPastGrace_marksStale', async () => {
+    const first = await cached('k', 1000, async () => 'v1');
+    const hang = deferred<string>();
+    now += GRACE_MS + 1;
+    const r = await cached('k', 1000, () => hang.promise);
+    expect(r).toMatchObject({ value: 'v1', stale: true, staleSinceMs: first.asOfMs });
+    hang.resolve('v2');
+    await settleRefreshes();
+    expect(await cached('k', 1000, () => hang.promise)).toMatchObject({ value: 'v2', stale: false });
+  });
+
+  it('cache_failedRefresh_staleUntilARefreshSucceeds', async () => {
+    const first = await cached('k', 1000, async () => 'v1');
+    now += 1500;
+    await cached('k', 1000, async () => Promise.reject(new Error('rpc down')));
+    await settleRefreshes();
+    const failing = await cached('k', 1000, async () => 'v2');
+    expect(failing).toMatchObject({ value: 'v1', stale: true, staleSinceMs: first.asOfMs });
+    await settleRefreshes();
+    expect(await cached('k', 1000, async () => 'v3')).toMatchObject({ value: 'v2', stale: false });
+  });
+
+  it('batches_warmAnswerDoesNotWaitForTheChain', async () => {
+    await getBatches(req('/api/batches?limit=3'));
+    now += 1500;
+    const slow = deferred<never[]>();
+    hoisted.current = fixtureGemel({ recentBatches: () => slow.promise });
+    const res = await getBatches(req('/api/batches?limit=3'));
+    expect(res.status).toBe(200);
+    expect((await res.json()).batches.length).toBe(3);
+    slow.resolve([]);
+    await settleRefreshes();
+  });
+});
+
+describe('cache edge', () => {
+  it('cache_syncThrow_doesNotWedgeTheKey', async () => {
+    await expect(
+      cached('k', 1000, () => {
+        throw new Error('thrown before any await');
+      }),
+    ).rejects.toBeInstanceOf(Error);
+    expect(await cached('k', 1000, async () => 'ok')).toMatchObject({ value: 'ok', stale: false });
   });
 });

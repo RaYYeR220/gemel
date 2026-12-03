@@ -24,7 +24,8 @@ function Rings() {
 export function PriceTwice({ state }: { state?: StateDTO }) {
   const base = state?.chains.base;
   const uni = state?.chains.unichain;
-  const sameBatch = !!base && !!uni && base.lastBatchId === uni.lastBatchId;
+  const settledAny = !!base && !!uni && (base.lastBatchId !== '0' || uni.lastBatchId !== '0');
+  const sameBatch = settledAny && base.lastBatchId === uni.lastBatchId;
   const samePrice = sameBatch && base.lastPriceX96 === uni.lastPriceX96;
 
   return (
@@ -39,7 +40,7 @@ export function PriceTwice({ state }: { state?: StateDTO }) {
             <div key={key} className={styles.pane} data-side={key} data-testid={`price-pane-${key}`}>
               <p className={styles.chain}>{name}</p>
               <p className={styles.price}>
-                {c ? (
+                {c && c.lastBatchId !== '0' ? (
                   <span key={c.lastBatchId} className={styles.value} data-price>
                     {formatPriceX96(c.lastPriceX96)}
                   </span>
@@ -48,7 +49,15 @@ export function PriceTwice({ state }: { state?: StateDTO }) {
                 )}
               </p>
               <p className={styles.meta}>
-                USDC per gETH{c ? <>, paid in batch <span className="num">#{c.lastBatchId}</span></> : ', reading the hook…'}
+                {!c ? (
+                  'USDC per gETH, reading the hook…'
+                ) : c.lastBatchId === '0' ? (
+                  'no batch settled yet'
+                ) : (
+                  <>
+                    USDC per gETH, paid in batch <span className="num">#{c.lastBatchId}</span>
+                  </>
+                )}
               </p>
             </div>
           );
@@ -68,7 +77,9 @@ export function PriceTwice({ state }: { state?: StateDTO }) {
         </div>
       </div>
       <p className={styles.caption}>
-        {sameBatch && samePrice
+        {base && uni && !settledAny
+          ? 'No batch has settled on either chain yet.'
+          : sameBatch && samePrice
           ? `Both hooks last settled batch #${base.lastBatchId} at the same price. One batch clears both chains at one price.`
           : base && uni && !sameBatch
             ? `The hooks last settled different batches (Base #${base.lastBatchId}, Unichain #${uni.lastBatchId}): a chain with no orders in a batch keeps the price it was last paid at.`

@@ -32,8 +32,10 @@ function ChainCell({ batch, chain, name }: { batch: BatchDTO; chain: ChainKey; n
   const orders = batch.orders.filter((o) => o.chain === chain);
   const settle = batch.settles.find((s) => s.chain === chain);
   return (
-    <div className={styles.chainCell} data-col={chain}>
-      <span className={styles.mobileLabel}>{name}</span>
+    <div role="cell" className={styles.chainCell} data-col={chain}>
+      <span className={styles.mobileLabel} aria-hidden="true">
+        {name}
+      </span>
       {orders.length === 0 && !settle ? (
         <span className={styles.none}>no orders</span>
       ) : (
@@ -61,8 +63,10 @@ function Split({ batch }: { batch: BatchDTO }) {
   const total = nettedQuote + ammQuote;
   const nettedPct = total > 0n ? Number((nettedQuote * 1000n) / total) / 10 : 0;
   return (
-    <div className={styles.split}>
-      <span className={styles.mobileLabel}>Netted and to the curve, USDC</span>
+    <div role="cell" className={styles.split}>
+      <span className={styles.mobileLabel} aria-hidden="true">
+        Netted and to the curve, USDC
+      </span>
       <span
         className={styles.bar}
         role="img"
@@ -93,7 +97,7 @@ function StateCell({ batch }: { batch: BatchDTO }) {
   if (batch.undecodedRequests) notes.push({ text: `${batch.undecodedRequests} not decoded`, alert: true });
   if (batch.incomplete) notes.push({ text: 'trace incomplete' });
   return (
-    <div className={styles.state}>
+    <div role="cell" className={styles.state}>
       <span className="num">{batch.filled} filled</span>
       {notes.map((n) => (
         <span key={n.text} className={n.alert ? styles.alertNote : styles.sub}>
@@ -145,21 +149,28 @@ function BatchRow({ batch, fresh, onTrace }: { batch: BatchDTO; fresh: boolean; 
   const [open, setOpen] = useState(false);
   const panelId = `batch-${batch.batchId}-orders`;
   return (
-    <li className={`${styles.item} ${fresh ? styles.fresh : ''}`} data-testid="batch-row" data-batch-id={batch.batchId}>
-      <div className={styles.row}>
+    <>
+      <div
+        role="row"
+        className={`${styles.row} ${fresh ? styles.fresh : ''} ${open ? styles.rowOpen : ''}`}
+        data-testid="batch-row"
+        data-batch-id={batch.batchId}
+      >
         <ChainCell batch={batch} chain="base" name="Base Sepolia" />
-        <div className={styles.id}>
+        <div role="cell" className={styles.id}>
           <TxLink chain="lasna" hash={batch.lasnaTx}>
             <span className="num">#{batch.batchId}</span>
           </TxLink>
         </div>
-        <div className={styles.priceCell}>
+        <div role="cell" className={styles.priceCell}>
           <span className={styles.price} data-price>
             {formatPriceX96(batch.priceX96)}
           </span>
         </div>
-        <div className={styles.flow}>
-          <span className={styles.mobileLabel}>In</span>
+        <div role="cell" className={styles.flow}>
+          <span className={styles.mobileLabel} aria-hidden="true">
+            In
+          </span>
           <span>
             <span className="num">{formatUnits6(batch.buyQuoteIn)}</span> USDC buying
           </span>
@@ -170,7 +181,7 @@ function BatchRow({ batch, fresh, onTrace }: { batch: BatchDTO; fresh: boolean; 
         <Split batch={batch} />
         <StateCell batch={batch} />
         <ChainCell batch={batch} chain="unichain" name="Unichain Sepolia" />
-        <div className={styles.toggle}>
+        <div role="cell" className={styles.toggle}>
           <button
             type="button"
             className={styles.toggleButton}
@@ -183,11 +194,13 @@ function BatchRow({ batch, fresh, onTrace }: { batch: BatchDTO; fresh: boolean; 
         </div>
       </div>
       {open ? (
-        <div id={panelId}>
-          <OrderList batch={batch} onTrace={onTrace} />
+        <div role="row" className={styles.panelRow}>
+          <div role="cell" aria-colspan={8} id={panelId}>
+            <OrderList batch={batch} onTrace={onTrace} />
+          </div>
         </div>
       ) : null}
-    </li>
+    </>
   );
 }
 
@@ -215,26 +228,34 @@ export function BatchRail({
           inside the batch; only the rest traded against the curve.
         </p>
       </div>
-      <div className={styles.header} aria-hidden="true">
-        <span>Base Sepolia</span>
-        <span>Batch</span>
-        <span>Price, USDC per gETH</span>
-        <span>In</span>
-        <span>Netted, curve (USDC)</span>
-        <span>Outcome</span>
-        <span className={styles.right}>Unichain Sepolia</span>
-        <span />
-      </div>
       {!sorted ? (
         <p className={styles.empty}>Reading recent batches from Reactive Lasna…</p>
       ) : sorted.length === 0 ? (
         <p className={styles.empty}>No batch has cleared yet. One clears in the second after the first swap on either chain.</p>
       ) : (
-        <ol className={styles.rail}>
-          {sorted.map((b) => (
-            <BatchRow key={b.batchId} batch={b} fresh={!!seen && !seen.has(b.batchId)} onTrace={onTrace} />
-          ))}
-        </ol>
+        <div role="table" aria-labelledby="rail-title">
+          <div role="rowgroup">
+            <div role="row" className={styles.header}>
+              <span role="columnheader">Base Sepolia</span>
+              <span role="columnheader">Batch</span>
+              <span role="columnheader">Price, USDC per gETH</span>
+              <span role="columnheader">In</span>
+              <span role="columnheader">Netted, curve (USDC)</span>
+              <span role="columnheader">Outcome</span>
+              <span role="columnheader" className={styles.right}>
+                Unichain Sepolia
+              </span>
+              <span role="columnheader">
+                <span className="visually-hidden">Orders</span>
+              </span>
+            </div>
+          </div>
+          <div role="rowgroup" className={styles.rail}>
+            {sorted.map((b) => (
+              <BatchRow key={b.batchId} batch={b} fresh={!!seen && !seen.has(b.batchId)} onTrace={onTrace} />
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );

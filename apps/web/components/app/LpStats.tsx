@@ -1,6 +1,9 @@
+import { FEE_PIPS } from '@gemel/sdk';
 import type { StateDTO } from '@/lib/dto';
 import { formatPriceX96, formatUnits18, formatUnits6 } from '@/lib/format';
 import styles from './LpStats.module.css';
+
+const FEE = `${(FEE_PIPS / 10_000).toFixed(2)}%`;
 
 const group = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -36,12 +39,12 @@ export function LpStats({ state, totalShares }: { state?: StateDTO; totalShares?
         </div>
         <div>
           <dt>Fee</dt>
-          <dd>0.30% on the residual only</dd>
+          <dd>{FEE} on the residual only</dd>
         </div>
       </dl>
       <p className={styles.note}>
         Buyers and sellers who meet inside a batch pay no curve fee. Only what is left over trades against the curve, and
-        that pays 0.30% to the LPs. One pool backs both chains: the reserves above are the whole of it.
+        that pays {FEE} to the LPs. One pool backs both chains: the reserves above are the whole of it.
       </p>
     </section>
   );

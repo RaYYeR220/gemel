@@ -114,7 +114,7 @@ function Histogram({ fills }: { fills: OrderTraceDTO[] }) {
         </span>
       </div>
       <div ref={wrap} className={styles.plot}>
-        <svg width={width} height={HEIGHT} role="img" aria-label="Order-to-fill latency of recent live fills, in half-second bins">
+        <svg width={width} height={HEIGHT} role="group" aria-label="Order-to-fill latency of recent live fills, in half-second bins">
           {yTicks.map((t) => (
             <g key={t}>
               <line className={styles.gridline} x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} />

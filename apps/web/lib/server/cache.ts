@@ -19,9 +19,13 @@ interface Entry {
   value: unknown;
   asOfMs: number;
   expiresMs: number;
+  /** The latest refresh failed; cleared by the next good read. */
+  failed?: true;
 }
 
 const MAX_ENTRIES = 500;
+/** Past its TTL a value is still served at once while a refresh runs; past this age it is marked stale. */
+export const GRACE_MS = 30_000;
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 
@@ -34,23 +38,19 @@ export function resetCache(): void {
   negatives.clear();
 }
 
-/**
- * `fn`'s value, reused for `ttlMs` (a function of the value lets terminal results live longer). Concurrent callers
- * share one read. When the read fails the last good value comes back flagged `stale`; with none, `NoData` is thrown.
- */
-export async function cached<T>(
-  key: string,
-  ttlMs: number | ((value: T) => number),
-  fn: () => Promise<T>,
-): Promise<Cached<T>> {
-  const hit = store.get(key);
-  if (hit && clock.now() < hit.expiresMs) return { value: hit.value as T, asOfMs: hit.asOfMs, stale: false };
+/** Test hook: wait for every refresh in flight to finish. */
+export async function settleRefreshes(): Promise<void> {
+  for (let i = 0; i < 100 && inflight.size; i++) await Promise.allSettled([...inflight.values()]);
+}
 
+/** One read of `key` at a time: the value is stored on success, the stored entry flagged on failure. */
+function refresh<T>(key: string, ttlMs: number | ((value: T) => number), fn: () => Promise<T>): Promise<Cached<T>> {
   let pending = inflight.get(key) as Promise<Cached<T>> | undefined;
   if (!pending) {
     pending = (async (): Promise<Cached<T>> => {
       try {
-        const value = await fn();
+        // Through an async wrapper, so even a synchronous throw settles after the entry below is registered.
+        const value = await (async () => fn())();
         const asOfMs = clock.now();
         const ttl = typeof ttlMs === 'function' ? ttlMs(value) : ttlMs;
         store.delete(key);
@@ -59,8 +59,8 @@ export async function cached<T>(
         return { value, asOfMs, stale: false };
       } catch (err) {
         const last = store.get(key);
-        if (!last) throw new NoData(key, err);
-        return { value: last.value as T, asOfMs: last.asOfMs, stale: true, staleSinceMs: last.asOfMs };
+        if (last) last.failed = true;
+        throw err;
       } finally {
         inflight.delete(key);
       }
@@ -68,6 +68,33 @@ export async function cached<T>(
     inflight.set(key, pending);
   }
   return pending;
+}
+
+/**
+ * `fn`'s value, reused for `ttlMs` (a function of the value lets terminal results live longer). Once the TTL has
+ * passed, the last value is answered at once and one refresh runs in the background; the answer is flagged `stale`
+ * when that value is older than `graceMs` or the latest refresh failed. With no value yet the caller waits for the read
+ * (concurrent callers share it); if it fails, `NoData` is thrown.
+ */
+export async function cached<T>(
+  key: string,
+  ttlMs: number | ((value: T) => number),
+  fn: () => Promise<T>,
+  graceMs: number = GRACE_MS,
+): Promise<Cached<T>> {
+  const hit = store.get(key);
+  const now = clock.now();
+  if (hit && now < hit.expiresMs && !hit.failed) return { value: hit.value as T, asOfMs: hit.asOfMs, stale: false };
+  if (hit) {
+    refresh(key, ttlMs, fn).catch(() => undefined);
+    const stale = hit.failed === true || now - hit.asOfMs > graceMs;
+    return { value: hit.value as T, asOfMs: hit.asOfMs, stale, ...(stale ? { staleSinceMs: hit.asOfMs } : {}) };
+  }
+  try {
+    return await refresh(key, ttlMs, fn);
+  } catch (err) {
+    throw new NoData(key, err);
+  }
 }
 
 /** Test hook: number of stored entries. */

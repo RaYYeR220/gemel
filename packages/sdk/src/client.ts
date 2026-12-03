@@ -7,7 +7,7 @@ import { quoteFromState, type Quote, type SwapIntent } from './quote.ts';
 import type { ChainKey } from './results.ts';
 import { CHAIN_INDEX, type Deployment, type Instance } from './types.ts';
 import { createWriter, type GemelWriter } from './write/index.ts';
-import { recentBatches } from './read/batches.ts';
+import { batchFeed } from './read/batches.ts';
 import { BOOK, STATUS, type ReadContext } from './read/context.ts';
 import { OrderNotFound, latencyOf, traceOrder } from './read/join.ts';
 import { inventoryMoves } from './read/moves.ts';
@@ -63,6 +63,7 @@ export interface Gemel extends Omit<GemelWriter, 'address'> {
   scoreboard(): Promise<Scoreboard>;
   /** An LP's shares on the clearing contract with the pool totals they are a fraction of. */
   lpShares(lp: Address): Promise<LpShares>;
+  /** The `limit` most recent batches; later calls scan only new Lasna blocks and re-trace only unsettled batches. */
   recentBatches(limit: number): Promise<BatchView[]>;
   inventoryMoves(limit: number): Promise<MoveTrace[]>;
 }
@@ -110,6 +111,8 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
   };
 
   let scoreCache: ScoreCache | undefined;
+  // Remembers the batches already read, so repeated calls scan and trace only what is new.
+  const batches = batchFeed(ctx, now);
 
   const watchFill = async (chain: ChainKey, orderId: bigint, wo: WatchOptions = {}): Promise<OrderTrace> => {
     const timeoutMs = wo.timeoutMs ?? 90_000;
@@ -173,7 +176,7 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
       ]);
       return { shares, totalShares, reserves: { base, quote } };
     },
-    recentBatches: (limit) => recentBatches(ctx, limit),
+    recentBatches: (limit) => batches.recent(limit),
     inventoryMoves: (limit) => inventoryMoves(ctx, limit),
 
     signSwap: (p, nonce) => w('signSwap').signSwap(p, nonce),

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { ChainKey } from '@gemel/sdk';
 import type { Freshness, OrderTraceDTO } from '@/lib/dto';
-import { usePoll } from '@/lib/client/usePoll';
+import { shapes, usePoll } from '@/lib/client/usePoll';
 import { OrderTimeline } from './OrderTimeline';
 import styles from './TracePanel.module.css';
 
@@ -19,6 +19,8 @@ function errorText(error: string, t: TraceTarget): string {
   if (error === 'not-found') return `No order #${t.id} on ${NAME[t.chain]} yet. Order ids count up from 1 on each chain.`;
   if (error === 'bad-request') return 'That is not an order id: use the whole number the hook gave the order.';
   if (error === 'rpc-unavailable') return 'The chains did not answer this read. Asking again every second.';
+  if (error === 'bad-body') return 'The data API sent an answer this page cannot read. Asking again every second.';
+  if (error === 'timeout') return 'The data API took more than 20 s to answer. Asking again.';
   return 'The data API did not answer. Asking again every second.';
 }
 
@@ -36,7 +38,7 @@ export function TracePanel({
   const [id, setId] = useState(target?.id ?? '');
   const [settled, setSettled] = useState(false);
   const url = target ? `/api/order/${target.chain}/${target.id}` : null;
-  const poll = usePoll<{ trace: OrderTraceDTO } & Freshness>(url, settled ? 30_000 : 1000);
+  const poll = usePoll<{ trace: OrderTraceDTO } & Freshness>(url, settled ? 30_000 : 1000, shapes.order);
   const trace = poll.data?.trace;
   const done = !!trace && TERMINAL.has(trace.outcome) && !trace.incomplete;
   if (done !== settled) setSettled(done);

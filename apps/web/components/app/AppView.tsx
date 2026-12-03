@@ -5,7 +5,7 @@ import { useCallback, useMemo } from 'react';
 import type { ChainKey } from '@gemel/sdk';
 import type { BatchDTO, Freshness, MoveTraceDTO, StateDTO } from '@/lib/dto';
 import { setQueryParam, useNow, useQueryParam } from '@/lib/client/useNow';
-import { usePoll } from '@/lib/client/usePoll';
+import { shapes, usePoll } from '@/lib/client/usePoll';
 import { formatAgo, formatClock } from '@/lib/format';
 import { BatchRail } from './BatchRail';
 import { CustodyPanel } from './CustodyPanel';
@@ -43,9 +43,9 @@ function Rings() {
 }
 
 export function AppView({ latency, rcFloorWei, proof, demo }: Props) {
-  const state = usePoll<StateDTO>('/api/state', 1000);
-  const batches = usePoll<{ batches: BatchDTO[] } & Freshness>('/api/batches?limit=20', 1000);
-  const moves = usePoll<{ moves: MoveTraceDTO[] } & Freshness>('/api/moves?limit=10', 2000);
+  const state = usePoll<StateDTO>('/api/state', 1000, shapes.state);
+  const batches = usePoll<{ batches: BatchDTO[] } & Freshness>('/api/batches?limit=20', 1000, shapes.batches);
+  const moves = usePoll<{ moves: MoveTraceDTO[] } & Freshness>('/api/moves?limit=10', 2000, shapes.moves);
   // The clock and the address bar exist only in the browser: both read as empty during the server render.
   const nowMs = useNow();
   const orderParam = useQueryParam('order');

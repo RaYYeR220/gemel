@@ -47,13 +47,7 @@
 }
 
 .rail {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item {
-  border-bottom: var(--rule);
+  display: block;
 }
 
 .fresh {
@@ -62,7 +56,16 @@
 
 .row {
   padding: var(--space-3) 0;
+  border-bottom: var(--rule);
   font-size: var(--text-sm);
+}
+
+.rowOpen {
+  border-bottom-color: transparent;
+}
+
+.panelRow {
+  border-bottom: var(--rule);
 }
 
 .chainCell {
@@ -254,8 +257,14 @@
 }
 
 @media (max-width: 960px) {
+  /* The column names stay for screen readers; on narrow screens each cell carries its own visible label. */
   .header {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
 
   .row {

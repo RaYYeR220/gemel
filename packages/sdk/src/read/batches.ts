@@ -169,3 +169,143 @@ export async function recentBatches(ctx: ReadContext, limit: number): Promise<Ba
   for (const l of newest) views.push(await batchView(ctx, l));
   return views;
 }
+
+/** What a batch feed reads; `batchFeed(ctx)` wires it to Lasna. Log lists are oldest first, `BatchCleared` only. */
+export interface BatchSource {
+  deployBlock: bigint;
+  head(): Promise<bigint>;
+  /** Logs in `[from, to]`, read from `to` downwards until `enough` holds or `from` is reached. */
+  backward(from: bigint, to: bigint, enough: (logs: Log[]) => boolean): Promise<Log[]>;
+  /** Every log in `[from, to]`. */
+  forward(from: bigint, to: bigint): Promise<Log[]>;
+  view(cleared: Log): Promise<BatchView>;
+  now(): number;
+}
+
+export interface BatchFeed {
+  /** The `limit` most recent batches, newest first: the same answer as `recentBatches`, read incrementally. */
+  recent(limit: number): Promise<BatchView[]>;
+}
+
+const SETTLED_OUTCOMES = new Set(['filled', 'refunded', 'reclaimed']);
+
+/** A batch whose view can no longer change: every settlement landed and every order it carried is closed for good. */
+export const batchIsFinal = (v: BatchView): boolean =>
+  !v.incomplete && v.settles.every((s) => s.appliedTx) && v.orders.every((o) => SETTLED_OUTCOMES.has(o.outcome));
+
+/** A batch this many Lasna blocks old that is still not final is re-read at most every `RECHECK_MS`. */
+const RECENT_BLOCKS = 120n;
+const RECHECK_MS = 30_000;
+const KEEP = 500;
+const VIEW_CONCURRENCY = 4;
+
+const batchIdOf = (l: Log): string => BigInt(l.topics[1] ?? '0x0').toString();
+const byPosition = (a: Log, b: Log): number =>
+  a.blockNumber === b.blockNumber ? (a.logIndex ?? 0) - (b.logIndex ?? 0) : a.blockNumber! < b.blockNumber! ? -1 : 1;
+
+/**
+ * Recent batches without re-reading the past: remembers the `BatchCleared` logs it has seen and every batch view that
+ * can no longer change, so a later call scans only the Lasna blocks after the last one scanned and traces only batches
+ * that are new or still settling. Calls run one at a time.
+ */
+export function batchFeedFrom(src: BatchSource): BatchFeed {
+  const logs: Log[] = [];
+  const ids = new Set<string>();
+  /** Every `BatchCleared` log in `[low, high]` is in `logs`. */
+  let low: bigint | undefined;
+  let high: bigint | undefined;
+  const views = new Map<string, { view: BatchView; final: boolean; readAtMs: number }>();
+  let queue: Promise<unknown> = Promise.resolve();
+
+  const add = (found: Log[]): void => {
+    for (const l of found) {
+      const id = batchIdOf(l);
+      if (ids.has(id)) continue;
+      ids.add(id);
+      logs.push(l);
+    }
+    logs.sort(byPosition);
+    while (logs.length > KEEP) {
+      const dropped = logs.shift()!;
+      ids.delete(batchIdOf(dropped));
+      views.delete(batchIdOf(dropped));
+      low = dropped.blockNumber! + 1n;
+    }
+  };
+
+  /** Reads older logs until `need` are held or the deployment block is reached. */
+  const fillBack = async (to: bigint, need: number): Promise<void> => {
+    const have = logs.length;
+    const found = await src.backward(src.deployBlock, to, (l) => l.length + have >= need);
+    add(found);
+    low = found.length + have >= need && found.length ? found[0].blockNumber! : src.deployBlock;
+  };
+
+  async function run(limit: number): Promise<BatchView[]> {
+    const head = await src.head();
+    if (high === undefined) {
+      await fillBack(head, limit);
+      high = head;
+    } else {
+      if (head > high) {
+        add(await src.forward(high + 1n, head));
+        high = head;
+      }
+      if (logs.length < limit && low! > src.deployBlock) await fillBack(low! - 1n, limit);
+    }
+
+    const newest = logs.slice(-limit).reverse();
+    const out: BatchView[] = new Array(newest.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < newest.length) {
+        const i = next++;
+        const l = newest[i];
+        const id = batchIdOf(l);
+        const known = views.get(id);
+        const settled = head - l.blockNumber! > RECENT_BLOCKS;
+        if (known && (known.final || (settled && src.now() - known.readAtMs < RECHECK_MS))) {
+          out[i] = known.view;
+          continue;
+        }
+        const view = await src.view(l);
+        views.set(id, { view, final: batchIsFinal(view), readAtMs: src.now() });
+        out[i] = view;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(VIEW_CONCURRENCY, newest.length) }, worker));
+    return out;
+  }
+
+  return {
+    recent(limit) {
+      if (limit <= 0) return Promise.resolve([]);
+      const p = queue.then(() => run(limit));
+      queue = p.catch(() => undefined);
+      return p;
+    },
+  };
+}
+
+/** A `BatchFeed` on the clearing contract's `BatchCleared` logs on Lasna. */
+export function batchFeed(ctx: ReadContext, now: () => number = Date.now): BatchFeed {
+  const lasna = ctx.clients.lasna;
+  const rc = ctx.deployment.lasna.rc;
+  const query = (fromBlock: bigint, toBlock: bigint) => ({ address: rc, topics: [rcEvent('BatchCleared')], fromBlock, toBlock });
+  const isCleared = (l: Log) => decode(gemelClearingAbi, l)?.eventName === 'BatchCleared';
+  return batchFeedFrom({
+    deployBlock: ctx.deployment.lasna.deployBlock,
+    head: () => latestBlock(lasna),
+    backward: async (from, to, enough) =>
+      (
+        await scanBackward(lasna, query(from, to), {
+          maxRange: rangeOf(ctx, 'lasna'),
+          enough: (l) => enough(l.filter(isCleared)),
+        })
+      ).filter(isCleared),
+    forward: async (from, to) =>
+      (await scanForward(lasna, query(from, to), { maxRange: rangeOf(ctx, 'lasna'), done: () => false })).filter(isCleared),
+    view: (l) => batchView(ctx, l),
+    now,
+  });
+}

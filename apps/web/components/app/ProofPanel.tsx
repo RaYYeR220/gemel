@@ -1,4 +1,4 @@
-import type { RealGapResult, ReplayResult } from '@gemel/sdk';
+import { FEE_PIPS, type RealGapResult, type ReplayResult } from '@gemel/sdk';
 import { AddrLink } from './Links';
 import styles from './ProofPanel.module.css';
 
@@ -22,6 +22,8 @@ interface Props {
 }
 
 const pct = (pips: number) => `${(pips / 10_000).toFixed(2)}%`;
+
+const WORD: Record<number, string> = { 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six' };
 
 const utc = (sec: number, withDate: boolean) =>
   new Date(sec * 1000).toLocaleString('en-GB', {
@@ -47,8 +49,10 @@ function ReplayFindings({ replay, realGap }: { replay: ReplayResult; realGap: Re
   const gemel = replay.costVsOwnMidBps.gemel.mean;
   const control = replay.costVsOwnMidBps.control.mean;
   const baseShare = Math.round(replay.control.baseShare * 100);
+  // The same depth and split at the real pools' fee tier: the lowest tier in the replay.
+  const lowFeePips = Math.min(...replay.scenarios.map((s) => s.feePips));
   const lowFee = replay.scenarios.find(
-    (s) => s.depth === replay.depth.label && s.feePips === 500 && s.control.split === replay.control.split,
+    (s) => s.depth === replay.depth.label && s.feePips === lowFeePips && s.control.split === replay.control.split,
   );
   const feeGap = lowFee ? gemel - lowFee.costVsOwnMidBps.control.mean : undefined;
   const hours = Math.round((replay.window.toSec - replay.window.fromSec) / 3600);
@@ -61,16 +65,16 @@ function ReplayFindings({ replay, realGap }: { replay: ReplayResult; realGap: Re
       </p>
       <div className={styles.findings}>
         <Finding figure={(control - gemel).toFixed(2)} unit="bps cheaper">
-          Same {pct(replay.control.feePips)} fee: against each venue&apos;s own price, Gemel cost traders{' '}
+          Same {pct(FEE_PIPS)} fee: against each venue&apos;s own price, Gemel cost traders{' '}
           <span className="num">{gemel.toFixed(2)}</span> bps and two plain pools split {baseShare}/{100 - baseShare} like the
           real ones <span className="num">{control.toFixed(2)}</span> bps. The difference comes from netting opposite flow
           inside a batch: <span className="num">{(replay.cow.matchedVolumeShare * 100).toFixed(1)}%</span> of Gemel&apos;s
           volume was matched.
         </Finding>
-        {feeGap !== undefined ? (
+        {feeGap !== undefined && lowFee ? (
           <Finding figure={`~${Math.round(feeGap)}`} unit="bps dearer on fees">
-            Today&apos;s real Base and Unichain pools charge 0.05%. On fees alone a trader there pays about{' '}
-            <span className="num">{Math.round(feeGap)}</span> bps less than on Gemel at {pct(replay.control.feePips)}.
+            Today&apos;s real Base and Unichain pools charge {pct(lowFee.feePips)}. On fees alone a trader there pays
+            about <span className="num">{Math.round(feeGap)}</span> bps less than on Gemel at {pct(FEE_PIPS)}.
             Nothing here says Gemel is cheaper than today&apos;s real pools.
           </Finding>
         ) : null}
@@ -78,11 +82,9 @@ function ReplayFindings({ replay, realGap }: { replay: ReplayResult; realGap: Re
           figure={`${replay.lp.gemelPnlVsHoldBps.toFixed(3)} vs ${replay.lp.controlPnlVsHoldBps.toFixed(3)}`}
           unit="bps"
         >
-          LPs against holding the starting reserves: Gemel <span className="num">{replay.lp.gemelPnlVsHoldBps.toFixed(3)}</span>{' '}
-          bps, the plain pools <span className="num">{replay.lp.controlPnlVsHoldBps.toFixed(3)}</span> bps.{' '}
-          {replay.lp.controlPnlVsHoldBps > replay.lp.gemelPnlVsHoldBps
-            ? 'The plain pools came out slightly ahead: what traders save on netted flow is fee the LPs do not collect.'
-            : 'Gemel came out ahead.'}
+          Gemel LPs earned {replay.lp.controlPnlVsHoldBps > replay.lp.gemelPnlVsHoldBps ? "slightly less than the control's" : "more than the control's"}:{' '}
+          <span className="num">{replay.lp.gemelPnlVsHoldBps.toFixed(3)}</span> vs{' '}
+          <span className="num">{replay.lp.controlPnlVsHoldBps.toFixed(3)}</span> bps vs hold over the {WORD[hours] ?? hours} hours.
         </Finding>
         {realGap ? (
           <Finding figure={realGap.twGapBps.toFixed(2)} unit="bps apart">
