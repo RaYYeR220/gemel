@@ -13,8 +13,14 @@ export type DemoSigner = Pick<
 
 /** The demo has no signer: the key is missing or is not a 32-byte hex key. The message never holds the value. */
 export class SignerMissing extends Error {
-  constructor(why: 'unset' | 'malformed') {
-    super(why === 'unset' ? `${KEY_VAR} is not set` : `${KEY_VAR} is not a 32-byte hex key`);
+  constructor(why: 'unset' | 'malformed' | 'fixtures') {
+    super(
+      why === 'unset'
+        ? `${KEY_VAR} is not set`
+        : why === 'fixtures'
+          ? 'the demo signer is off while the data API serves recorded fixtures'
+          : `${KEY_VAR} is not a 32-byte hex key`,
+    );
     this.name = 'SignerMissing';
   }
 }
@@ -29,14 +35,18 @@ function keyHex(env: Record<string, string | undefined>): Hex | undefined {
   return /^0x[0-9a-fA-F]{64}$/.test(hex) ? (hex as Hex) : undefined;
 }
 
-/** Whether the server has a demo key (its format checked, its value never read out). */
+/** The data API answers from recorded fixtures (local and test runs only, as in `getGemel`): nothing may be sent. */
+const servesFixtures = (env: Record<string, string | undefined>) => env.GEMEL_FIXTURES === '1' && !env.VERCEL;
+
+/** Whether the server has a demo key (its format checked, its value never read out) and reads the real chains. */
 export function demoConfigured(env: Record<string, string | undefined> = process.env): boolean {
-  return keyHex(env) !== undefined;
+  return !servesFixtures(env) && keyHex(env) !== undefined;
 }
 
 /** The shared demo signer: a Gemel client whose account signs locally with the demo key. */
 export function getDemoSigner(): DemoSigner {
   if (signer) return signer;
+  if (servesFixtures(process.env)) throw new SignerMissing('fixtures');
   if (!process.env[KEY_VAR]?.trim()) throw new SignerMissing('unset');
   const hex = keyHex(process.env);
   if (!hex) throw new SignerMissing('malformed');
@@ -93,24 +103,33 @@ class Mutex {
 export interface NonceKeeperOptions {
   /** How long a click waits for the chain's signer before it is told to retry (default 8 s). */
   lockTimeoutMs?: number;
+  /** How long this instance's own count is trusted over the endpoint's (default 20 s). */
+  cursorTtlMs?: number;
+  now?: () => number;
 }
 
 /**
  * Hands out the demo signer's nonces, one chain at a time. Inside the chain's lock the nonce is the endpoint's pending
- * count, or one past the last nonce this instance broadcast if the endpoint has not caught up with it yet. Every
- * broadcast is reported back (`sent` / `unsent`); a broadcast that failed makes the next click trust the endpoint
- * alone again, so a nonce it never took is reused rather than skipped.
+ * count, raised to this instance's own count (one past the last nonce it broadcast) while that count is under 20 s
+ * old: long enough to cover an endpoint that has not caught up, short enough that a count gone wrong (a transaction
+ * dropped, another instance sending) heals by itself. Every broadcast is reported back: `sent` moves the count up;
+ * `unsent` (a refused broadcast, or one whose receipt never came) moves it down to that nonce, so a nonce the chain
+ * never took is used again rather than skipped.
  */
 export class NonceKeeper {
   private readonly locks = new Map<ChainKey, Mutex>();
-  private readonly next = new Map<ChainKey, number>();
+  private readonly cursor = new Map<ChainKey, { next: number; atMs: number }>();
   private readonly lockTimeoutMs: number;
+  private readonly cursorTtlMs: number;
+  private readonly now: () => number;
 
   constructor(
     private readonly pending: (chain: ChainKey) => Promise<number>,
     opts: NonceKeeperOptions = {},
   ) {
     this.lockTimeoutMs = opts.lockTimeoutMs ?? 8_000;
+    this.cursorTtlMs = opts.cursorTtlMs ?? 20_000;
+    this.now = opts.now ?? Date.now;
   }
 
   /**
@@ -128,7 +147,6 @@ export class NonceKeeper {
         return await fn(nonce);
       } catch (err) {
         if (!isNonceError(err)) throw err;
-        this.next.delete(chain);
         return await fn(Math.max(await this.take(chain), nonce + 1));
       }
     } finally {
@@ -138,17 +156,27 @@ export class NonceKeeper {
 
   /** `nonce` was accepted by the chain's send endpoint. */
   sent(chain: ChainKey, nonce: number): void {
-    this.next.set(chain, Math.max(this.next.get(chain) ?? 0, nonce + 1));
+    const c = this.live(chain);
+    this.cursor.set(chain, { next: Math.max(c?.next ?? 0, nonce + 1), atMs: this.now() });
   }
 
-  /** A broadcast failed: the next nonce comes from the endpoint alone. */
-  unsent(chain: ChainKey): void {
-    this.next.delete(chain);
+  /** `nonce` was refused, or its receipt never came: the count goes back to it, so the next click may use it again. */
+  unsent(chain: ChainKey, nonce: number): void {
+    const c = this.live(chain);
+    if (c && nonce < c.next) this.cursor.set(chain, { next: nonce, atMs: this.now() });
+  }
+
+  /** The instance's own count while it is fresh; undefined once it is older than the TTL. */
+  private live(chain: ChainKey): { next: number; atMs: number } | undefined {
+    const c = this.cursor.get(chain);
+    if (c && this.now() - c.atMs < this.cursorTtlMs) return c;
+    this.cursor.delete(chain);
+    return undefined;
   }
 
   private async take(chain: ChainKey): Promise<number> {
     const fromChain = await this.pending(chain);
-    return Math.max(fromChain, this.next.get(chain) ?? 0);
+    return Math.max(fromChain, this.live(chain)?.next ?? 0);
   }
 }
 

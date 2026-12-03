@@ -8,6 +8,7 @@ import type {
   DemoOrderDTO,
   DemoResultDTO,
   DemoStatusDTO,
+  DemoTxDTO,
   DrainRefusalDTO,
   Freshness,
   GuardReason,
@@ -61,6 +62,8 @@ function sends(action: DemoAction, b: DemoButtonDTO | undefined, capUsdc?: strin
       return `Five buys on ${SHORT[buy]} and five sells on ${SHORT[sell]}, timed into one batch so they net against each other.`;
     }
     case 'drain-base':
+      if (b?.gated === 'move-in-flight') return 'A gETH move is already under way, and the clearing contract runs one at a time: a click shows it.';
+      if (b?.gated === 'paused') return 'gETH moves are paused after a failed one: a click shows until which Lasna block.';
       if (b?.notNeeded) return "Base is already under a quarter of the pool's gETH: a click shows the move it starts.";
       if (b?.overCap && b.needUsdc) {
         const over =
@@ -76,6 +79,22 @@ function sends(action: DemoAction, b: DemoButtonDTO | undefined, capUsdc?: strin
 
 type Message = { kind: 'refused' | 'limit' | 'error' | 'drain'; text: React.ReactNode };
 
+/** A transaction the signer broadcast, linked; for those that came back without an order. */
+function SentTxs({ txs, label }: { txs: DemoTxDTO[]; label: string }) {
+  return (
+    <p className={styles.small} data-testid="demo-txs" data-label={label}>
+      {label}:{' '}
+      {txs.map((t, i) => (
+        <span key={t.txHash}>
+          {i ? ', ' : ''}
+          {SHORT[t.chain]} <TxLink chain={t.chain} hash={t.txHash} />
+        </span>
+      ))}
+      .
+    </p>
+  );
+}
+
 interface Run {
   key: number;
   atMs: number;
@@ -86,15 +105,30 @@ function limitText(reason: string, retryAfterSec: number, s?: DemoStatusDTO): st
   const wait = retryAfterSec >= 3600 ? `${Math.round(retryAfterSec / 3600)} h` : retryAfterSec >= 60 ? `${Math.round(retryAfterSec / 60)} min` : `${retryAfterSec} s`;
   if (reason === 'ip-minute') return `That is ${s?.limits.perMinute ?? 6} clicks in a minute from this address. Try again in ${wait}.`;
   if (reason === 'ip-day') return `That is ${s?.limits.perDay ?? 30} clicks today from this address. The demo opens again at 00:00 UTC (in ${wait}).`;
+  if (reason === 'ip-orders') {
+    return `That is ${s?.limits.perDayOrders ?? 20} demo orders today from this address (a burst counts ten). The demo opens again at 00:00 UTC (in ${wait}).`;
+  }
   return `Today's ${s?.limits.dailyCap ?? 60} demo orders are used up. The demo opens again at 00:00 UTC (in ${wait}).`;
 }
 
 function DrainNote({ body }: { body: DrainRefusalDTO }) {
   const c = body.custody;
   const m = body.lastMove;
+  const g = body.gate;
   return (
     <>
-      {body.error === 'drain-not-needed' ? (
+      {g?.kind === 'move-in-flight' ? (
+        <>
+          A gETH move is already under way (<span className="num">#{g.moveId}</span>, {formatUnits18(g.amount)} gETH{' '}
+          {SHORT[g.fromChain]} to {SHORT[g.toChain]}), and the clearing contract runs one at a time: a buy now would not start
+          another. Nothing was sent.{' '}
+        </>
+      ) : g?.kind === 'paused' ? (
+        <>
+          gETH moves are paused after a failed one until Lasna block <span className="num">{g.untilLasnaBlock}</span> (now{' '}
+          <span className="num">{g.lasnaBlock}</span>): a buy now would not start one. Nothing was sent.{' '}
+        </>
+      ) : body.error === 'drain-not-needed' ? (
         <>Base already holds less than a quarter of the pool&apos;s gETH, so the clearing contract moves inventory without any buy. </>
       ) : (
         <>
@@ -181,14 +215,22 @@ function RunView({ run, nowMs }: { run: Run; nowMs: number }) {
         </p>
       </header>
       {result.note ? <p className={styles.small}>{result.note}</p> : null}
+      {result.pending?.length ? <SentTxs txs={result.pending} label="Sent, no receipt yet" /> : null}
+      {result.failed?.length ? <SentTxs txs={result.failed} label="Confirmed without an order" /> : null}
+      {result.budget ? (
+        <p className={styles.small}>
+          This server has sent <span className="num">{result.budget.ordersToday}</span> of its{' '}
+          <span className="num">{result.budget.dailyCap}</span> demo orders today (UTC).
+        </p>
+      ) : null}
       {result.control ? (
         <p className={styles.small} data-testid="demo-control">
           Plain pools: the swap <TxLink chain="base" hash={result.control.swapTx} /> opened a gap of{' '}
           <span className="num">{formatBps(result.control.gapBpsBefore / 100)}%</span> between the chains; one arbitrage step (
-          {result.control.arbTxs.map((tx, i) => (
-            <span key={tx}>
+          {result.control.arbTxs.map((t, i) => (
+            <span key={t.txHash}>
               {i ? ', ' : ''}
-              <TxLink chain={i === 0 ? 'base' : 'unichain'} hash={tx} />
+              {SHORT[t.chain]} <TxLink chain={t.chain} hash={t.txHash} />
             </span>
           ))}
           ) left <span className="num">{formatBps(result.control.gapBpsAfter / 100)}%</span> and took{' '}
@@ -246,6 +288,16 @@ export function DemoPanel() {
           setMessage({ kind: 'limit', text: limitText(String(b.reason), Number(b.retryAfterSec ?? 60), s) });
         } else if (res.status === 409) {
           setMessage({ kind: 'drain', text: <DrainNote body={body as DrainRefusalDTO} /> });
+        } else if (b.error === 'send-failed' && typeof b.txHash === 'string' && (b.chain === 'base' || b.chain === 'unichain')) {
+          setMessage({
+            kind: 'error',
+            text: (
+              <>
+                The transaction <TxLink chain={b.chain} hash={b.txHash} /> confirmed on {NAME[b.chain]} without placing an
+                order. Try again in a few seconds.
+              </>
+            ),
+          });
         } else if (b.error === 'busy') {
           setMessage({ kind: 'refused', text: `The signer is sending another click. Try again in ${Number(b.retryAfterSec ?? 5)} s.` });
         } else if (b.error === 'refused' && typeof b.reason === 'string') {
@@ -266,8 +318,6 @@ export function DemoPanel() {
     },
     [s],
   );
-
-  const left = s ? Math.max(0, s.limits.dailyCap - s.limits.ordersToday) : undefined;
 
   return (
     <section className={styles.section} aria-labelledby="demo-title" data-testid="demo-panel">
@@ -318,8 +368,14 @@ export function DemoPanel() {
           )
         ) : (
           <>
-            <span className="num">{left}</span> of <span className="num">{s.limits.dailyCap}</span> demo orders left today
-            (UTC), {s.limits.perMinute} clicks a minute per visitor.
+            {status.stale ? (
+              <span data-testid="demo-stale">
+                Checks stale since <span className="num">{formatClock(status.staleSinceMs ?? s.asOfMs)}</span>: the buttons
+                show the last good read, and every click is checked again before anything is sent.{' '}
+              </span>
+            ) : null}
+            Up to {s.limits.perMinute} clicks a minute and {s.limits.perDayOrders} orders a day per visitor (a burst counts
+            ten).
             {s.signer ? (
               <>
                 {' '}

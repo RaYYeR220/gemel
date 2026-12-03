@@ -15,11 +15,12 @@ import {
   type SwapParams,
 } from '@gemel/sdk';
 import { describe, expect, it } from 'vitest';
-import type { DemoResultDTO, DrainRefusalDTO } from '@/lib/dto';
+import type { DemoResultDTO, DemoStatusDTO, DrainRefusalDTO } from '@/lib/dto';
 import { readFixture } from '@/lib/server/gemel';
 import {
   BUY_IN,
   CONTROL_NOT_DEPLOYED,
+  InFlight,
   SELL_IN,
   burstSchedule,
   chooseSide,
@@ -28,9 +29,9 @@ import {
   runControl,
   type ControlPort,
 } from '@/lib/server/demo/actions';
-import { evaluateGuard } from '@/lib/server/demo/guard';
+import { evaluateGuard, type GuardInput, type MoveGate } from '@/lib/server/demo/guard';
 import { demoButtons, handleDemo, redact, type DemoDeps } from '@/lib/server/demo/handler';
-import { Limiter, clientIp, demoConfig } from '@/lib/server/demo/limits';
+import { Limiter, clientIp, demoConfig, visitorKey } from '@/lib/server/demo/limits';
 import { Busy, NonceKeeper, demoConfigured, type DemoSigner } from '@/lib/server/demo/signer';
 
 const E18 = 10n ** 18n;
@@ -55,8 +56,17 @@ interface Signed {
   p: SwapParams;
 }
 
+/** How the fake chain answers the receipt wait for the `i`-th broadcast (0-based): placed by default. */
+type Receipt = 'placed' | 'hang' | 'revert' | 'slow';
+
 /** A demo signer that signs and sends nothing real: it records every signature and broadcast, with the fake clock. */
-function fakeSigner(clock: { t: number }, s: GemelStatus, holdings = HOLD, pending: Record<ChainKey, number> = { base: 19, unichain: 14 }) {
+function fakeSigner(
+  clock: { t: number },
+  s: GemelStatus,
+  holdings = HOLD,
+  pending: Record<ChainKey, number> = { base: 19, unichain: 14 },
+  receipt: (i: number) => Receipt = () => 'placed',
+) {
   const signed: Signed[] = [];
   const broadcasts: { chain: ChainKey; nonce: number; atMs: number; hash: Hex }[] = [];
   const raws = new Map<Hex, Signed>();
@@ -78,15 +88,25 @@ function fakeSigner(clock: { t: number }, s: GemelStatus, holdings = HOLD, pendi
       await Promise.resolve();
       return hash;
     },
-    placedBy: async (chain, txHash, sentAtMs) => ({
-      chain,
-      orderId: ++ids[chain],
-      txHash,
-      blockNumber: 1n,
-      originTsMs: sentAtMs + 200,
-      resolutionMs: chain === 'base' ? 200 : 1000,
-      sentAtMs,
-    }),
+    placedBy: async (chain, txHash, sentAtMs) => {
+      const how = receipt(broadcasts.findIndex((b) => b.hash === txHash));
+      if (how === 'hang') return new Promise<never>(() => {});
+      if (how === 'slow') await new Promise((r) => setTimeout(r, 20));
+      if (how === 'revert') {
+        const e = new Error(`swap on ${chain} reverted: ${txHash}`);
+        e.name = 'SwapReverted';
+        throw e;
+      }
+      return {
+        chain,
+        orderId: ++ids[chain],
+        txHash,
+        blockNumber: 1n,
+        originTsMs: sentAtMs + 200,
+        resolutionMs: chain === 'base' ? 200 : 1000,
+        sentAtMs,
+      };
+    },
     // A lagging endpoint: the pending count never moves on its own.
     pendingNonce: async (chain) => {
       await new Promise((r) => setTimeout(r, 1));
@@ -111,21 +131,40 @@ const MOVE: MoveTrace = {
   status: 'in',
 };
 
-function deps(over: { status?: GemelStatus; holdings?: Record<ChainKey, Holdings>; env?: Record<string, string>; startMs?: number } = {}) {
+function deps(
+  over: {
+    status?: GemelStatus;
+    holdings?: Record<ChainKey, Holdings>;
+    env?: Record<string, string>;
+    startMs?: number;
+    receipt?: (i: number) => Receipt;
+    moveGate?: MoveGate;
+    stale?: boolean;
+  } = {},
+) {
   const s = over.status ?? status();
   const holdings = over.holdings ?? HOLD;
   const clock = { t: over.startMs ?? Date.UTC(2026, 11, 4, 12, 0, 0, 300) };
-  const fake = fakeSigner(clock, s, holdings);
+  const fake = fakeSigner(clock, s, holdings, undefined, over.receipt);
   const config = demoConfig(over.env ?? {});
-  const keeper = new NonceKeeper((c) => fake.signer.pendingNonce(c));
+  const keeper = new NonceKeeper((c) => fake.signer.pendingNonce(c), { now: () => clock.t });
   const logs: string[] = [];
+  const timeouts: number[] = [];
   const d: DemoDeps = {
     config,
     limiter: new Limiter(config),
     configured: () => true,
     signer: () => fake.signer,
     nonces: () => keeper,
-    guardInput: async () => ({ status: s, stale: false, holdings, rcFloorWei: config.rcFloorWei }),
+    inFlight: new InFlight(() => clock.t),
+    guardInput: async (): Promise<GuardInput> => ({
+      status: s,
+      stale: over.stale ?? false,
+      asOfMs: clock.t - 400,
+      holdings,
+      rcFloorWei: config.rcFloorWei,
+      ...(over.moveGate ? { moveGate: over.moveGate } : {}),
+    }),
     lastMove: async () => MOVE,
     control: () =>
       controlAvailability(undefined, () => {
@@ -135,15 +174,20 @@ function deps(over: { status?: GemelStatus; holdings?: Record<ChainKey, Holdings
     sleep: async (ms) => {
       clock.t += ms;
     },
+    // Real time, but never more than 50 ms: a receipt that hangs is given up quickly.
+    timeout: (ms) => {
+      timeouts.push(ms);
+      return new Promise((r) => setTimeout(r, Math.min(ms, 50)));
+    },
     spent: () => {},
     log: (l) => logs.push(l),
   };
-  return { d, fake, clock, logs };
+  return { d, fake, clock, logs, keeper, timeouts };
 }
 
 describe('limits', () => {
   it('limits_perIpPerMinute', () => {
-    const l = new Limiter({ perMinute: 6, perDay: 30, dailyCap: 60 });
+    const l = new Limiter({ perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60 });
     const t0 = 1_000_000_000;
     for (let i = 0; i < 6; i++) {
       expect(l.check('1.2.3.4', t0 + i * 5000, 1)).toEqual({ ok: true });
@@ -162,7 +206,7 @@ describe('limits', () => {
   });
 
   it('limits_perIpPerDay', () => {
-    const l = new Limiter({ perMinute: 6, perDay: 3, dailyCap: 60 });
+    const l = new Limiter({ perMinute: 6, perDay: 3, perDayOrders: 20, dailyCap: 60 });
     const t0 = Date.UTC(2026, 11, 4, 23, 0, 0);
     for (let i = 0; i < 3; i++) l.commit('ip', t0 + i * 61_000, 1);
     const r = l.check('ip', t0 + 10 * 60_000, 1);
@@ -172,7 +216,7 @@ describe('limits', () => {
   });
 
   it('limits_dailyCapCountsBurstAsTen', () => {
-    const l = new Limiter({ perMinute: 6, perDay: 30, dailyCap: 60 });
+    const l = new Limiter({ perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60 });
     const t0 = Date.UTC(2026, 11, 4, 12, 0, 0);
     for (let i = 0; i < 6; i++) {
       expect(l.check(`10.0.0.${i}`, t0 + i, 10)).toEqual({ ok: true });
@@ -187,6 +231,42 @@ describe('limits', () => {
     expect(l.check('10.0.0.99', Date.UTC(2026, 11, 5), 10)).toEqual({ ok: true });
   });
 
+  it('limits_perIpOrderBudget', () => {
+    const l = new Limiter({ perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60 });
+    const t0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      expect(l.check('7.7.7.7', t0 + i, 10)).toEqual({ ok: true });
+      l.commit('7.7.7.7', t0 + i, 10);
+    }
+    // Two bursts are this address's 20 orders: a third, or even one more swap, waits for the next UTC day.
+    const third = l.check('7.7.7.7', t0 + 10, 10);
+    expect(third).toMatchObject({ ok: false, reason: 'ip-orders' });
+    if (!third.ok) expect(third.retryAfterSec).toBe(12 * 3600);
+    expect(l.check('7.7.7.7', t0 + 10, 1)).toMatchObject({ ok: false, reason: 'ip-orders' });
+    expect(l.check('8.8.8.8', t0 + 10, 10)).toEqual({ ok: true });
+    expect(l.check('7.7.7.7', Date.UTC(2026, 11, 5, 0, 0, 1), 10)).toEqual({ ok: true });
+    // A click that sent nothing gives its orders back.
+    l.refund('7.7.7.7', t0 + 20, 10);
+    expect(l.check('7.7.7.7', t0 + 20, 10)).toEqual({ ok: true });
+    expect(l.ordersToday(t0 + 20)).toBe(10);
+  });
+
+  it('limits_ipv6KeyedBy64', () => {
+    expect(visitorKey('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64');
+    expect(visitorKey('2001:0DB8:0001:0002:ffff:ffff:ffff:ffff')).toBe('2001:db8:1:2::/64');
+    expect(visitorKey('[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64');
+    expect(visitorKey('2001:db8:1:3::1')).toBe('2001:db8:1:3::/64');
+    expect(visitorKey('::ffff:1.2.3.4')).toBe('1.2.3.4');
+    expect(visitorKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    expect(visitorKey(' 1.2.3.4 ')).toBe('1.2.3.4');
+    expect(visitorKey('unknown')).toBe('unknown');
+    // Every address in one /64 shares the visitor's limits.
+    const l = new Limiter({ perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60 });
+    for (let i = 0; i < 6; i++) l.commit(`2001:db8:1:2::${i + 1}`, 1_000 + i, 1);
+    expect(l.check('2001:db8:1:2:ffff::7', 2_000, 1)).toMatchObject({ ok: false, reason: 'ip-minute' });
+    expect(l.check('2001:db8:1:3::7', 2_000, 1)).toEqual({ ok: true });
+  });
+
   it('limits_clientIp', () => {
     expect(clientIp(new Headers({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '1.1.1.1, 2.2.2.2' }))).toBe('9.9.9.9');
     expect(clientIp(new Headers({ 'x-forwarded-for': ' 1.1.1.1 , 2.2.2.2' }))).toBe('1.1.1.1');
@@ -195,7 +275,8 @@ describe('limits', () => {
 
   it('limits_configFromEnv', () => {
     const c = demoConfig({ DEMO_DAILY_CAP: '60', DEMO_IP_PER_MIN: '6', DEMO_IP_PER_DAY: '30', DEMO_RC_FLOOR_LREACT: '3', DEMO_DRAIN_MAX_USDC: '6' });
-    expect(c).toEqual({ perMinute: 6, perDay: 30, dailyCap: 60, rcFloorWei: 3n * E18, drainMaxUsdc: 6_000_000n });
+    expect(c).toEqual({ perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60, rcFloorWei: 3n * E18, drainMaxUsdc: 6_000_000n });
+    expect(demoConfig({ DEMO_IP_ORDERS_PER_DAY: '12' }).perDayOrders).toBe(12);
     expect(demoConfig({ DEMO_RC_FLOOR_LREACT: '2.5', DEMO_DRAIN_MAX_USDC: 'lots' })).toMatchObject({ rcFloorWei: 25n * 10n ** 17n, drainMaxUsdc: 6_000_000n });
   });
 });
@@ -220,7 +301,7 @@ describe('guard', () => {
     const input = (patch: (s: GemelStatus) => void, holdings = HOLD, stale = false) => {
       const s = status();
       patch(s);
-      return { status: s, stale, holdings, rcFloorWei: 3n * E18 };
+      return { status: s, stale, asOfMs: 0, holdings, rcFloorWei: 3n * E18 };
     };
     const none = () => {};
     expect(evaluateGuard(input(none), 'base')).toEqual({ ok: true });
@@ -285,12 +366,47 @@ describe('nonces', () => {
     expect(calls).toBe(1);
   });
 
-  it('withNonce_trustsEndpointAfterFailedSend', async () => {
+  it('nonce_unsentRollsBackToLowest', async () => {
     const keeper = new NonceKeeper(async () => 10);
-    await keeper.withNonce('base', async (n) => keeper.sent('base', n));
+    for (const n of [10, 11, 12]) keeper.sent('base', n);
+    expect(await keeper.withNonce('base', async (n) => n)).toBe(13);
+    // A refused 11 moves the count back to 11, not to the endpoint's 10 and not past 11.
+    keeper.unsent('base', 11);
     expect(await keeper.withNonce('base', async (n) => n)).toBe(11);
-    keeper.unsent('base');
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(10);
+    // A nonce above the count changes nothing; the lowest refused one wins.
+    keeper.unsent('base', 14);
+    keeper.unsent('base', 12);
+    expect(await keeper.withNonce('base', async (n) => n)).toBe(11);
+    // The endpoint's count still wins once it is higher.
+    const ahead = new NonceKeeper(async () => 20);
+    ahead.sent('base', 10);
+    ahead.unsent('base', 10);
+    expect(await ahead.withNonce('base', async (n) => n)).toBe(20);
+  });
+
+  it('nonce_cursorExpiresAfter20s', async () => {
+    let t = 1_000_000;
+    const keeper = new NonceKeeper(async () => 10, { now: () => t });
+    keeper.sent('unichain', 10);
+    keeper.sent('unichain', 11);
+    t += 19_000;
+    expect(await keeper.withNonce('unichain', async (n) => n)).toBe(12);
+    // Past 20 s without a send, the instance's own count is dropped and the endpoint's is trusted.
+    t += 2_000;
+    expect(await keeper.withNonce('unichain', async (n) => n)).toBe(10);
+  });
+
+  it('nonce_receiptTimeoutRollsBack', async () => {
+    // The first send's receipt never comes: the click answers with its hash, and its nonce is handed back.
+    const { d, fake } = deps({ receipt: (i) => (i === 0 ? 'hang' : 'placed') });
+    const first = await handleDemo('swap-base', '1.1.1.1', d);
+    expect(first.status).toBe(200);
+    const body = (await first.json()) as DemoResultDTO;
+    expect(body.orders).toHaveLength(0);
+    expect(body.pending).toEqual([{ chain: 'base', txHash: fake.broadcasts[0].hash }]);
+    const second = await handleDemo('swap-base', '2.2.2.2', d);
+    expect(second.status).toBe(200);
+    expect(fake.broadcasts.map((b) => b.nonce)).toEqual([19, 19]);
   });
 
   it('withNonce_busyWhenHeld', async () => {
@@ -305,6 +421,55 @@ describe('nonces', () => {
     release();
     await held;
     expect(await keeper.withNonce('unichain', async (n) => n)).toBe(0);
+  });
+});
+
+describe('deadline', () => {
+  it('deadline_pendingOrderAnswers200WithItsHash', async () => {
+    const { d, fake, timeouts } = deps({ receipt: () => 'hang' });
+    const t0 = Date.now();
+    const res = await handleDemo('swap-unichain', '1.1.1.1', d);
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DemoResultDTO;
+    expect(body).toMatchObject({ action: 'swap-unichain', orders: [], pending: [{ chain: 'unichain', txHash: fake.broadcasts[0].hash }] });
+    expect(body.note).toMatch(/explorer/);
+    // The receipt is waited for no longer than the request's budget.
+    expect(Math.max(...timeouts.filter((ms) => ms !== 8_000))).toBeLessThanOrEqual(18_000);
+  });
+
+  it('deadline_budgetLessLockWait', async () => {
+    const { d, clock, timeouts } = deps();
+    const realGuard = d.guardInput;
+    // Five seconds pass before the click gets to send (reads, the signer lock): the receipt gets the rest.
+    d.guardInput = async (c) => {
+      clock.t += 5_000;
+      return realGuard(c);
+    };
+    expect((await handleDemo('swap-base', '1.1.1.1', d)).status).toBe(200);
+    expect(timeouts.filter((ms) => ms !== 8_000)).toEqual([13_000]);
+  });
+
+  it('deadline_revertAnswers502WithItsHash', async () => {
+    const { d, fake } = deps({ receipt: () => 'revert' });
+    const res = await handleDemo('swap-base', '1.1.1.1', d);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'send-failed', chain: 'base', txHash: fake.broadcasts[0].hash });
+  });
+
+  it('burst_returnsEveryBroadcastOrder', async () => {
+    // Of the ten, one never gets a receipt and one reverts; the other eight are placed.
+    const { d, fake } = deps({ receipt: (i) => (i === 2 ? 'hang' : i === 7 ? 'revert' : 'placed') });
+    const res = await handleDemo('burst', '1.1.1.1', d);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DemoResultDTO;
+    expect(body.orders).toHaveLength(8);
+    expect(body.pending).toEqual([{ chain: fake.broadcasts[2].chain, txHash: fake.broadcasts[2].hash }]);
+    expect(body.failed).toEqual([{ chain: fake.broadcasts[7].chain, txHash: fake.broadcasts[7].hash }]);
+    const returned = new Set([...body.orders.map((o) => o.txHash), ...body.pending!.map((t) => t.txHash), ...body.failed!.map((t) => t.txHash)]);
+    expect(returned).toEqual(new Set(fake.broadcasts.map((b) => b.hash)));
+    expect(body.note).toMatch(/1 had no receipt/);
+    expect(body.note).toMatch(/1 confirmed without placing an order/);
   });
 });
 
@@ -448,6 +613,34 @@ describe('drain', () => {
     expect(z.amountIn!).toBeGreaterThan(6_000_000n);
   });
 
+  it('drain_heldBackByTheMoveSlot', async () => {
+    const s = withCustody(3_500_000_000_000_000n, 8_947_886_616_723_725n);
+    const rich = { ...HOLD, base: { ...HOLD.base, usdc: 10_000_000n } };
+    const inFlight: MoveGate = { phase: 2, id: 9n, from: 1, to: 0, amount: 2n * 10n ** 15n, readyBlock: 0n, lasnaBlock: 9_900_000n };
+    const busy = deps({ status: s, holdings: rich, moveGate: inFlight });
+    const res = await handleDemo('drain-base', '1.1.1.1', busy.d);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: 'drain-gated',
+      gate: { kind: 'move-in-flight', moveId: '9', fromChain: 'unichain', toChain: 'base', amount: '2000000000000000' },
+    });
+    expect(busy.fake.signed).toHaveLength(0);
+    expect((await demoButtons(busy.d)).buttons['drain-base']).toMatchObject({ ok: true, gated: 'move-in-flight' });
+
+    const pausedGate: MoveGate = { phase: 0, id: 9n, from: 1, to: 0, amount: 0n, readyBlock: 9_900_050n, lasnaBlock: 9_900_000n };
+    const paused = deps({ status: s, holdings: rich, moveGate: pausedGate });
+    expect(await (await handleDemo('drain-base', '1.1.1.1', paused.d)).json()).toMatchObject({
+      error: 'drain-gated',
+      gate: { kind: 'paused', untilLasnaBlock: '9900050', lasnaBlock: '9900000' },
+    });
+
+    // An idle slot holds nothing back: the buy goes out, and its note hedges on a deposit waiting to land.
+    const idle = deps({ status: s, holdings: rich, moveGate: { ...pausedGate, readyBlock: 9_899_000n } });
+    const sent = await handleDemo('drain-base', '1.1.1.1', idle.d);
+    expect(sent.status).toBe(200);
+    expect(((await sent.json()) as DemoResultDTO).note).toMatch(/deposit that is waiting to land/);
+  });
+
   it('drain_notNeededBelowWatermark', async () => {
     const s = withCustody(3_000_000_000_000_000n, 9_447_886_616_723_725n);
     expect('notNeeded' in drainSizing(s)).toBe(true);
@@ -477,19 +670,90 @@ describe('control', () => {
     const port: ControlPort = {
       swap: async () => `0x${'11'.repeat(32)}`,
       prices: async () => ({ gapBps: gaps.shift()! }),
-      arbStep: async () => ({ txs: [`0x${'22'.repeat(32)}`, `0x${'33'.repeat(32)}`], profitQuote: 1234n }),
+      arbStep: async () => ({
+        txs: [
+          { chain: 'unichain', txHash: `0x${'22'.repeat(32)}` },
+          { chain: 'base', txHash: `0x${'33'.repeat(32)}` },
+        ],
+        profitQuote: 1234n,
+      }),
     };
     expect(await runControl(port)).toEqual({
       swapTx: `0x${'11'.repeat(32)}`,
       gapBpsBefore: 120.5,
       gapBpsAfter: 3.25,
-      arbTxs: [`0x${'22'.repeat(32)}`, `0x${'33'.repeat(32)}`],
+      arbTxs: [
+        { chain: 'unichain', txHash: `0x${'22'.repeat(32)}` },
+        { chain: 'base', txHash: `0x${'33'.repeat(32)}` },
+      ],
       lpLossQuote: '1234',
     });
   });
 });
 
+describe('control wiring', () => {
+  it('control_fundsAndServiceChecked', async () => {
+    const swaps: string[] = [];
+    const port: ControlPort = {
+      swap: async (chain) => {
+        swaps.push(chain);
+        return `0x${'11'.repeat(32)}`;
+      },
+      prices: async () => ({ gapBps: 10 }),
+      arbStep: async () => ({ txs: [], profitQuote: 0n }),
+    };
+    const poor = { ...HOLD, base: { ...HOLD.base, usdc: 300_000n } };
+    const short = deps({ holdings: poor });
+    short.d.control = () => ({ ok: true, port });
+    const refused = await handleDemo('control', '1.1.1.1', short.d);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ error: 'refused', reason: 'signer-funds' });
+    const s = status();
+    s.rc.debt = 1n;
+    const indebted = deps({ status: s });
+    indebted.d.control = () => ({ ok: true, port });
+    expect(await (await handleDemo('control', '1.1.1.1', indebted.d)).json()).toEqual({ error: 'refused', reason: 'rc-debt' });
+    expect(swaps).toHaveLength(0);
+    const fine = deps();
+    fine.d.control = () => ({ ok: true, port });
+    const ok = await handleDemo('control', '1.1.1.1', fine.d);
+    expect(ok.status).toBe(200);
+    expect(swaps).toEqual(['base']);
+  });
+});
+
 describe('demo handler', () => {
+  it('demo_fundsCheckedInsideLock', async () => {
+    // 0.6 USDC on Base and no gETH: each click alone may buy (0.5 USDC floor), but not two at once.
+    const holdings = { ...HOLD, base: { ...HOLD.base, usdc: 600_000n, gEth: 0n } };
+    const { d, fake } = deps({ holdings, receipt: () => 'slow' });
+    const [a, b] = await Promise.all([handleDemo('swap-base', '1.1.1.1', d), handleDemo('swap-base', '2.2.2.2', d)]);
+    expect([a.status, b.status].sort()).toEqual([200, 503]);
+    const refused = a.status === 503 ? a : b;
+    expect(await refused.json()).toEqual({ error: 'refused', reason: 'signer-funds' });
+    expect(fake.broadcasts).toHaveLength(1);
+    // The refused click sent nothing, so its order is given back.
+    expect(d.limiter.ordersToday(d.now())).toBe(1);
+  });
+
+  it('demo_staleChecksShownOnButtons', async () => {
+    const { d, clock } = deps({ stale: true });
+    const body: DemoStatusDTO = await demoButtons(d);
+    expect(body.stale).toBe(true);
+    expect(body.asOfMs).toBe(clock.t - 400);
+    expect(body.staleSinceMs).toBe(clock.t - 400);
+    expect(body.buttons['swap-base']).toEqual({ ok: false, reason: 'stale' });
+    expect('ordersToday' in body.limits).toBe(false);
+    const fresh = await demoButtons(deps().d);
+    expect(fresh.stale).toBe(false);
+  });
+
+  it('demo_resultCarriesServerBudget', async () => {
+    const { d } = deps();
+    const body = (await (await handleDemo('swap-base', '1.1.1.1', d)).json()) as DemoResultDTO;
+    expect(body.budget).toEqual({ ordersToday: 1, dailyCap: 60 });
+  });
+
   it('demo_rateLimitedClickAnswers429', async () => {
     const { d } = deps({ env: { DEMO_IP_PER_MIN: '1' } });
     expect((await handleDemo('swap-base', '1.2.3.4', d)).status).toBe(200);
@@ -509,6 +773,9 @@ describe('demo handler', () => {
     expect(demoConfigured({ GEMEL_DEMO_KEY: 'nope' })).toBe(false);
     expect(demoConfigured({ GEMEL_DEMO_KEY: `0x${'1'.repeat(64)}` })).toBe(true);
     expect(demoConfigured({ GEMEL_DEMO_KEY: '1'.repeat(64) })).toBe(true);
+    // A server answering from recorded fixtures never signs, unless it is a hosted deployment (which ignores fixtures).
+    expect(demoConfigured({ GEMEL_DEMO_KEY: '1'.repeat(64), GEMEL_FIXTURES: '1' })).toBe(false);
+    expect(demoConfigured({ GEMEL_DEMO_KEY: '1'.repeat(64), GEMEL_FIXTURES: '1', VERCEL: '1' })).toBe(true);
   });
 
   it('demo_sendFailureSaysNothingOfTheKey', async () => {
@@ -554,12 +821,10 @@ describe('key hygiene', () => {
     }
   });
 
-  it('demo_keyNeverInBuiltClientChunks', () => {
-    const dir = join(root, '.next', 'static');
-    if (!existsSync(dir)) {
-      console.warn('no production build in .next: run `next build` first to scan the client chunks');
-      return;
-    }
+  const staticDir = join(root, '.next', 'static');
+  // Needs a production build (`next build`); without one there is nothing to scan.
+  it.skipIf(!existsSync(staticDir))('demo_keyNeverInBuiltClientChunks', () => {
+    const dir = staticDir;
     const chunks = walk(dir).filter((f) => f.endsWith('.js'));
     expect(chunks.length).toBeGreaterThan(0);
     const key = process.env.GEMEL_DEMO_KEY?.trim();

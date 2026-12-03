@@ -69,16 +69,29 @@ export interface ControlResultDTO {
   swapTx: Hex;
   gapBpsBefore: number;
   gapBpsAfter: number;
-  arbTxs: Hex[];
+  /** The arbitrage step's transactions, each on its own chain. */
+  arbTxs: { chain: ChainKey; txHash: Hex }[];
   /** The arbitrage profit, which the plain pools' LPs lose, in raw USDC. */
   lpLossQuote: string;
+}
+
+/** A transaction the signer broadcast whose order is not in `orders`: still unconfirmed, or confirmed without one. */
+export interface DemoTxDTO {
+  chain: ChainKey;
+  txHash: Hex;
 }
 
 export interface DemoResultDTO {
   action: DemoAction;
   orders: DemoOrderDTO[];
+  /** Broadcast, but no receipt within the request's time: follow them on the explorer. */
+  pending?: DemoTxDTO[];
+  /** Confirmed without placing an order (reverted). */
+  failed?: DemoTxDTO[];
   control?: ControlResultDTO;
   note?: string;
+  /** This server's demo orders today and its daily cap (each server instance counts its own). */
+  budget?: { ordersToday: number; dailyCap: number };
 }
 
 /** A chain's free inventory of each asset, as the clearing contract books it (raw). */
@@ -88,8 +101,15 @@ export interface CustodyDTO {
 }
 
 /** `drain-base` would cost more than the demo may spend: the state of Base's inventory instead. */
+/** What holds the clearing contract's next gETH move back, read from its move slot. */
+export type DrainGateDTO =
+  | { kind: 'move-in-flight'; moveId: string; fromChain: ChainKey; toChain: ChainKey; amount: string }
+  | { kind: 'paused'; untilLasnaBlock: string; lasnaBlock: string };
+
 export interface DrainRefusalDTO {
-  error: 'drain-over-cap' | 'drain-not-needed';
+  error: 'drain-over-cap' | 'drain-not-needed' | 'drain-gated';
+  /** For `drain-gated`: why no move could start now. */
+  gate?: DrainGateDTO;
   /** USDC the buy would take (raw), when sized. */
   needUsdc?: string;
   capUsdc: string;
@@ -119,12 +139,13 @@ export interface DemoButtonDTO {
   limitedBy?: 'cap' | 'signer';
   /** For `drain-base`: Base is already below the watermark, so a move is due without any buy. */
   notNeeded?: boolean;
+  /** For `drain-base`: a move cannot start now; a click explains why. */
+  gated?: DrainGateDTO['kind'];
 }
 
-export interface DemoStatusDTO {
+export interface DemoStatusDTO extends Freshness {
   configured: boolean;
   signer?: Hex;
   buttons: Record<DemoAction, DemoButtonDTO>;
-  limits: { perMinute: number; perDay: number; dailyCap: number; ordersToday: number; capUsdc: string };
-  asOfMs: number;
+  limits: { perMinute: number; perDay: number; perDayOrders: number; dailyCap: number; capUsdc: string };
 }

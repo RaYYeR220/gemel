@@ -116,7 +116,7 @@ test('demo_live_eachButton', async ({ page, request }) => {
       const r = await receipt(l.chain, l.tx);
       expect(r, `${l.chain} ${l.tx}`).not.toBeNull();
     }
-    record.push({ action, note: body.note, orders, txChecked: unique.length });
+    record.push({ action, note: body.note, orders, pending: body.pending, failed: body.failed, txChecked: unique.length });
   }
 
   mkdirSync('test-results', { recursive: true });

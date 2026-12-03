@@ -14,8 +14,17 @@ import {
   type Side,
   type SwapParams,
 } from '@gemel/sdk';
-import type { ControlResultDTO, CustodyDTO, DemoAction, DemoOrderDTO, DemoResultDTO, DrainRefusalDTO } from '@/lib/dto';
-import { SIGNER_FLOOR, type GuardInput, type Spend } from './guard.ts';
+import type {
+  ControlResultDTO,
+  CustodyDTO,
+  DemoAction,
+  DemoOrderDTO,
+  DemoResultDTO,
+  DemoTxDTO,
+  DrainGateDTO,
+  DrainRefusalDTO,
+} from '@/lib/dto';
+import { SIGNER_FLOOR, fundsGuard, type GuardInput, type MoveGate, type Spend } from './guard.ts';
 import type { DemoConfig } from './limits.ts';
 import type { DemoSigner, NonceKeeper } from './signer.ts';
 
@@ -64,10 +73,7 @@ export function burstSchedule(nowMs: number): { unichainAtMs: number; baseAtMs: 
 
 const covers = (held: bigint, need: bigint, floor: bigint) => held >= (need > floor ? need : floor);
 
-/**
- * Which chain buys in a burst (the other sells): Base, as the demo is described, unless only the reverse is
- * affordable for the signer.
- */
+/** Which chain buys in a burst (the other sells): Base, unless only the reverse is affordable for the signer. */
 export function burstBuyChain(holdings: Partial<Record<ChainKey, Holdings>>): ChainKey {
   const can = (buy: ChainKey) => {
     const b = holdings[buy];
@@ -121,7 +127,7 @@ export function drainSizing(status: GemelStatus): DrainSizing | { notNeeded: tru
     const q = quoteFromState(reserves, { side: 'buy', amountIn });
     return q.filled ? q.amountOut : 0n;
   };
-  // Twice the curve's whole USDC side can still not buy out its gETH; past that, no buy is big enough.
+  // The search stops at a thousand times the curve's USDC: a payout that even that cannot buy has no buy at all.
   const ceiling = reserves.quote * 1000n + MIN_BUY_IN;
   let lo = MIN_BUY_IN;
   let amountInMin: bigint | undefined;
@@ -163,13 +169,38 @@ const custodyOf = (status: GemelStatus): Record<ChainKey, CustodyDTO> => {
   return { base: one('base'), unichain: one('unichain') };
 };
 
+const CHAIN_OF_INDEX: readonly ChainKey[] = ['base', 'unichain'];
+
+/**
+ * What holds the next gETH move back, from the clearing contract's move slot: a move still under way (the policy
+ * starts one at a time per asset), or the pause after a failed one (`readyBlock`). The policy's other gates, a deposit
+ * waiting to land and the pool not yet seeded on both chains, have no view; the copy hedges on the first, and the
+ * second was passed when the pool was first funded on both chains.
+ */
+export function moveGateOf(gate: MoveGate | undefined): DrainGateDTO | undefined {
+  if (!gate) return undefined;
+  if (gate.phase !== 0) {
+    return {
+      kind: 'move-in-flight',
+      moveId: gate.id.toString(),
+      fromChain: CHAIN_OF_INDEX[gate.from] ?? 'base',
+      toChain: CHAIN_OF_INDEX[gate.to] ?? 'unichain',
+      amount: gate.amount.toString(),
+    };
+  }
+  if (gate.readyBlock > gate.lasnaBlock) {
+    return { kind: 'paused', untilLasnaBlock: gate.readyBlock.toString(), lasnaBlock: gate.lasnaBlock.toString() };
+  }
+  return undefined;
+}
+
 /** What a click on `action` would do now, decided from the pool's state and the signer's balances. */
 export type Plan =
   | { kind: 'swap'; chain: ChainKey; side: Side; spend: Spend[] }
   | { kind: 'burst'; buyChain: ChainKey; spend: Spend[] }
   | { kind: 'drain'; sizing: DrainSizing & { amountIn: bigint }; spend: Spend[] }
   | { kind: 'drain-refused'; body: Omit<DrainRefusalDTO, 'lastMove'>; sizing?: DrainSizing }
-  | { kind: 'control' };
+  | { kind: 'control'; spend: Spend[] };
 
 /** The chains an action sends on. */
 export const chainOfAction = (action: DemoAction): ChainKey | 'both' =>
@@ -196,8 +227,9 @@ export function planAction(action: DemoAction, input: GuardInput, config: Pick<D
     case 'drain-base': {
       const sizing = drainSizing(status);
       const signerUsdc = holdings.base?.usdc ?? 0n;
-      const body = (error: DrainRefusalDTO['error'], needUsdc?: bigint): Omit<DrainRefusalDTO, 'lastMove'> => ({
+      const body = (error: DrainRefusalDTO['error'], needUsdc?: bigint, gate?: DrainGateDTO): Omit<DrainRefusalDTO, 'lastMove'> => ({
         error,
+        ...(gate ? { gate } : {}),
         ...(needUsdc !== undefined ? { needUsdc: needUsdc.toString() } : {}),
         capUsdc: config.drainMaxUsdc.toString(),
         signerUsdc: signerUsdc.toString(),
@@ -205,6 +237,9 @@ export function planAction(action: DemoAction, input: GuardInput, config: Pick<D
         baseShareBps: sizing.baseShareBps,
         watermarkBps: WATERMARK_BPS,
       });
+      // A buy cannot start a move the policy is holding back: say why instead of spending on it.
+      const gate = moveGateOf(input.moveGate);
+      if (gate) return { kind: 'drain-refused', body: body('drain-gated', 'amountIn' in sizing ? sizing.amountIn : undefined, gate) };
       if ('notNeeded' in sizing) return { kind: 'drain-refused', body: body('drain-not-needed') };
       const { amountIn } = sizing;
       if (amountIn === undefined || amountIn > config.drainMaxUsdc || amountIn > signerUsdc) {
@@ -213,7 +248,8 @@ export function planAction(action: DemoAction, input: GuardInput, config: Pick<D
       return { kind: 'drain', sizing: { ...sizing, amountIn }, spend: [{ chain: 'base', side: 'buy', amountIn }] };
     }
     case 'control':
-      return { kind: 'control' };
+      // The plain pools are traded from the same signer: the same 0.2 USDC buy on Base.
+      return { kind: 'control', spend: [{ chain: 'base', side: 'buy', amountIn: BUY_IN }] };
   }
 }
 
@@ -224,8 +260,8 @@ export interface ControlPort {
   swap(chain: ChainKey, side: Side, amountIn: bigint): Promise<Hex>;
   /** The price gap between the two plain pools, in basis points. */
   prices(): Promise<{ gapBps: number }>;
-  /** One arbitrage step across the two plain pools: its transactions and its profit in raw USDC. */
-  arbStep(): Promise<{ txs: Hex[]; profitQuote: bigint }>;
+  /** One arbitrage step across the two plain pools: its transactions, each on its chain, and its profit in raw USDC. */
+  arbStep(): Promise<{ txs: DemoTxDTO[]; profitQuote: bigint }>;
 }
 
 export type ControlAvailability = { ok: true; port: ControlPort } | { ok: false; note: string };
@@ -266,13 +302,76 @@ export async function runControl(port: ControlPort): Promise<ControlResultDTO> {
 
 // ---------------------------------------------------------------- sending
 
+/** Inside the signer lock, the signer's fresh balances (less what is still in flight) cannot pay for the orders. */
+export class FundsShort extends Error {
+  constructor() {
+    super('the demo signer cannot pay for these orders');
+    this.name = 'FundsShort';
+  }
+}
+
+/** Inside the signer lock, the signer's balances could not be read. */
+export class FundsUnread extends Error {
+  constructor(cause: unknown) {
+    super('the demo signer balances could not be read', { cause });
+    this.name = 'FundsUnread';
+  }
+}
+
+/** A transaction that was broadcast and confirmed, but placed no order (it reverted). */
+export class SentNoOrder extends Error {
+  constructor(public readonly chain: ChainKey, public readonly txHash: Hex) {
+    super(`${chain}: ${txHash} placed no order`);
+    this.name = 'SentNoOrder';
+  }
+}
+
+/** Entries older than this no longer count: a receipt that never came does not hold funds forever. */
+const IN_FLIGHT_TTL_MS = 150_000;
+
+/** What this instance has broadcast but not yet seen confirmed, per chain: balances read meanwhile still include it. */
+export class InFlight {
+  private entries: { id: number; chain: ChainKey; usdc: bigint; gEth: bigint; atMs: number }[] = [];
+  private seq = 0;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  add(chain: ChainKey, side: Side, amountIn: bigint): number {
+    const id = ++this.seq;
+    this.entries.push({ id, chain, usdc: side === 'buy' ? amountIn : 0n, gEth: side === 'sell' ? amountIn : 0n, atMs: this.now() });
+    return id;
+  }
+
+  remove(id: number): void {
+    this.entries = this.entries.filter((e) => e.id !== id);
+  }
+
+  /** `h` less what is still in flight on `chain`. */
+  net(chain: ChainKey, h: Holdings): Holdings {
+    const cutoff = this.now() - IN_FLIGHT_TTL_MS;
+    this.entries = this.entries.filter((e) => e.atMs >= cutoff);
+    const mine = this.entries.filter((e) => e.chain === chain);
+    const sub = (a: bigint, b: bigint) => (a > b ? a - b : 0n);
+    return {
+      eth: h.eth,
+      usdc: sub(h.usdc, mine.reduce((a, e) => a + e.usdc, 0n)),
+      gEth: sub(h.gEth, mine.reduce((a, e) => a + e.gEth, 0n)),
+    };
+  }
+}
+
 export interface RunDeps {
   signer: DemoSigner;
   nonces: NonceKeeper;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** Resolves after `ms` of real time: how long a receipt is waited for. */
+  timeout: (ms: number) => Promise<void>;
+  /** Receipts are waited for until this time (the request's budget, less what the lock wait took). */
+  deadlineMs: number;
   /** The signer's balances changed on `chain`: read them afresh next time. */
   spent: (chain: ChainKey) => void;
+  inFlight: InFlight;
 }
 
 const orderDTO = (p: PlacedOrder, side: Side, amountIn: bigint): DemoOrderDTO => ({
@@ -286,6 +385,19 @@ const orderDTO = (p: PlacedOrder, side: Side, amountIn: bigint): DemoOrderDTO =>
 
 type Sent = { hash: Hex; sentAtMs: number; nonce: number };
 
+/** Inside the lock: the signer's balances read afresh, less what is still in flight, must pay for `spend`. */
+async function freshFunds(d: RunDeps, chains: ChainKey[], spend: readonly Spend[]): Promise<void> {
+  let read: Holdings[];
+  try {
+    read = await Promise.all(chains.map((c) => d.signer.holdings(c)));
+  } catch (err) {
+    throw new FundsUnread(err);
+  }
+  const holdings: Partial<Record<ChainKey, Holdings>> = {};
+  chains.forEach((c, i) => (holdings[c] = d.inFlight.net(c, read[i])));
+  if (!fundsGuard(holdings, chains.length === 2 ? 'both' : chains[0], spend).ok) throw new FundsShort();
+}
+
 /** Broadcasts one signed transaction and reports its nonce to the keeper either way. */
 async function broadcastOne(d: RunDeps, chain: ChainKey, raw: Hex, nonce: number): Promise<Sent> {
   const sentAtMs = d.now();
@@ -294,29 +406,83 @@ async function broadcastOne(d: RunDeps, chain: ChainKey, raw: Hex, nonce: number
     d.nonces.sent(chain, nonce);
     return { hash, sentAtMs, nonce };
   } catch (err) {
-    d.nonces.unsent(chain);
+    d.nonces.unsent(chain, nonce);
     throw err;
   }
 }
 
-/** One swap at the demo size: quoted, protected 4% under the quote, signed and sent under the chain's lock. */
-async function swapOnce(d: RunDeps, p: { chain: ChainKey; side: Side; amountIn: bigint }, extra: readonly MathOrder[] = []) {
-  const q = await d.signer.quote({ side: p.side, amountIn: p.amountIn }, extra);
+type Landed = { kind: 'placed'; order: DemoOrderDTO } | { kind: 'pending'; tx: DemoTxDTO } | { kind: 'failed'; tx: DemoTxDTO };
+
+/**
+ * Waits for a broadcast swap's receipt until the request's deadline. Placed: its order. Confirmed without an order:
+ * failed, with its hash. No answer in time: pending, with its hash, and its nonce handed back to the keeper (a
+ * dropped transaction's nonce is then used again; one still in the mempool is counted by the endpoint).
+ */
+async function land(d: RunDeps, chain: ChainKey, sent: Sent, side: Side, amountIn: bigint, flight: number): Promise<Landed> {
+  const tx: DemoTxDTO = { chain, txHash: sent.hash };
+  const placed = d.signer.placedBy(chain, sent.hash, sent.sentAtMs);
+  // The spend stops counting as in flight once the chain answers, whenever that is.
+  placed.then(
+    () => d.inFlight.remove(flight),
+    () => d.inFlight.remove(flight),
+  );
+  const r = await Promise.race([
+    placed.then(
+      (p) => ({ ok: true as const, p }),
+      (e: unknown) => ({ ok: false as const, e }),
+    ),
+    d.timeout(Math.max(0, d.deadlineMs - d.now())).then(() => ({ late: true as const })),
+  ]);
+  if ('late' in r) {
+    d.nonces.unsent(chain, sent.nonce);
+    return { kind: 'pending', tx };
+  }
+  if (r.ok) return { kind: 'placed', order: orderDTO(r.p, side, amountIn) };
+  const e = r.e as Error;
+  // A revert or a receipt without the order is final; anything else (an endpoint failing) leaves it unknown.
+  if (e?.name === 'SwapReverted' || /placed no order/.test(e?.message ?? '')) return { kind: 'failed', tx };
+  d.nonces.unsent(chain, sent.nonce);
+  return { kind: 'pending', tx };
+}
+
+/** One swap: quoted, protected 4% under the quote, funds checked afresh, signed and sent under the chain's lock. */
+async function swapOnce(d: RunDeps, p: { chain: ChainKey; side: Side; amountIn: bigint }): Promise<Landed> {
+  const q = await d.signer.quote({ side: p.side, amountIn: p.amountIn });
   const params: SwapParams = { ...p, minOut: minOutFromQuote(q, SLIPPAGE_BPS), deadline: 0 };
-  const sent = await d.nonces.withNonce(p.chain, async (nonce) => broadcastOne(d, p.chain, await d.signer.signSwap(params, nonce), nonce));
+  let flight = 0;
+  const sent = await d.nonces.withNonce(p.chain, async (nonce) => {
+    await freshFunds(d, [p.chain], [p]);
+    const s = await broadcastOne(d, p.chain, await d.signer.signSwap(params, nonce), nonce);
+    flight = d.inFlight.add(p.chain, p.side, p.amountIn);
+    return s;
+  });
   try {
-    return orderDTO(await d.signer.placedBy(p.chain, sent.hash, sent.sentAtMs), p.side, p.amountIn);
+    return await land(d, p.chain, sent, p.side, p.amountIn, flight);
   } finally {
     d.spent(p.chain);
   }
 }
 
-export async function runSwap(d: RunDeps, action: 'swap-base' | 'swap-unichain', chain: ChainKey, side: Side): Promise<DemoResultDTO> {
-  return { action, orders: [await swapOnce(d, { chain, side, amountIn: amountFor(side) })] };
+const RECEIPT_LATE = 'Sent; no receipt within the time this page waits. Follow it on the explorer.';
+
+/** A single order's result: placed, or pending with its hash. A confirmed transaction with no order throws `SentNoOrder`. */
+function single(action: DemoAction, l: Landed, note?: string): DemoResultDTO {
+  if (l.kind === 'failed') throw new SentNoOrder(l.tx.chain, l.tx.txHash);
+  if (l.kind === 'pending') return { action, orders: [], pending: [l.tx], note: RECEIPT_LATE };
+  return { action, orders: [l.order], ...(note ? { note } : {}) };
 }
 
-export async function runDrain(d: RunDeps, amountIn: bigint): Promise<DemoResultDTO> {
-  return { action: 'drain-base', orders: [await swapOnce(d, { chain: 'base', side: 'buy', amountIn })] };
+export async function runSwap(d: RunDeps, action: 'swap-base' | 'swap-unichain', chain: ChainKey, side: Side): Promise<DemoResultDTO> {
+  return single(action, await swapOnce(d, { chain, side, amountIn: amountFor(side) }));
+}
+
+export async function runDrain(d: RunDeps, sizing: DrainSizing & { amountIn: bigint }): Promise<DemoResultDTO> {
+  const l = await swapOnce(d, { chain: 'base', side: 'buy', amountIn: sizing.amountIn });
+  const note =
+    "Once this fills, Base holds under a quarter of the pool's gETH. The clearing contract starts a gETH move from Unichain " +
+    'on its next step, or right after a deposit that is waiting to land' +
+    (sizing.moveMayWait ? '; if the move would be under its 0.001 gETH minimum, it waits for more demand.' : '.');
+  return single('drain-base', l, note);
 }
 
 const sleepUntil = async (d: RunDeps, atMs: number) => {
@@ -331,17 +497,24 @@ async function signRun(d: RunDeps, p: SwapParams, first: number, count: number):
   return raws;
 }
 
-type Outcome = { ok: true; sent: Sent } | { ok: false; error: unknown };
+type Outcome = { ok: true; sent: Sent; flight: number } | { ok: false };
 
-/** Hands every transaction to the endpoint at once (in nonce order); a failure makes the next click re-read the nonce. */
-async function broadcastRun(d: RunDeps, chain: ChainKey, raws: Hex[], first: number): Promise<Outcome[]> {
+/**
+ * Hands every transaction to the endpoint at once (in nonce order). Accepted ones move the keeper's count up and
+ * count as in flight; a refused one moves the count back down to its nonce, so the next click fills that gap.
+ */
+async function broadcastRun(d: RunDeps, p: SwapParams, raws: Hex[], first: number): Promise<Outcome[]> {
+  const chain = p.chain;
   const sentAtMs = d.now();
   const settled = await Promise.allSettled(raws.map((raw) => d.signer.broadcast(chain, raw)));
-  const out: Outcome[] = settled.map((s, i) =>
-    s.status === 'fulfilled' ? { ok: true, sent: { hash: s.value, sentAtMs, nonce: first + i } } : { ok: false, error: s.reason },
-  );
-  for (const o of out) if (o.ok) d.nonces.sent(chain, o.sent.nonce);
-  if (out.some((o) => !o.ok)) d.nonces.unsent(chain);
+  const out: Outcome[] = settled.map((s, i) => {
+    if (s.status !== 'fulfilled') return { ok: false };
+    d.nonces.sent(chain, first + i);
+    return { ok: true, sent: { hash: s.value, sentAtMs, nonce: first + i }, flight: d.inFlight.add(chain, p.side, p.amountIn) };
+  });
+  settled.forEach((s, i) => {
+    if (s.status === 'rejected') d.nonces.unsent(chain, first + i);
+  });
   return out;
 }
 
@@ -351,16 +524,17 @@ const secondMark = (ms: number) => `:${new Date(ms).toISOString().slice(17, 23)}
 /**
  * Five buys on `buyChain` and five sells on the other chain, timed to seal in one Lasna block so the batch nets them
  * against each other: Unichain's five go at the next whole second + 50 ms, Base's 700 ms later. Each order's minimum
- * fill is quoted as if only its own side cleared, less 4%, so it fills whether or not the other side nets it.
+ * fill is quoted as if only its own side cleared, less 4%, so it fills whether or not the other side nets it. Every
+ * transaction it broadcast comes back: as an order, or as pending or failed with its hash.
  */
-export async function runBurst(d: RunDeps, buyChain: ChainKey): Promise<DemoResultDTO> {
+export async function runBurst(d: RunDeps, buyChain: ChainKey, spend: readonly Spend[]): Promise<DemoResultDTO> {
   const sellChain = otherChain(buyChain);
   const same = (isBuy: boolean, amountIn: bigint): MathOrder[] => Array.from({ length: BURST_SIZE - 1 }, () => ({ isBuy, amountIn, minOut: 0n }));
   const [qBuy, qSell] = await Promise.all([
     d.signer.quote({ side: 'buy', amountIn: BUY_IN }, same(true, BUY_IN)),
     d.signer.quote({ side: 'sell', amountIn: SELL_IN }, same(false, SELL_IN)),
   ]);
-  const params: Record<ChainKey, SwapParams> = {
+  const params = {
     [buyChain]: { chain: buyChain, side: 'buy', amountIn: BUY_IN, minOut: minOutFromQuote(qBuy, SLIPPAGE_BPS), deadline: 0 },
     [sellChain]: { chain: sellChain, side: 'sell', amountIn: SELL_IN, minOut: minOutFromQuote(qSell, SLIPPAGE_BPS), deadline: 0 },
   } as Record<ChainKey, SwapParams>;
@@ -369,6 +543,7 @@ export async function runBurst(d: RunDeps, buyChain: ChainKey): Promise<DemoResu
   // Locks in one fixed order (Base, then Unichain), so two bursts never wait on each other in a circle.
   const sent = await d.nonces.withNonce('base', (nb) =>
     d.nonces.withNonce('unichain', async (nu) => {
+      await freshFunds(d, ['base', 'unichain'], spend);
       const [rawBase, rawUni] = await Promise.all([
         signRun(d, params.base, nb, BURST_SIZE),
         signRun(d, params.unichain, nu, BURST_SIZE),
@@ -376,37 +551,47 @@ export async function runBurst(d: RunDeps, buyChain: ChainKey): Promise<DemoResu
       const at = burstSchedule(d.now());
       pushedAt = at.unichainAtMs;
       await sleepUntil(d, at.unichainAtMs);
-      const uni = broadcastRun(d, 'unichain', rawUni, nu);
+      const uni = broadcastRun(d, params.unichain, rawUni, nu);
       await sleepUntil(d, at.baseAtMs);
-      const base = broadcastRun(d, 'base', rawBase, nb);
+      const base = broadcastRun(d, params.base, rawBase, nb);
       return { unichain: await uni, base: await base };
     }),
   );
 
-  const failures: string[] = [];
-  const placed = await Promise.all(
+  let refused = 0;
+  const landed = await Promise.all(
     (['unichain', 'base'] as const).flatMap((chain) =>
       sent[chain].map(async (o) => {
         if (!o.ok) {
-          failures.push(`${chain} send refused`);
+          refused++;
           return undefined;
         }
-        try {
-          return orderDTO(await d.signer.placedBy(chain, o.sent.hash, o.sent.sentAtMs), params[chain].side, params[chain].amountIn);
-        } catch {
-          failures.push(`${chain} ${o.sent.hash} placed no order`);
-          return undefined;
-        }
+        return land(d, chain, o.sent, params[chain].side, params[chain].amountIn, o.flight);
       }),
     ),
   );
   d.spent('base');
   d.spent('unichain');
-  const orders = placed.filter((o): o is DemoOrderDTO => o !== undefined);
+  const orders: DemoOrderDTO[] = [];
+  const pending: DemoTxDTO[] = [];
+  const failed: DemoTxDTO[] = [];
+  for (const l of landed) {
+    if (l?.kind === 'placed') orders.push(l.order);
+    else if (l?.kind === 'pending') pending.push(l.tx);
+    else if (l?.kind === 'failed') failed.push(l.tx);
+  }
   let note =
     buyChain === 'base'
       ? `Unichain sells pushed at ${secondMark(pushedAt)}, Base buys ${BURST_BASE_LAG_MS} ms later, so both reach the same Lasna block.`
       : `Unichain buys pushed at ${secondMark(pushedAt)}, Base sells ${BURST_BASE_LAG_MS} ms later (the signer is short of USDC on Base, so the sides are swapped).`;
-  if (failures.length) note += ` ${failures.length} of ${BURST_SIZE * 2} did not place an order.`;
-  return { action: 'burst', orders, note };
+  if (pending.length) note += ` ${pending.length} had no receipt within the time this page waits; follow them on the explorer.`;
+  if (failed.length) note += ` ${failed.length} confirmed without placing an order.`;
+  if (refused) note += ` ${refused} of ${BURST_SIZE * 2} were refused by the endpoint and not sent.`;
+  return {
+    action: 'burst',
+    orders,
+    ...(pending.length ? { pending } : {}),
+    ...(failed.length ? { failed } : {}),
+    note,
+  };
 }

@@ -6,6 +6,8 @@ interface Status {
   buttons: Record<string, Record<string, unknown>>;
   limits: Record<string, unknown>;
   asOfMs: number;
+  stale: boolean;
+  staleSinceMs?: number;
 }
 
 /** The panel's status as the server would answer it with a configured signer, with `patch` applied. */
@@ -20,8 +22,9 @@ function demoStatus(patch: (s: Status) => void = () => {}): Status {
       'drain-base': { ok: true, overCap: true, limitedBy: 'cap', needUsdc: '8211000' },
       control: { ok: false, reason: 'not-deployed', note: 'plain pools not deployed yet' },
     },
-    limits: { perMinute: 6, perDay: 30, dailyCap: 60, ordersToday: 12, capUsdc: '6000000' },
+    limits: { perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60, capUsdc: '6000000' },
     asOfMs: Date.now(),
+    stale: false,
   };
   patch(s);
   return s;
@@ -43,7 +46,10 @@ test('demo_panel_fiveButtonsAndControlOff', async ({ page }) => {
   await expect(panel.getByRole('button', { name: 'Swap on Base' })).toBeEnabled();
   await expect(panel.locator('[data-action="swap-base"]')).toContainText('Sells 0.00012 gETH');
   await expect(panel.locator('[data-action="drain-base"]')).toContainText('over the demo');
-  await expect(panel).toContainText('48 of 60 demo orders left today');
+  await expect(panel).toContainText('20 orders a day per visitor');
+  // The per-server order count is shown only after a click, from its answer.
+  await expect(panel).not.toContainText('demo orders left today');
+  await expect(panel.getByTestId('demo-stale')).toHaveCount(0);
 });
 
 test('demo_panel_guardReasonDisables', async ({ page }) => {
@@ -73,6 +79,8 @@ test('demo_panel_clickRendersTimeline', async ({ page }) => {
             amountIn: '200000',
           },
         ],
+        pending: [{ chain: 'base', txHash: `0x${'ee'.repeat(32)}` }],
+        budget: { ordersToday: 13, dailyCap: 60 },
       },
     }),
   );
@@ -84,6 +92,9 @@ test('demo_panel_clickRendersTimeline', async ({ page }) => {
   await expect(timeline).toHaveAttribute('data-outcome', 'filled');
   await expect(timeline).toContainText('Seen on Reactive Lasna');
   expect(await run.locator('[data-tx]').count()).toBeGreaterThanOrEqual(3);
+  const pending = run.locator('[data-testid="demo-txs"][data-label="Sent, no receipt yet"]');
+  await expect(pending.locator(`[data-tx="0x${'ee'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.basescan.org/tx/0x${'ee'.repeat(32)}`);
+  await expect(run).toContainText('This server has sent 13 of its 60 demo orders today');
 });
 
 test('demo_panel_limitAndDrainMessages', async ({ page }) => {
@@ -128,6 +139,27 @@ test('demo_panel_limitAndDrainMessages', async ({ page }) => {
   await expect(msg).toContainText('44.2%');
   await expect(msg.locator(`[data-tx="0x${'ab'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.uniscan.xyz/tx/0x${'ab'.repeat(32)}`);
   await expect(msg.locator(`[data-tx="0x${'cd'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.basescan.org/tx/0x${'cd'.repeat(32)}`);
+});
+
+test('demo_panel_staleChecks', async ({ page }) => {
+  await serveStatus(page, (s) => {
+    s.stale = true;
+    s.staleSinceMs = Date.now() - 60_000;
+  });
+  await page.goto('/app');
+  await expect(page.getByTestId('demo-stale')).toContainText('Checks stale since');
+});
+
+test('demo_panel_revertShowsItsTx', async ({ page }) => {
+  await serveStatus(page);
+  await page.route('**/api/demo/swap-base', (route) =>
+    route.fulfill({ status: 502, json: { error: 'send-failed', chain: 'base', txHash: `0x${'ff'.repeat(32)}` } }),
+  );
+  await page.goto('/app');
+  await page.getByRole('button', { name: 'Swap on Base' }).click();
+  const msg = page.getByTestId('demo-message');
+  await expect(msg).toContainText('without placing an order');
+  await expect(msg.locator(`[data-tx="0x${'ff'.repeat(32)}"]`)).toHaveAttribute('href', `https://sepolia.basescan.org/tx/0x${'ff'.repeat(32)}`);
 });
 
 test('demo_panel_offWithoutSigner', async ({ page }) => {
