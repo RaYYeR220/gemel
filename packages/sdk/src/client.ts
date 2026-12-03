@@ -61,8 +61,17 @@ export interface Gemel extends Omit<GemelWriter, 'address'> {
   status(): Promise<GemelStatus>;
   /** Event counts since deployment; later calls scan only the blocks since the previous one. */
   scoreboard(): Promise<Scoreboard>;
+  /** An LP's shares on the clearing contract with the pool totals they are a fraction of. */
+  lpShares(lp: Address): Promise<LpShares>;
   recentBatches(limit: number): Promise<BatchView[]>;
   inventoryMoves(limit: number): Promise<MoveTrace[]>;
+}
+
+/** Raw shares (sqrt-scaled, not token units) held by one LP, the pool's total, and its reserves. */
+export interface LpShares {
+  shares: bigint;
+  totalShares: bigint;
+  reserves: { base: bigint; quote: bigint };
 }
 
 /** A write was asked of a client made without an account. */
@@ -153,6 +162,16 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
     async scoreboard() {
       scoreCache ??= newScoreCache(ctx);
       return scoreboard(ctx, scoreCache);
+    },
+    async lpShares(lp) {
+      const rc = deployment.lasna.rc;
+      const c = ctx.clients.lasna;
+      const [shares, totalShares, [base, quote]] = await Promise.all([
+        c.readContract({ address: rc, abi: gemelClearingAbi, functionName: 'sharesOf', args: [lp] }),
+        c.readContract({ address: rc, abi: gemelClearingAbi, functionName: 'totalShares' }),
+        c.readContract({ address: rc, abi: gemelClearingAbi, functionName: 'reserves' }),
+      ]);
+      return { shares, totalShares, reserves: { base, quote } };
     },
     recentBatches: (limit) => recentBatches(ctx, limit),
     inventoryMoves: (limit) => inventoryMoves(ctx, limit),

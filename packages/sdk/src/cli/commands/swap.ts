@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { LIMIT_MAX_TTL, MIN_BUY_IN, MIN_SELL_IN, explorerTx, type OrderTrace } from '../../index.ts';
+import { LIMIT_MAX_TTL, MIN_BUY_IN, MIN_SELL_IN, explorerTx, latencySample, type OrderTrace } from '../../index.ts';
 import { CliError, decimalsOut, fmtOut, parseAddress, parseAmount, parseChain, parseDecimal, parseSide, takeKey, type Ctx } from '../format.ts';
 
 const MINIMUM_TEXT = { buy: '0.1 USDC', sell: '0.0001 gETH' } as const;
@@ -7,9 +7,14 @@ const MINIMUM_TEXT = { buy: '0.1 USDC', sell: '0.0001 gETH' } as const;
 /** One line for how an order ended, then its numbers. */
 export function printOutcome(t: OrderTrace, ctx: Pick<Ctx, 'out'>): void {
   const side = t.isBuy ? 'buy' : 'sell';
-  ctx.out(`outcome   ${t.outcome}${t.incomplete ? ' (trace incomplete: run `gemel trace` again)' : ''}`);
+  ctx.out(`outcome   ${t.outcome}${t.incomplete ? ' (trace incomplete)' : ''}`);
+  if (t.incomplete) {
+    ctx.out('          a leg was not served yet; run `gemel trace` again for the full timing');
+    return;
+  }
   if (t.outcome === 'filled') ctx.out(`amount    ${fmtOut(side, t.amountOut)}`);
-  if (t.latencyMs !== undefined) ctx.out(`latency   ${(t.latencyMs / 1000).toFixed(1)} s (+/- ${t.resolutionMs} ms)`);
+  const latency = latencySample(t);
+  if (latency !== undefined) ctx.out(`latency   ${(latency / 1000).toFixed(1)} s (+/- ${t.resolutionMs} ms)`);
   if (t.refundLatencyMs !== undefined) ctx.out(`refund in ${(t.refundLatencyMs / 1000).toFixed(1)} s`);
   if (t.skips > 0) ctx.out(`skipped   ${t.skips} settlement item${t.skips === 1 ? '' : 's'} before this one paid`);
   if (t.settle) ctx.out(`settled   ${explorerTx(t.chain, t.settle.tx)}`);

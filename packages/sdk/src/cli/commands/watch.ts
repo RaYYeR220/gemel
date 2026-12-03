@@ -22,6 +22,7 @@ export async function watchCommand(argv: string[], ctx: Ctx): Promise<number> {
   const stopAfter = values.count === undefined ? Infinity : Number(values.count);
   if (!(stopAfter >= 1)) throw new CliError(1, '--count must be a positive number');
   const pollMs = values.poll === undefined ? 2000 : Number(values.poll);
+  if (!Number.isInteger(pollMs) || pollMs < 500) throw new CliError(1, '--poll must be a whole number of milliseconds, at least 500');
   const gemel = ctx.gemel('main');
   let last = -1n;
   let printed = 0;

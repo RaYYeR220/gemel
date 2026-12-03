@@ -260,7 +260,6 @@ export { Sha };
 
 // ---------------------------------------------------------------- replay of the real tape
 
-const UintStr = z.string().regex(/^[0-9]+$/);
 const Reserves = z.object({ base: UintStr, quote: UintStr });
 
 /** One scaled tape order: chain index (0 Base, 1 Unichain), side, exact input in raw units, tape row index. */

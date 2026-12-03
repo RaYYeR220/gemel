@@ -124,12 +124,56 @@ describe('cli', () => {
     const none = harness({ deposit });
     expect(await none.go(['lp', 'deposit', '--chain', 'base', '--base', '0.01', '--quote', '5'])).toBe(2);
     expect(deposit).not.toHaveBeenCalled();
-    const h = harness({ deposit, requestWithdraw, reclaim }, { GEMEL_TRADER_KEY: KEY });
+    const h = harness({ deposit, requestWithdraw, reclaim, lpShares: async () => ({ shares: 1000n, totalShares: 4000n, reserves: { base: 4n * 10n ** 18n, quote: 8_000_000n } }) }, { GEMEL_TRADER_KEY: KEY });
     expect(await h.go(['lp', 'deposit', '--chain', 'base', '--base', '0.01', '--quote', '5'])).toBe(0);
     expect(deposit).toHaveBeenCalledWith('base', 10n ** 16n, 5_000_000n);
-    expect(await h.go(['lp', 'withdraw', '--chain', 'unichain', '--shares', '1.5', '--min-quote', '2'])).toBe(0);
-    expect(requestWithdraw).toHaveBeenCalledWith('unichain', 15n * 10n ** 17n, 0n, 2_000_000n);
     expect(await h.go(['reclaim', '--chain', 'base', '9'])).toBe(0);
     expect(reclaim).toHaveBeenCalledWith('base', 9n);
+  });
+
+  it('lpWithdraw_sharesAreRawAndChecked', async () => {
+    const requestWithdraw = vi.fn(async () => '0xw1' as const);
+    const lpShares = async () => ({ shares: 1000n, totalShares: 4000n, reserves: { base: 4n * 10n ** 18n, quote: 8_000_000n } });
+    const h = harness({ requestWithdraw, lpShares }, { GEMEL_TRADER_KEY: KEY });
+    expect(await h.go(['lp', 'withdraw', '--chain', 'unichain', '--shares', '300', '--min-quote', '2'])).toBe(0);
+    expect(requestWithdraw).toHaveBeenLastCalledWith('unichain', 300n, 0n, 2_000_000n);
+    expect(await h.go(['lp', 'withdraw', '--chain', 'base', '--percent', '25'])).toBe(0);
+    expect(requestWithdraw).toHaveBeenLastCalledWith('base', 250n, 0n, 0n);
+    expect(await h.go(['lp', 'withdraw', '--chain', 'base', '--all'])).toBe(0);
+    expect(requestWithdraw).toHaveBeenLastCalledWith('base', 1000n, 0n, 0n);
+    const calls = requestWithdraw.mock.calls.length;
+    for (const bad of [['--shares', '1001'], ['--shares', '0'], ['--percent', '0'], ['--percent', '101'], ['--all', '--percent', '5'], []]) {
+      expect(await h.go(['lp', 'withdraw', '--chain', 'base', ...bad])).toBe(1);
+    }
+    expect(requestWithdraw.mock.calls.length).toBe(calls);
+    const empty = harness({ requestWithdraw, lpShares: async () => ({ shares: 0n, totalShares: 4000n, reserves: { base: 0n, quote: 0n } }) }, { GEMEL_TRADER_KEY: KEY });
+    expect(await empty.go(['lp', 'withdraw', '--chain', 'base', '--all'])).toBe(1);
+  });
+
+  it('lpShares_printsFractionAndValue', async () => {
+    const lpShares = vi.fn(async () => ({ shares: 1000n, totalShares: 4000n, reserves: { base: 4n * 10n ** 18n, quote: 8_000_000n } }));
+    const h = harness({ lpShares }, {});
+    expect(await h.go(['lp', 'shares'])).toBe(1);
+    expect(await h.go(['lp', 'shares', '--address', '0x00000000000000000000000000000000000000aa'])).toBe(0);
+    const text = h.lines.join('\n');
+    expect(text).toContain('1000 of 4000');
+    expect(text).toContain('25.0000%');
+    expect(text).toContain('1 gETH + 2 USDC');
+  });
+
+  it('swap_incompleteTraceHasNoLatency', async () => {
+    const trace = { chain: 'base', orderId: 7n, isBuy: true, amountIn: 200000n, originTx: '0x01', outcome: 'filled', amountOut: 1n, latencyMs: 2400, incomplete: true, resolutionMs: 200, skips: 0 } as unknown as OrderTrace;
+    const h = harness({ swap: (async () => ({ chain: 'base', orderId: 7n, txHash: '0xdef' })) as never, ensureApprovals: async () => [], watchFill: async () => trace }, { GEMEL_TRADER_KEY: KEY });
+    await h.go(['swap', 'buy', '0.2', '--chain', 'base']);
+    const text = h.lines.join('\n');
+    expect(text).toContain('(trace incomplete)');
+    expect(text).not.toContain('latency');
+    const t = harness({ traceOrder: async () => trace });
+    await t.go(['trace', '--chain', 'base', '7']);
+    expect(t.lines.join('\n')).not.toContain('latency');
+  });
+
+  it('watch_rejectsFastPoll', async () => {
+    expect(await harness({}).go(['watch', '--poll', '100'])).toBe(1);
   });
 });
