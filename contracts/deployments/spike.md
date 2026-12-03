@@ -116,3 +116,22 @@ Lasna's RPC refuses a transaction whose gas limit × max fee exceeds 1 lREACT. T
 9.24M gas at Lasna's flat 100 gwei base fee, and a limit about 1% above that (9.32M by `eth_estimateGas`: the 63/64
 rule on the `ClearingEngine` it creates), so `deploy.mjs` sends it with a 5% margin and a 101 gwei max fee:
 9.70M gas × 101 gwei = 0.98 lREACT.
+
+## LP exit: withdrawing every share (2026-12-03)
+
+One request on Unichain for all 499,387,874,924 of the LP's shares, with no minimums. No settlement was open, so
+the clearing contract valued it in the reaction to the request. It paid what Unichain held first and the rest from
+Base, to the same address. Only the 1,000 shares locked at the first deposit remain.
+
+| step | tx | block (ts) | gas (limit) |
+|---|---|---|---|
+| `requestWithdraw` on Unichain, withdraw id 1 | [0x41a1ff4a](https://sepolia.uniscan.xyz/tx/0x41a1ff4a27e1889a30e23671ced37f6105cefdcf70030fe68d342802138a1764) | 69428808 (1796281236) | 30,048 |
+| `SharesBurned` 499,387,874,924; payout 2 on Unichain: 0.006220392671857604 gETH + 15.011829 USDC; payout 3 on Base: 0.004881897980583379 gETH + 7.299999 USDC | [Lasna 9835902](https://lasna.reactscan.net/tx/0xdb57a2284160d98b833440cf22479cdec2c075004021116a12c40b296d4b6839) | 9835902 | |
+| `payLp` 2 requested | [Lasna 9835903](https://lasna.reactscan.net/tx/0x7a3099d05d349d40fb5427eef7390dc2a6583251565283dd9c8f4bb270d5580b) | 9835903 | |
+| `payLp` 3 requested | [Lasna 9835904](https://lasna.reactscan.net/tx/0x5092ea97b60f732146a55bd8f2adb4ae68825a84cff367e02c54f4fb383484d0) | 9835904 | |
+| `LpPaid` 2 on Unichain | [0x375211d5](https://sepolia.uniscan.xyz/tx/0x375211d581ff4929ae7dc5cb9da69809da07f59be743578b8c2d537590d955cc) | 69428812 (1796281240.0) | 174,635 (500,000) |
+| `LpPaid` 3 on Base | [0xf2d1c631](https://sepolia.basescan.org/tx/0xf2d1c631de37895689c4e737b97108811598ddae028ea06f9ea66ae9e26d2b05) | 66796857 (1796281240.2) | 189,047 (500,000) |
+
+Request → paid: 4.0 s on Unichain, 4.2 s on Base. The exit cost the clearing contract 0.132 lREACT (4 reactions).
+Afterwards the pool holds 22,231,799 wei gETH and 1 raw unit of USDC against the 1,000 locked shares; Cron1 is off
+and nothing is waiting.
