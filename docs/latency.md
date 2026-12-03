@@ -1,6 +1,6 @@
 # Full-loop latency
 
-Rendered from `results/latency.json` (generated 2026-12-03T10:54:33.701Z, code 2115b37) by `apps/bench/src/latency/cli.ts`. Do not edit by hand.
+Rendered from `results/latency.json` (generated 2026-12-03T11:08:17.609Z, code 56d2bcb) by `apps/bench/src/latency/cli.ts`. Do not edit by hand.
 
 **219 complete fills** out of 220 orders sent on the `main` deployment (batch every 1 Lasna block), between 2026-12-03T10:27:28Z and 2026-12-03T10:39:49Z.
 
@@ -21,6 +21,14 @@ Origin block to settle block on the order’s own chain. Settle blocks are count
 | Unichain, batch of Unichain orders only | 63 | 3.00 s | 4.00 s | – | 3.00 s | 4.00 s | 1000 ms | 3 / 4 | 1 / 1 |
 | Unichain, batch netted with Base | 47 | 4.00 s | 5.00 s | – | 3.00 s | 5.00 s | 1000 ms | 4 / 5 | 1 / 1 |
 
+Percentiles are nearest rank. With 47–63 samples per path, p95 is the ⌈0.95·n⌉-th sample, so only 2–3 samples lie above it: one slow batch moves it. p99 is left out below 100 samples.
+
+- Base, batch netted with Unichain: p95 7.20 s is one batch (batch 177, the Base half of burst C-0): 5 orders, #123–#127, paid 36 Base blocks after their origin block (7.20 s). Without that batch: p95 2.80 s (n 42).
+- Unichain, batch netted with Base: p95 5.00 s is one batch (batch 177, the Unichain half of burst C-0): 5 orders, #114–#118, paid 5 Unichain blocks after their origin block (5.00 s). Without that batch: p95 4.00 s (n 42).
+
+One Lasna block over this run: median interval 1 s, mean 1.092 s, from the header timestamps of Lasna blocks 9847369–9848045 (676 intervals; whole-second timestamps, read for this interval only, never for a latency).
+
+
 ## By how the orders were sent
 
 | sent as | chain | n | p50 | p95 | max |
@@ -32,7 +40,7 @@ Origin block to settle block on the order’s own chain. Settle blocks are count
 | burst on both chains | base | 20 | 2.80 s | 7.20 s | 7.20 s |
 | burst on both chains | unichain | 20 | 4.00 s | 5.00 s | 5.00 s |
 
-Cross-chain pairs: 30 sent, 30 with both orders filled, 27 seen by the clearing contract in the same Lasna block, 27 cleared in one batch at one price.
+Cross-chain pairs: 30 sent, 30 with both orders filled, 27 seen by the clearing contract in the same Lasna block, 27 cleared in one batch at one price. Seen in different Lasna blocks: B-4, B-6, B-22.
 
 | burst | sent | filled | batches | of them netted across chains |
 |---|---|---|---|---|
@@ -51,7 +59,7 @@ Filled 219, refunded 0, reclaimed 0, stuck 0, still pending 0; incompletely trac
 
 ## Client wall clock
 
-From handing the signed swap to the RPC to seeing the fill by polling the hook every 500 ms: p50 5.33 s, p95 8.10 s (212 fills). Base 3.01 s / 7.69 s, Unichain 6.48 s / 14.18 s (p50 / p95): each chain's public read endpoint adds its own delay. A fill whose watch saw a stale endpoint until it gave up was traced again afterwards and has no client time.
+From handing the signed swap to the RPC to seeing the fill by polling the hook every 500 ms: p50 5.33 s, p95 8.10 s (212 fills). Base 3.01 s / 7.69 s, Unichain 6.48 s / 14.18 s (p50 / p95): each chain's public read endpoint adds its own delay. 7 fills (7 on Unichain) were still served as pending by the public read endpoint when the watch (120 s) gave up; they were traced again after the run, count as samples, and have no client time.
 
 ## Inventory moves in the window
 
@@ -82,7 +90,7 @@ The clearing contract spent 0.0728 lREACT per order over 219 orders (balance bef
 
 A keeper that polls one chain and acts on it is faster on raw latency. Gemel does not claim to beat it: what it measures is the full loop across two chains, where orders placed on Base and on Unichain clear in one batch at one price and are paid on their own chains, with no off-chain process. On legacy Reactive, with blocks about 7 s apart, every batch interval would add at least 6 s to the loop measured here.
 
-- Polling keeper: 0.78 s (Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper on Base Sepolia).
+- Polling keeper: 0.78 s (Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper, measured by another team with a different method, not on this setup).
 - Legacy Reactive block interval: about 7 s.
 
 Every sample, with its four transactions and block numbers, is in `results/latency.json` under `samples`.
