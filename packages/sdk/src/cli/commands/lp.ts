@@ -31,7 +31,12 @@ async function sharesCommand(values: { address?: string }, ctx: Ctx): Promise<nu
 async function sharesToWithdraw(values: { all?: boolean; percent?: string; shares?: string }, gemel: Gemel, lp: `0x${string}`): Promise<bigint> {
   const given = [values.all, values.percent, values.shares].filter((v) => v !== undefined).length;
   if (given !== 1) throw new CliError(1, 'withdraw takes exactly one of --all, --percent <1-100> or --shares <raw integer>');
-  const held = (await gemel.lpShares(lp)).shares;
+  let held: bigint;
+  try {
+    held = (await gemel.lpShares(lp)).shares;
+  } catch (e) {
+    throw new CliError(1, `could not read your shares from Reactive: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`);
+  }
   let shares: bigint;
   if (values.all) shares = held;
   else if (values.percent !== undefined) {

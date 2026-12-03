@@ -14,13 +14,14 @@ const USAGE = `gemel: one pool on two chains, one price every second
   gemel quote <buy|sell> <amount> [--instance main|ab7]
   gemel swap <buy|sell> <amount> --chain base|unichain [--min-out <x>] [--limit-ttl <sec>] [--recipient <addr>] [--no-wait]
   gemel lp deposit --chain <c> [--base <gETH>] [--quote <USDC>]
-  gemel lp withdraw --chain <c> --shares <n> [--min-base <x>] [--min-quote <x>]
+  gemel lp withdraw --chain <c> --all | --percent <1-100> | --shares <raw> [--min-base <x>] [--min-quote <x>]
+  gemel lp shares [--address <0x...>]
   gemel reclaim --chain <c> <orderId>
   gemel trace --chain <c> <orderId>
   gemel status [--json]
-  gemel watch [--chain <c>] [--count <n>]
+  gemel watch [--chain <c>] [--count <n>] [--poll <ms>]
 
-Reads (quote, status, watch, trace) need no key. Writes sign with GEMEL_TRADER_KEY.
+Reads (quote, status, watch, trace, lp shares) need no key. Writes sign with GEMEL_TRADER_KEY.
 RPC: GEMEL_RPC_<BASE|UNICHAIN|LASNA> for reads, GEMEL_RPC_<BASE|UNICHAIN>_SEND for sends.`;
 
 const COMMANDS: Record<string, (argv: string[], ctx: Ctx) => Promise<number>> = {
