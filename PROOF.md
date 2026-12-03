@@ -67,6 +67,16 @@ The netted rows share their Lasna clearing with an order on the other chain: one
 | Unichain, batch netted with Base | #91 | [0xa0dff33e…](https://sepolia.uniscan.xyz/tx/0xa0dff33ee5cfaf9a5b60080444d5e9c44454a1ddeed1ef12e253b9243e8f769d) | [0xc0b09e72…](https://lasna.reactscan.net/tx/0xc0b09e7222882ee3e489b61558a16ba30ba488dfb9e3f54ce6b5a0875f22ddce) | [0x66dfd04b…](https://lasna.reactscan.net/tx/0x66dfd04b856bc57cc5c23697569eadd30d931ddd526fd76d33e71cfb5a218e8f) | [0x2601bea3…](https://sepolia.uniscan.xyz/tx/0x2601bea3cfb883a5fbee2f80dfea3ed13a90da2846ef6860af952c4d82335632) | 4.00 s |
 <!-- /gemel:proof-loops -->
 
+Every order the run sent, and how it ended:
+
+<!-- gemel:scoreboard -->
+| orders sent | filled | refunded | reclaimed | stuck | still pending | not placed |
+|---|---|---|---|---|---|---|
+| 220 | 219 | 0 | 0 | 0 | 0 | 1 |
+
+219 of the 219 filled orders are complete latency samples; 0 could not be traced end to end and are counted above, never sampled.
+<!-- /gemel:scoreboard -->
+
 Every other order of the run, with its four transactions and block numbers, is in `results/latency.json` under `samples`. The summary is in [docs/latency.md](docs/latency.md).
 
 ## Inventory moves
