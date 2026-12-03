@@ -1,0 +1,185 @@
+// The block registry: each block is a pure function from the committed results to Markdown. Every number is read from
+// a results file; the sentences are fixed and only their numbers move.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult } from '@gemel/sdk';
+import { LABEL, chainOf, sec } from '../latency/render.ts';
+import { PATHS } from '../latency/summary.ts';
+import { type Results, type ReplayView, RESULT_FILES } from './inputs.ts';
+
+export const NOT_MEASURED = '_not measured yet_';
+
+export interface Deployments {
+  base?: Record<string, unknown>;
+  unichain?: Record<string, unknown>;
+  lasna?: Record<string, unknown>;
+}
+export interface Ctx {
+  results: Results;
+  deployments: Deployments;
+}
+/** A block renders to Markdown, or to `null` when its input is not there yet. */
+export type Block = (ctx: Ctx) => string | null;
+
+export function loadDeployments(root: string): Deployments {
+  const read = (f: string) => {
+    const p = join(root, 'contracts/deployments', f);
+    return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>) : undefined;
+  };
+  return { base: read('84532.json'), unichain: read('1301.json'), lasna: read('lasna.json') };
+}
+
+/** Seconds without trailing zeros: 2400 → "2.4". */
+const secPlain = (ms: number): string => `${Number((ms / 1000).toFixed(2))}`;
+const bps = (v: number): string => v.toFixed(2);
+const usd = (v: number): string => v.toFixed(2);
+const utc = (s: number) => new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const hoursNum = (w: { fromSec: number; toSec: number }): number => Number(((w.toSec - w.fromSec) / 3600).toFixed(1));
+const NETWORK: Record<ChainKey, string> = { base: 'Base', unichain: 'Unichain' };
+
+const tagline: Block = ({ results: { latency: l } }) => {
+  const b = l?.paths['base-solo'].p50Ms;
+  const u = l?.paths['unichain-solo'].p50Ms;
+  if (!l || b == null || u == null) return null;
+  return `One pool on Base and Unichain, one price every second. Orders fill in ${secPlain(b)} s on Base and ${secPlain(u)} s on Unichain, measured over ${l.n} live orders.`;
+};
+
+const latencyHeadline: Block = ({ results: { latency: l } }) => {
+  if (!l) return null;
+  const lines = PATHS.filter((p) => l.paths[p].n > 0).map((p) => {
+    const x = l.paths[p];
+    let tail = '';
+    if (x.p95Ms !== null) {
+      tail = x.tail
+        ? `, p95 ${sec(x.p95Ms)} (a single batch of ${x.tail.orderIds.length} orders; ${sec(x.tail.p95WithoutMs)} without it)`
+        : `, p95 ${sec(x.p95Ms)}`;
+    }
+    return `- ${LABEL[p]}: p50 ${sec(x.p50Ms)}${tail} (n ${x.n}, ${x.resolutionMs} ms resolution)`;
+  });
+  const blocks = l.lasna.seenToClearBlocks.p50;
+  const reactive = blocks === null ? '' : `\n\n${blocks} Lasna block${blocks === 1 ? '' : 's'} from seen to cleared.`;
+  return `${lines.join('\n')}${reactive}`;
+};
+
+/** path · n · p50 · p95 · p99 · resolution. */
+export const latencyTableOf = (l: LatencyResult): string =>
+  [
+    '| path | n | p50 | p95 | p99 | resolution |',
+    '|---|---|---|---|---|---|',
+    ...PATHS.map((p) => {
+      const x = l.paths[p];
+      return `| ${LABEL[p]} | ${x.n} | ${sec(x.p50Ms)} | ${sec(x.p95Ms)} | ${sec(x.p99Ms)} | ${x.resolutionMs} ms |`;
+    }),
+  ].join('\n');
+const latencyTable: Block = ({ results: { latency: l } }) => (l ? latencyTableOf(l) : null);
+
+const realGap: Block = ({ results: { realGap: g } }) => {
+  if (!g) return null;
+  const h = hoursNum(g.window);
+  return `Today's real Base and Unichain WETH/USDC pools averaged ${bps(g.twGapBps)} bps apart over ${h} hour${h === 1 ? '' : 's'} (${utc(g.window.fromSec)} to ${utc(g.window.toSec)}).`;
+};
+
+const scenarioOf = (r: ReplayView, depth: string, feePips: number) =>
+  r.scenarios.find((s) => s.depth === depth && s.feePips === feePips && s.control.split === 'depth');
+
+/** The reviewed replay claims. The thin-depth (median-tenth) level is never quoted. */
+const replayTable: Block = ({ results: { replay: r } }) => {
+  if (!r) return null;
+  const depth = r.depth.label;
+  const g = r.costVsOwnMidBps.gemel.mean;
+  const c = r.costVsOwnMidBps.control.mean;
+  const medium = scenarioOf(r, 'median', 3000);
+  const modeled = scenarioOf(r, depth, 500);
+  if (!medium || !modeled) return null;
+  const d = c - g;
+  const dm = medium.costVsOwnMidBps.control.mean - medium.costVsOwnMidBps.gemel.mean;
+  const cow = (r.cow.matchedVolumeShare * 100).toFixed(1);
+  const word = (v: number) => (v >= 0 ? 'cheaper' : 'dearer');
+  const first =
+    `Same 0.30% fee, replayed on the contracts against each venue's own start-of-second price: Gemel cost traders ${bps(g)} bps vs ${bps(c)} bps for two pools split 85/15 like the real ones, ` +
+    `${bps(Math.abs(d))} bps ${word(d)} (first-swap depth; ${bps(Math.abs(dm))}${dm >= 0 ? '' : ' dearer'} at median depth), from netting ${cow}% of volume inside batches.`;
+  const x = g - modeled.costVsOwnMidBps.control.mean;
+  const second =
+    `On fees alone, today's 0.05% Base and Unichain pools are ~${bps(Math.abs(x))} bps ${word(x)} than Gemel at 0.30%. ` +
+    `Gemel at 0.05% (modeled, not replayed) is ${bps(modeled.costVsOwnMidBps.gemel.mean)} vs ${bps(modeled.costVsOwnMidBps.control.mean)} bps.`;
+  const lpG = r.lp.gemelPnlVsHoldBps;
+  const lpC = r.lp.controlPnlVsHoldBps;
+  const third = `Gemel LPs earned ${lpG < lpC ? 'slightly less than' : 'at least as much as'} the control's: ${lpG.toFixed(3)} vs ${lpC.toFixed(3)} bps vs hold over the ${hoursNum(r.window)} hours.`;
+  return [first, '', second, '', third].join('\n');
+};
+
+const omniAb: Block = ({ results: { omniAb: o } }) => {
+  if (!o) return null;
+  const h = o.model.headline;
+  return `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${usd(h.fromUsdPerDayPer1M)} → $${usd(h.toUsdPerDayPer1M)} per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says ${o.model.ratio7to1.analytic.toFixed(2)}×).`;
+};
+
+/** Present-but-unrendered results: named, with their provenance, until their own renderer lands. */
+const pending =
+  (key: 'controlSlice' | 'safety' | 'moves'): Block =>
+  ({ results }) => {
+    const r = results[key];
+    return r ? `Measured: \`${RESULT_FILES[key]}\` (generated ${r.generatedAt}, code ${r.gitSha.slice(0, 7)}).` : null;
+  };
+
+const scoreboard: Block = ({ results: { latency: l } }) => {
+  if (!l) return null;
+  const o = l.outcomes;
+  return [
+    '| orders sent | filled | refunded | reclaimed | stuck | still pending | not placed |',
+    '|---|---|---|---|---|---|---|',
+    `| ${l.sent} | ${o.filled} | ${o.refunded} | ${o.reclaimed} | ${o.stuck} | ${o.pending} | ${l.notPlaced.reverted + l.notPlaced.sendFailed + l.notPlaced.signFailed} |`,
+    '',
+    `${l.n} of the ${o.filled} filled orders are complete latency samples; ${l.incomplete} could not be traced end to end and are counted above, never sampled.`,
+  ].join('\n');
+};
+
+const proofAddresses: Block = ({ deployments: d }) => {
+  const rows: string[] = [];
+  const add = (net: ChainKey | 'lasna', what: string, addr: unknown) => {
+    if (typeof addr === 'string') rows.push(`| ${net === 'lasna' ? 'Lasna' : NETWORK[net]} | ${what} | [\`${addr}\`](${explorerAddress(net, addr)}) |`);
+  };
+  if (d.lasna) {
+    add('lasna', 'GemelClearing', d.lasna.rc);
+    add('lasna', 'Engine', d.lasna.engine);
+    add('lasna', 'Operations', d.lasna.operations);
+    add('lasna', 'LpOps', d.lasna.lpOps);
+  }
+  for (const net of ['base', 'unichain'] as const) {
+    add(net, 'GemelHook', d[net]?.hook);
+    add(net, 'gETH', d[net]?.gEth);
+  }
+  if (!rows.length) return null;
+  return ['| network | contract | address |', '|---|---|---|', ...rows].join('\n');
+};
+
+/** One full loop per path: the order, the Lasna clearing, the settle, and the time between order and settle. */
+const proofLoops: Block = ({ results: { latency: l } }) => {
+  if (!l) return null;
+  const rows: string[] = [];
+  for (const p of PATHS as readonly LatencyPath[]) {
+    const e = l.examples[p][0];
+    if (!e) continue;
+    const c = chainOf(p);
+    const tx = (h: `0x${string}`) => `[\`${h}\`](${explorerTx(c, h)})`;
+    rows.push(`| ${LABEL[p]} | #${e.orderId} | ${tx(e.originTx)} | [\`${e.lasnaTx}\`](${explorerTx('lasna', e.lasnaTx)}) | ${tx(e.settleTx)} | ${sec(e.latencyMs)} |`);
+  }
+  if (!rows.length) return null;
+  return ['| path | order | origin tx | Lasna clearing tx | settle tx | origin to settle |', '|---|---|---|---|---|---|', ...rows].join('\n');
+};
+
+export const BLOCKS: Record<string, Block> = {
+  tagline,
+  'latency-headline': latencyHeadline,
+  'latency-table': latencyTable,
+  'real-gap': realGap,
+  'replay-table': replayTable,
+  'control-slice': pending('controlSlice'),
+  'omni-ab': omniAb,
+  safety: pending('safety'),
+  scoreboard,
+  'proof-addresses': proofAddresses,
+  'proof-loops': proofLoops,
+  'proof-negatives': pending('safety'),
+  'proof-moves': pending('moves'),
+};

@@ -6,10 +6,10 @@ import { PATHS } from './summary.ts';
 export const sec = (ms: number | null): string => (ms === null ? '–' : `${(ms / 1000).toFixed(2)} s`);
 const num = (v: number | null): string => (v === null ? '–' : `${v}`);
 const short = (h: string) => `${h.slice(0, 10)}…`;
-const link = (chain: ChainKey | 'lasna', h: Hex) => `[${short(h)}](${explorerTx(chain, h)})`;
+export const link = (chain: ChainKey | 'lasna', h: Hex) => `[${short(h)}](${explorerTx(chain, h)})`;
 const utc = (sec: number) => new Date(sec * 1000).toISOString().replace('.000Z', 'Z');
-const chainOf = (p: LatencyPath): ChainKey => (p.startsWith('base') ? 'base' : 'unichain');
-const LABEL: Record<LatencyPath, string> = {
+export const chainOf = (p: LatencyPath): ChainKey => (p.startsWith('base') ? 'base' : 'unichain');
+export const LABEL: Record<LatencyPath, string> = {
   'base-solo': 'Base, batch of Base orders only',
   'base-netted': 'Base, batch netted with Unichain',
   'unichain-solo': 'Unichain, batch of Unichain orders only',
