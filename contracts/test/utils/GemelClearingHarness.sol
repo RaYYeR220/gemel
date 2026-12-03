@@ -77,6 +77,12 @@ contract GemelClearingHarness is GemelClearing {
         _ledger.reserveDebt[uint8(a)] = value;
     }
 
+    /// @notice Moves `n` of `from`'s LP shares to `to`, as if `to` had deposited them.
+    function moveShares(address from, address to, uint256 n) external {
+        _ledger.shares[from] -= n;
+        _ledger.shares[to] += n;
+    }
+
     /// @notice Settlements not yet closed, Stuck ones included.
     function settlesOpen() external view returns (uint256) {
         return Outbox.settlesOpen(_outbox);

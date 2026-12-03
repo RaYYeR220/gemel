@@ -66,6 +66,31 @@ contract AuditRegressions is LoopHarness {
         _assertQuietAndSound();
     }
 
+    /// @dev The token contracts are refused as recipients on their own, with nothing blacklisted anywhere.
+    function test_F2_tokenContractsRefusedWithoutBlacklist() public {
+        _seedPool(1e18, 2000e6, 1e18, 2000e6);
+        assertFalse(ch[0].usdc.isBlacklisted(address(ch[0].usdc)));
+        _collect();
+        _swapToUnpayable(0, false, 0.01e18, address(ch[0].usdc));
+        _swapToUnpayable(0, true, 20e6, address(ch[0].gEth));
+        _swapToUnpayable(1, false, 0.01e18, address(ch[1].usdc));
+        _swapToUnpayable(1, true, 20e6, address(ch[1].gEth));
+        _collect();
+        _pump();
+        _assertQuietAndSound();
+    }
+
+    /// @dev A withdraw request is refused when the requester, the address its payout goes to, is blacklisted.
+    function test_F2_blacklistedRequesterRefused() public {
+        _seedPool(1e18, 2000e6, 1e18, 2000e6);
+        ch[0].usdc.blacklist(lp);
+        uint64 next = ch[0].hook.nextWithdrawId();
+        vm.prank(lp);
+        vm.expectRevert(GemelHook.UnpayableRecipient.selector);
+        ch[0].hook.requestWithdraw(1e6, 0, 0);
+        assertEq(ch[0].hook.nextWithdrawId(), next);
+    }
+
     /// @dev An LP deposit is refused when the depositor, the address its payouts go to, is blacklisted by USDC.
     function test_F2_blacklistedDepositorRefused() public {
         address listed = makeAddr("blacklisted-lp");
@@ -133,7 +158,7 @@ contract AuditRegressions is LoopHarness {
         _pump();
         assertEq(rc.withdrawalOf(0, first), type(uint64).max, "the one-share request was not refused as dust");
         assertEq(rc.sharesOf(griefer), gShares);
-        assertLe(ticks, LpOps.HOLD_BLOCKS + 12, "the real exit waited more than one hold");
+        assertLt(ticks, 20, "the real exit waited behind the spam");
         emit log_named_uint("ticks before the real exit was valued (was 50)", ticks);
         _assertQuietAndSound();
     }

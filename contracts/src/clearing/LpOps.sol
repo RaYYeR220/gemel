@@ -4,6 +4,7 @@ pragma solidity ^0.8.29;
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 
+import {MIN_LP_BASE, MIN_LP_QUOTE} from "../GemelTypes.sol";
 import {IGemelClearing} from "../interfaces/IGemelClearing.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {ClearingState} from "./ClearingState.sol";
@@ -34,8 +35,8 @@ library LpOps {
     uint256 private constant MINIMUM_LIQUIDITY = Operations.MINIMUM_LIQUIDITY;
     /// @notice Smallest exit, as the hook's smallest deposit: one leg of at least 0.001 gETH or 1 USDC. A smaller
     ///         one is refused unless it redeems all of the LP's shares.
-    uint256 internal constant MIN_EXIT_BASE = 1e15;
-    uint256 internal constant MIN_EXIT_QUOTE = 1e6;
+    uint256 internal constant MIN_EXIT_BASE = MIN_LP_BASE;
+    uint256 internal constant MIN_EXIT_QUOTE = MIN_LP_QUOTE;
     uint64 private constant CALLBACK_GAS_LIMIT = Operations.CALLBACK_GAS_LIMIT;
     uint256 private constant LP_SCAN = Operations.LP_SCAN;
     uint8 private constant MOVE_NONE = Operations.MOVE_NONE;

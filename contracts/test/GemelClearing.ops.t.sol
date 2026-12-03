@@ -582,7 +582,8 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    /// @dev A leg the asked chain holds none of is paid from the other chain, rather than moved or given up.
+    /// @dev A leg the asked chain holds none of is paid from the other chain, rather than moved or given up, even
+    ///      one smaller than any CCTP move would cost.
     function test_withdraw_smallLegFromTheOtherChain() public {
         uint256 t = _seedLp(1);
         (uint256 rb, uint256 rq) = rc.reserves();
@@ -605,6 +606,37 @@ contract GemelClearingOpsTest is GemelFixture {
         c = _calls();
         assertEq(c.length, 1);
         _assertPayLp(c[0], 1, 1, lp1, outB, 0);
+        _lpPaid(0, 2);
+        _lpPaid(1, 1);
+
+        // A whole balance may be smaller than the smallest exit: lp2 holds a sliver whose USDC leg (under 0.07
+        // USDC, less than any CCTP move would cost) is all on Base. It leaves on Unichain and that leg is still paid,
+        // from Base, rather than moved or given up.
+        (rb, rq) = rc.reserves();
+        t = rc.totalShares();
+        uint256 sliver = FullMath.mulDiv(50_000, t, rq);
+        rc.moveShares(lp1, lp2, sliver);
+        outQ = FullMath.mulDiv(rq, sliver, t);
+        outB = FullMath.mulDiv(rb, sliver, t);
+        assertLt(outQ, 70_000);
+        assertLt(outB, 1e15);
+        _withdraw(1, 2, lp2, uint128(sliver), 0, 0);
+        assertEq(rc.sharesOf(lp2), 0);
+        _ticks(2);
+        c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 2);
+        for (uint256 i; i < 2; ++i) {
+            (,,, uint128 paidB, uint128 paidQ) =
+                abi.decode(_args(c[i].payload), (address, uint64, address, uint128, uint128));
+            if (c[i].chain == 0) {
+                assertEq(paidB, 0);
+                assertEq(paidQ, outQ);
+            } else {
+                assertEq(paidB, outB);
+                assertEq(paidQ, 0);
+            }
+        }
+        _assertBooksBalance();
     }
 
     // ---------------------------------------------------------------- inventory
@@ -2540,7 +2572,7 @@ contract GemelClearingOpsTest is GemelFixture {
         assertGt(held, 0);
         vm.expectEmit(address(rc));
         emit IGemelClearing.WithdrawRejected(1, 1, 3);
-        _withdraw(1, 1, lp2, uint128(held / 2), 0, 0);
+        _withdraw(1, 1, lp2, uint128(held / 4), 0, 0);
         assertEq(rc.sharesOf(lp2), held);
         _withdraw(1, 2, lp2, uint128(held), 0, 0);
         assertEq(rc.sharesOf(lp2), 0);

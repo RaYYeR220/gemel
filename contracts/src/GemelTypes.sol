@@ -5,6 +5,11 @@ pragma solidity ^0.8.29;
 uint8 constant BASE_SEPOLIA = 0;
 uint8 constant UNICHAIN_SEPOLIA = 1;
 
+// Smallest nonzero leg of an LP deposit, and the smallest LP exit unless it redeems a whole balance: 0.001 gETH and
+// 1 USDC. The hook refuses smaller deposits; the clearing contract refuses smaller exits.
+uint256 constant MIN_LP_BASE = 1e15;
+uint256 constant MIN_LP_QUOTE = 1e6;
+
 /// The two sides of the pool: base is gETH, quote is USDC.
 enum Asset {
     Base,

@@ -21,7 +21,7 @@ import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/Pool
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
-import {Asset, Fill, MoveFailure, SkipReason} from "../GemelTypes.sol";
+import {Asset, Fill, MIN_LP_BASE, MIN_LP_QUOTE, MoveFailure, SkipReason} from "../GemelTypes.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {GemelToken} from "../token/GemelToken.sol";
 
@@ -123,8 +123,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     uint256 public constant MIN_SELL_IN = 1e14;
     /// @notice Smallest nonzero leg of an LP deposit: 0.001 gETH and 1 USDC. Each deposit is work for the
     ///         clearing contract, and a dust one would only be refunded.
-    uint256 public constant MIN_DEPOSIT_BASE = 1e15;
-    uint256 public constant MIN_DEPOSIT_QUOTE = 1e6;
+    uint256 public constant MIN_DEPOSIT_BASE = MIN_LP_BASE;
+    uint256 public constant MIN_DEPOSIT_QUOTE = MIN_LP_QUOTE;
     /// @notice `reclaim` opens at `max(placedAt + RECLAIM_DELAY, deadline) + RECLAIM_GRACE`. The clearing
     ///         contract stops filling an order well before that, so a reclaim never races a fill.
     uint256 public constant RECLAIM_DELAY = 300;
@@ -325,6 +325,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         Shares live on Reactive, so this only records the request; the payout arrives as `LpPaid`.
     function requestWithdraw(uint128 shares, uint128 minBase, uint128 minQuote) external {
         if (shares == 0) revert ZeroShares();
+        // The payout goes to the requester; USDC would refuse to pay a blacklisted one.
+        if (_blacklisted(msg.sender)) revert UnpayableRecipient();
         uint64 withdrawId = nextWithdrawId++;
         emit WithdrawRequested(withdrawId, msg.sender, shares, minBase, minQuote);
     }
