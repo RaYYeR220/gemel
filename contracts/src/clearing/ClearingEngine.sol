@@ -437,7 +437,7 @@ contract ClearingEngine is ClearingState {
                 payload: abi.encodeCall(IGemelHook.settle, (address(0), settleId, o.batchId, o.priceX96, fills))
             })
         );
-        // casting to 'uint8' is safe because a settlement holds at most 12 items
+        // casting to 'uint8' is safe because a settlement holds at most 14 items
         // forge-lint: disable-next-line(unsafe-typecast)
         _outbox.open(Outbox.SETTLE, settleId, chain, uint8(n), o.batchId, o.priceX96);
         emit CallbackSent(Outbox.SETTLE, settleId, chain, 1);

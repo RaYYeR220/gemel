@@ -671,6 +671,51 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(_calls().length, 0);
     }
 
+    /// @dev R42: one-sided trades that leave a chain above the watermark move nothing, however much they swing its
+    ///      demand average toward the clamp: the average only sizes a move, never starts one.
+    function test_inventory_oneSidedTradesAboveWatermark_noMove() public {
+        _seedLp(1);
+        vm.recordLogs();
+        for (uint64 id = 1; id <= 3; ++id) {
+            _place(0, id, true, 1000e6, 0, 0);
+            _tick();
+            _calls();
+            _ack(0, id);
+            _ticks(2);
+            _calls();
+        }
+        assertGt(rc.custodyOf(0, Asset.Base) * 4, rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].topics[0] != IGemelClearing.InventoryMove.selector, "a trade above the watermark moved");
+        }
+        assertEq(rc.moveOf(Asset.Base).phase, 0);
+    }
+
+    /// @dev R42: chains seeded one after the other, as deploy scripts do. Base's deposit matures alone and
+    ///      Unichain holds nothing, yet nothing moves; nor while Unichain's deposit waits to mature; nor after, the
+    ///      two seeds being equal.
+    function test_inventory_sequentialSeeding_noMoveUntilBothMature() public {
+        vm.recordLogs();
+        _deposit(0, 1, lp1, SEED_B, SEED_Q);
+        _ticks(maturity + 10);
+        _calls();
+        assertGt(rc.sharesOf(lp1), 0);
+        assertEq(rc.custodyOf(1, Asset.Base), 0);
+        _deposit(1, 1, lp2, SEED_B, SEED_Q);
+        _ticks(maturity + 10);
+        _calls();
+        assertGt(rc.sharesOf(lp2), 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].topics[0] != IGemelClearing.InventoryMove.selector, "seeding moved inventory");
+        }
+        assertEq(rc.custodyOf(0, Asset.Base), SEED_B);
+        assertEq(rc.custodyOf(1, Asset.Base), SEED_B);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
     function test_inventory_usdc_bridgeThenAbsorbCredits() public {
         // Unichain holds 10% of the pool's USDC.
         rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
@@ -772,16 +817,16 @@ contract GemelClearingOpsTest is GemelFixture {
     }
 
     function test_inventory_targetFollowsDemand_clamped() public {
-        // Base's traders take nine times what Unichain's do; the split is clamped at 75%.
+        // Base's traders take nine times what Unichain's do; a watermark move's target is clamped at 62.5%.
         rc.seedPool(RB, RQ, 20e18, HALF_Q, 80e18, HALF_Q);
         rc.setDemand(0, Asset.Base, 9e18);
         rc.setDemand(1, Asset.Base, 1e18);
         _tick();
         Call[] memory c = _calls();
         assertEq(c.length, 1);
-        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 75e18 - 20e18);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 62.5e18 - 20e18);
 
-        // Below the clamp the other way, the receiving chain still gets 25%.
+        // Below the clamp the other way, the receiving chain still gets 37.5%.
         _teleportFailed(1, 1);
         rc.seedPool(RB, RQ, 10e18, HALF_Q, 90e18, HALF_Q);
         rc.setDemand(0, Asset.Base, 1);
@@ -789,7 +834,18 @@ contract GemelClearingOpsTest is GemelFixture {
         _ticks(rc.MOVE_RETRY_BLOCKS());
         c = _calls();
         assertEq(c.length, 1);
-        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 2, 25e18 - 10e18);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 2, 37.5e18 - 10e18);
+
+        // A chain found short is served toward the wider [25%, 75%] clamp.
+        _teleportFailed(1, 2);
+        rc.seedPool(RB, RQ, 20e18, HALF_Q, 80e18, HALF_Q);
+        rc.setDemand(0, Asset.Base, 9e18);
+        rc.setDemand(1, Asset.Base, 1e18);
+        rc.setShortfall(0, Asset.Base, 1e18);
+        _ticks(rc.MOVE_RETRY_BLOCKS());
+        c = _calls();
+        assertEq(c.length, 1);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 3, 75e18 - 20e18);
         _assertBooksBalance();
     }
 
@@ -2288,17 +2344,15 @@ contract GemelClearingOpsTest is GemelFixture {
         GemelChain[2] memory ch = [a, b];
         vm.recordLogs();
 
-        a.gEth.ownerMint(lp1, 10e18);
-        a.usdc.mint(lp1, 20_000e6);
-        vm.startPrank(lp1);
-        a.gEth.approve(address(a.hook), type(uint256).max);
-        a.usdc.approve(address(a.hook), type(uint256).max);
-        a.hook.deposit(10e18, 20_000e6);
-        vm.stopPrank();
+        // lp1 seeds Base and lp2 Unichain, at the same price; Unichain holds a tenth of the pool.
+        _depositOn(a, lp1, 9e18, 18_000e6);
+        _depositOn(b, lp2, 1e18, 2000e6);
         _pump(ch, 6 * maturity);
         assertGt(rc.sharesOf(lp1), 0);
-        // The policy spread the inventory to Unichain: half the gETH, half the USDC less CCTP's fee.
-        assertEq(rc.custodyOf(1, Asset.Base), 5e18);
+        assertGt(rc.sharesOf(lp2), 0);
+        // Both seeded, the policy spread the inventory to Unichain: half the gETH (less lp2's rounding refund),
+        // half the USDC less CCTP's fee.
+        assertApproxEqAbs(rc.custodyOf(1, Asset.Base), 5e18, 1e5);
         assertGt(rc.custodyOf(1, Asset.Quote), 9_990e6);
         _assertMirror(ch);
 
@@ -2315,8 +2369,9 @@ contract GemelClearingOpsTest is GemelFixture {
         assertGt(owedQ, 0);
         assertEq(a.gEth.balanceOf(lp1) + b.gEth.balanceOf(lp1), outB);
         assertEq(a.usdc.balanceOf(lp1) + b.usdc.balanceOf(lp1), outQ);
-        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
-        assertEq(rc.lpPayoutOf(2).state, Operations.LP_PAID);
+        uint64 first = rc.withdrawalOf(1, 1);
+        assertEq(rc.lpPayoutOf(first).state, Operations.LP_PAID);
+        assertEq(rc.lpPayoutOf(first + 1).state, Operations.LP_PAID);
         assertEq(rc.outboxLive(), 0);
         _assertMirror(ch);
     }
@@ -2381,6 +2436,120 @@ contract GemelClearingOpsTest is GemelFixture {
         assertTrue(clearedAfter, "trading never resumed");
         assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts & Outbox.STUCK, Outbox.STUCK);
         assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+    }
+
+    /// @dev R41 probe G: the first settlement goes unanswered (it goes Stuck) while a withdraw request waits behind
+    ///      it, and trading goes on with every other settlement answered two ticks late. The first hold runs out;
+    ///      the settlement is answered late, at tick 80. A new hold comes after as long again without one, the
+    ///      settlements drain, and the request is valued.
+    function test_exit_holdReArms_afterALateAnswer() public {
+        _seedLp(1);
+        uint256 held = rc.sharesOf(lp1);
+        uint256[] memory sentAt = new uint256[](1024);
+        uint64 nextId = 100;
+        _place(0, nextId++, true, 0.1e6, 0, 0);
+        _tick();
+        _noteSettles(sentAt);
+        sentAt[1] = 0;
+        _withdraw(0, 1, lp1, uint128(held / 2), 0, 0);
+        uint256 lateAt = 80;
+        uint256 valuedAt;
+        for (uint256 r; r < 400 && valuedAt == 0; ++r) {
+            for (uint64 id = 2; id < 1024; ++id) {
+                if (sentAt[id] != 0 && vm.getBlockNumber() >= sentAt[id] + 2) {
+                    _ack(0, id);
+                    sentAt[id] = 0;
+                }
+            }
+            if (r == lateAt) {
+                assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts & Outbox.STUCK, Outbox.STUCK);
+                _ack(0, 1);
+            }
+            _place(0, nextId++, r % 2 == 0, r % 2 == 0 ? 0.1e6 : 1e14, 0, 0);
+            _tick();
+            _noteSettles(sentAt);
+            sentAt[1] = 0;
+            if (rc.withdrawalOf(0, 1) != type(uint64).max - 1) valuedAt = r + 1;
+        }
+        assertGt(valuedAt, lateAt, "valued before the answer");
+        assertLe(valuedAt, lateAt + 2 * rc.LP_HOLD_BLOCKS() + MAX_EXIT_WAIT_TICKS, "hold never came back");
+        assertEq(rc.sharesOf(lp1), held - held / 2);
+        _assertBooksBalance();
+    }
+
+    /// @dev R41 probe H: a withdraw request from an address without the shares is refused on arrival, even while
+    ///      settlements are open, so it never holds trading back: the clearings that follow are exactly those of the
+    ///      same run without it. An LP that asks twice for all its shares has the second request refused at once
+    ///      after the first is paid.
+    function test_withdraw_withoutShares_refusedOnArrival() public {
+        _seedLp(1);
+        address griefer = makeAddr("griefer");
+        uint256[] memory sentAt = new uint256[](256);
+        _place(0, 1, true, 0.1e6, 0, 0);
+        _tick();
+        _noteSettles(sentAt);
+        assertEq(rc.settlesOpen(), 1);
+
+        // The same 40 ticks of trading, without the request and then with it (memory is not rolled back with the
+        // state, so each run gets its own copy of the send log).
+        uint256 snap = vm.snapshotState();
+        uint256 baseline = _tradeAndCountSettles(_copy(sentAt), 40);
+        vm.revertToState(snap);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.WithdrawRejected(0, 1, 1);
+        _withdraw(0, 1, griefer, 1, 0, 0);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max);
+        assertEq(_tradeAndCountSettles(sentAt, 40), baseline, "a refused request held trading back");
+
+        // lp1 asks twice for all its shares: the first is valued once the settlements drain, the second refused.
+        uint128 all = uint128(rc.sharesOf(lp1));
+        _withdraw(0, 2, lp1, all, 0, 0);
+        _withdraw(0, 3, lp1, all, 0, 0);
+        assertEq(rc.withdrawalOf(0, 2), type(uint64).max - 1);
+        assertEq(rc.withdrawalOf(0, 3), type(uint64).max - 1);
+        for (uint256 r; r < 30 && rc.withdrawalOf(0, 3) == type(uint64).max - 1; ++r) {
+            for (uint64 id = 1; id < 256; ++id) {
+                if (sentAt[id] != 0) {
+                    _ack(0, id);
+                    sentAt[id] = 0;
+                }
+            }
+            _tick();
+            _calls();
+        }
+        assertEq(rc.sharesOf(lp1), 0);
+        assertEq(rc.withdrawalOf(0, 3), type(uint64).max);
+        _assertBooksBalance();
+    }
+
+    function _copy(uint256[] memory a) internal pure returns (uint256[] memory b) {
+        b = new uint256[](a.length);
+        for (uint256 i; i < a.length; ++i) {
+            b[i] = a[i];
+        }
+    }
+
+    /// @dev One small order a tick for `rounds` ticks, settlements answered three ticks late; the settlements sent.
+    function _tradeAndCountSettles(uint256[] memory sentAt, uint256 rounds) internal returns (uint256 settles) {
+        uint64 nextId = 100;
+        for (uint256 r; r < rounds; ++r) {
+            for (uint64 id = 1; id < 256; ++id) {
+                if (sentAt[id] != 0 && vm.getBlockNumber() >= sentAt[id] + 3) {
+                    _ack(0, id);
+                    sentAt[id] = 0;
+                }
+            }
+            _place(0, nextId++, r % 2 == 0, r % 2 == 0 ? 0.1e6 : 1e14, 0, 0);
+            _tick();
+            Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+            for (uint256 i; i < c.length; ++i) {
+                (, uint64 settleId,,,) = abi.decode(_args(c[i].payload), (address, uint64, uint64, uint256, Fill[]));
+                if (sentAt[settleId] == 0) {
+                    sentAt[settleId] = vm.getBlockNumber();
+                    ++settles;
+                }
+            }
+        }
     }
 
     /// @dev Review probe C (I-2): the acknowledgement of a settlement is handled before the skip of its only item.

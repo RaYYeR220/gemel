@@ -19,6 +19,7 @@ contract GemelClearingHarness is GemelClearing {
         _ledger.reserveQuote = rq;
         _ledger.custody[0] = [base0, quote0];
         _ledger.custody[1] = [base1, quote1];
+        _ops.seeded = 3;
     }
 
     /// @notice Takes the oldest open order into Settling, outside any settlement.

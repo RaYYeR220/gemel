@@ -100,6 +100,9 @@ library Operations {
         uint32 sentTail;
         /// @dev The payout class `_payLp` looks at first: the one after the class it served last.
         uint8 payNext;
+        /// @dev Bit `chain` set once a deposit has joined the pool there. Until both are, the pool is still being
+        ///      seeded and no watermark move is made.
+        uint8 seeded;
         uint16 bridgeFeeBps;
         uint32 bridgeFeeFlat;
         /// @dev The `maxFee` offered with the USDC move in progress, fixed and set aside from the reserve when it
@@ -736,7 +739,8 @@ library Operations {
     }
 
     /// @dev The inventory policy for one asset, when no move of it is in progress. A chain that owes the asset or
-    ///      was found short of it is served before one that is merely below the watermark.
+    ///      was found short of it is served before one that is merely below the watermark. Only those needs, or a
+    ///      chain falling below the watermark, start a move; the demand averages only size it.
     // casting to 'uint8' is safe because chain indexes are 0 and 1
     // forge-lint: disable-next-item(unsafe-typecast)
     function _rebalance(
@@ -752,6 +756,9 @@ library Operations {
             for (uint256 to; to < 2; ++to) {
                 bool forced = l.deficit[to][asset] != 0 || l.shortfall[to][asset] != 0;
                 if (forced != (pass == 0)) continue;
+                // No watermark move while a deposit is pending or before both chains have been seeded: the deposits
+                // on their way balance the pool themselves.
+                if (!forced && (s.depositHead != s.depositTail || s.seeded != 3)) continue;
                 uint256 amount = _plannable(s, l, asset, to);
                 if (amount == 0) continue;
                 _startMove(s, l, o, lanes, asset, uint8(1 - to), uint8(to), amount);
@@ -792,6 +799,8 @@ library Operations {
     ///      the asset, or one found short of it, gets enough to repay what it owes and reach its target share, and
     ///      at least what it was found short. The sending chain gives only what it holds beyond its own shortfall.
     ///      A chain that owes or is short gets at least the minimum move; a watermark move smaller than that waits.
+    ///      A watermark move aims at a target kept within [37.5%, 62.5%], so it leaves the sending chain well above
+    ///      the watermark: the next one-sided trade there does not send the inventory straight back.
     function _moveSize(Ledger.Data storage l, uint256 asset, uint256 to) private view returns (uint256 want) {
         uint256 have = l.custody[to][asset];
         uint256 source = l.custody[1 - to][asset];
@@ -805,7 +814,7 @@ library Operations {
         uint256 keep = l.shortfall[1 - to][asset];
         source = source > keep ? source - keep : 0;
         if (source == 0) return 0;
-        want = _target(l, to, asset, total) + owed;
+        want = _target(l, to, asset, total, forced) + owed;
         want = want > have ? want - have : 0;
         if (short > want) want = short;
         uint256 least = asset == Ledger.BASE ? MIN_MOVE_BASE : MIN_MOVE_QUOTE;
@@ -816,12 +825,17 @@ library Operations {
         if (want > source) want = source < least ? 0 : source;
     }
 
-    /// @dev `to`'s target share of `total`: its share of the payout averages, clamped to [25%, 75%].
-    function _target(Ledger.Data storage l, uint256 to, uint256 asset, uint256 total) private view returns (uint256) {
+    /// @dev `to`'s target share of `total`: its share of the payout averages, clamped to [25%, 75%] for a chain that
+    ///      owes or is short, and to [37.5%, 62.5%] for a watermark move.
+    function _target(Ledger.Data storage l, uint256 to, uint256 asset, uint256 total, bool forced)
+        private
+        view
+        returns (uint256)
+    {
         uint256 mine = l.demand[to][asset];
         uint256 theirs = l.demand[1 - to][asset];
         uint256 t = FullMath.mulDiv(total, mine, mine + theirs);
-        uint256 low = total / 4;
+        uint256 low = forced ? total / 4 : total * 3 / 8;
         uint256 high = total - low;
         return t < low ? low : t > high ? high : t;
     }
