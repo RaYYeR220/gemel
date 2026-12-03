@@ -1,0 +1,62 @@
+# Claims
+
+Every public statement Gemel makes, with how strong its evidence is, where that evidence lives and how to reproduce it. The numbers themselves are rendered from `results/*.json` by `pnpm render` into the README and the other docs. This page holds the claims, not the numbers.
+
+**Tiers**
+- `VERIFIED-LIVE`: measured on the live testnet deployment. Every transaction behind it is public, and `pnpm proof:check` or `pnpm verify:onchain` re-reads it with no key.
+- `REPRODUCIBLE`: computed by a committed script from committed inputs (real mainnet data, the contracts, the test suite). Rerunning it gives the same result.
+- `MODELED`: a model on real data, not a measurement of Gemel running.
+- `NOT-CLAIMED`: things we do not claim, listed [at the end](#not-claimed).
+
+## Claims
+
+| claim | where | tier | evidence | reproduce |
+|---|---|---|---|---|
+| Orders fill in the median times the tagline gives on Base and on Unichain, over the live orders it counts. | README, JUDGES | `VERIFIED-LIVE` | `results/latency.json`, [docs/latency.md](docs/latency.md) | `pnpm bench:latency` (funded `GEMEL_BENCH_KEY`), then `pnpm render` |
+| Full-loop latency per path: p50 and p95 from origin block to settle block, with any single slow batch named. | README | `VERIFIED-LIVE` | [docs/latency.md](docs/latency.md), [PROOF.md](PROOF.md#full-loops) | as above |
+| Every order the latency run sent is accounted for: filled, refunded, reclaimed, stuck, pending or never placed. | docs/latency.md | `VERIFIED-LIVE` | `results/latency.json` (`outcomes`, `others`) | `pnpm render` |
+| One batch pays orders on both chains at one price. | README, docs/architecture.md | `VERIFIED-LIVE` | [PROOF.md](PROOF.md#full-loops): the netted rows share one Lasna clearing; cross-chain pairs and bursts in [docs/latency.md](docs/latency.md) | `pnpm proof:check` |
+| Both hooks record the same price for a batch. That price re-derives from the batch's orders and the reserves before it, and every fill equals the pricing formula at it. | README, JUDGES | `VERIFIED-LIVE` | `apps/bench/src/verify-onchain.ts` | `pnpm verify:onchain` |
+| Reactive transactions and the callbacks they trigger are on-chain for every path: order, reaction, clearing, settle. | PROOF.md | `VERIFIED-LIVE` | [PROOF.md](PROOF.md#full-loops) | `pnpm proof:check` |
+| The contracts are deployed at the listed addresses on Lasna, Base Sepolia and Unichain Sepolia. | README, PROOF.md | `VERIFIED-LIVE` | [PROOF.md](PROOF.md#contracts), `contracts/deployments/*.json`, `contracts/deployments/txs-final.json` | `pnpm proof:check` |
+| An LP deposits on either chain, and shares are kept once, on Reactive. | README | `VERIFIED-LIVE` | [PROOF.md](PROOF.md#lp-deposit-and-exit) | `pnpm proof:check` |
+| An LP exit asked on one chain is paid on that chain first and the rest on the other, to the same address. | README, docs/architecture.md | `VERIFIED-LIVE` on the previous deployment (`da17bb1`) | [PROOF.md](PROOF.md#lp-deposit-and-exit) | `pnpm proof:check` |
+| Inventory moves between chains with no keeper or relayer of ours: gETH by teleport, Circle USDC over CCTP v2 with Circle's Forwarding Service. | README, docs/architecture.md | `VERIFIED-LIVE` on an earlier deployment (`84f8cb3`); live-deployment moves in the `proof-moves` block | [PROOF.md](PROOF.md#inventory-moves) | `pnpm proof:check` |
+| No server, keeper or relayer of ours sits in the loop. Every hop is a hook event, a Reactive reaction or a Reactive callback. | README, docs/architecture.md | `VERIFIED-LIVE` | [PROOF.md](PROOF.md#full-loops): each loop is four on-chain transactions; [docs/architecture.md](docs/architecture.md) | `pnpm proof:check` |
+| Real Base and Unichain WETH/USDC pools drift apart: the average gap and the widest second in the README. | README | `REPRODUCIBLE` from real mainnet swaps | `results/real-gap.json`, `data/tape-*.json` and its `.meta.json` | `pnpm --filter @gemel/bench exec tsx src/realGap.ts` (from the committed tape); `pnpm fetch:data` refetches it |
+| At the same fee, Gemel cost traders less than two plain pools split like the real ones, from netting volume inside batches. | README | `REPRODUCIBLE` | `results/replay.json`, `results/raw/replay-ledger*.json` | `pnpm replay` |
+| On fees alone, today's real pools at their 0.05% tier are cheaper for traders than Gemel at 0.30%. Gemel at 0.05% is modeled, not replayed, and labelled so. | README | `REPRODUCIBLE` (Gemel at 0.05%: `MODELED`) | `results/replay.json` (`scenarios`) | `pnpm replay` |
+| Gemel LPs earned slightly less than the control's in the replay. | README | `REPRODUCIBLE` | `results/replay.json` (`lp`) | `pnpm replay` |
+| Inside Gemel the cross-chain price gap is zero after every batch: there is one curve and one price per batch. | README | `REPRODUCIBLE`, by construction | `results/replay.json` (`gap.gemelStructural`); `contracts/src/libraries/BatchMath.sol` | `pnpm replay`; `pnpm verify:onchain` |
+| Longer batches cost LPs more: the batch-interval LP loss in "Why it needs Reactive Omni". | README | `MODELED` | `results/omni-ab.json`, `apps/bench/src/model/lvr.ts` | `pnpm --filter @gemel/bench exec tsx src/model/lvr.ts` |
+| The same swap on two plain pools opens a gap that arbitrage closes at their LPs' cost (the control slice). | README, JUDGES | `VERIFIED-LIVE` once measured; see the `control-slice` block below | `results/control-slice.json` | `pnpm render` |
+| Refused and refunded transactions behave as designed (negative controls). | PROOF.md | `VERIFIED-LIVE` once measured; see the `proof-negatives` block in [PROOF.md](PROOF.md#negative-controls) | `results/safety.json` | `pnpm proof:check` |
+| Limits hold, no payout exceeds custody, every order ends exactly once, teleports conserve gETH supply, and every reaction stays inside Reactive's gas cap. | docs/security.md | `REPRODUCIBLE` (tests) | `contracts/test`, [docs/security.md](docs/security.md) | `cd contracts && forge test` |
+| The SDK's clearing math matches the contracts'. | docs/architecture.md | `REPRODUCIBLE` (tests) | `packages/sdk/test/fixtures/batchmath-vectors.json`, written by `contracts/test/vectors` | `pnpm test` |
+
+The live measurements this page points to:
+
+<!-- gemel:control-slice -->
+_not measured yet_
+<!-- /gemel:control-slice -->
+
+<!-- gemel:safety -->
+_not measured yet_
+<!-- /gemel:safety -->
+
+A block that reads _not measured yet_ has no committed result behind it, and no claim rests on it.
+
+## NOT-CLAIMED
+
+- **Beating a polling keeper on raw latency.** A keeper that polls one chain and acts on it is faster. Gemel's claim is the full loop across two chains at one price.
+- **Same-block fills.** Fills land ~2–4 s after the order. A plain pool fills in the same block.
+- **Mainnet or real-value trading.** Testnet only: Reactive Lasna, Base Sepolia, Unichain Sepolia. gETH is a test token.
+- **Protection from a sequencer that delays or censors an order into a later batch.** Batching removes ordering games inside a batch only.
+- **Concentrated liquidity.** The curve is x·y=k.
+- **Multiple pairs.** gETH/USDC only.
+- **Partial fills.** An order fills in full or is refunded.
+- **An external audit.** Our own review is in [docs/security.md](docs/security.md).
+- **A live A/B of batch intervals.** The comparison of longer batches is modeled on real prices. No second deployment with longer batches ran live.
+- **Lower trader cost than today's real pools.** At their 0.05% fee tier they are cheaper on fees alone.
+- **Higher LP returns than plain pools.** In the replay, Gemel LPs earned slightly less.
+- **Fast cross-chain USDC.** CCTP moves take 6–8 s.
