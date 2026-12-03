@@ -15,10 +15,8 @@ import {
   controlAvailability,
   planAction,
   runBurst,
-  runControl,
   runDrain,
   runSwap,
-  type ControlAvailability,
   type RunDeps,
 } from './actions.ts';
 import { evaluateGuard, guardInput, type GuardInput } from './guard.ts';
@@ -44,7 +42,8 @@ export interface DemoDeps {
   inFlight: InFlight;
   guardInput: (chain: ChainKey | 'both') => Promise<GuardInput | undefined>;
   lastMove: () => Promise<MoveTrace | undefined>;
-  control: () => ControlAvailability;
+  /** The plain-pool button's state: off, with the reason. */
+  control: () => { ok: false; note: string };
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   /** Resolves after `ms` of real time (never holds the process open). */
@@ -113,14 +112,16 @@ const boundedInput = (d: DemoDeps, chain: ChainKey | 'both', deadlineMs?: number
 /**
  * One click: limits, the service guard, the action's plan (a drain the policy would not act on answers 409 here), the
  * signer's funds, then the click is counted and the orders sent. Inside the signer lock the funds are checked again
- * against fresh balances. Nothing is signed before every check passes, nor with less than `MIN_SEND_MS` of the click's
- * time left. A click whose broadcasts the endpoint accepted none of gets its orders back. Every transaction handed to
- * an endpoint comes back in the answer, with its hash.
+ * against fresh balances. Nothing is broadcast before every check passes, nor with less than `MIN_SEND_MS` of the
+ * click's time left. The click's orders are given back only if every broadcast it attempted was definitively refused
+ * (or it attempted none): a broadcast that may have landed counts as consumed. Every transaction handed to an
+ * endpoint comes back in the answer, with its hash.
  */
 export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): Promise<Response> {
   const startMs = d.now();
   const deadlineMs = startMs + RECEIPT_BUDGET_MS;
-  const tally = { accepted: 0 };
+  const tally = { attempts: 0, refused: 0 };
+  const nothingSent = () => tally.refused === tally.attempts;
   if (!d.configured()) return json(503, { error: 'not-configured' });
   const orders = ORDERS_PER_ACTION[action];
   const limited = (nowMs: number) => {
@@ -137,11 +138,7 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
     d.limiter.refund(ip, d.now(), orders);
   };
   try {
-    let control: ControlAvailability | undefined;
-    if (action === 'control') {
-      control = d.control();
-      if (!control.ok) return json(503, { error: 'not-deployed', note: control.note });
-    }
+    if (action === 'control') return json(503, { error: 'not-deployed', note: d.control().note });
 
     const chain = chainOfAction(action);
     const input = await boundedInput(d, chain, deadlineMs);
@@ -184,30 +181,28 @@ export async function handleDemo(action: DemoAction, ip: string, d: DemoDeps): P
       case 'burst':
         result = await runBurst(run, plan.buyChain, plan.spend);
         if (result.orders.length + (result.pending?.length ?? 0) + (result.failed?.length ?? 0) === 0) {
-          refund();
+          // Nothing came back as sent, pending or failed: every broadcast was refused.
+          if (nothingSent()) refund();
           return json(502, { error: 'send-failed', note: result.note });
         }
         break;
       case 'drain':
         result = await runDrain(run, plan.sizing);
         break;
-      case 'control': {
-        if (!control?.ok) return json(503, { error: 'not-deployed' });
-        result = await runControl(run, control.port);
-        break;
-      }
+      case 'control':
+        return json(503, { error: 'not-deployed', note: d.control().note });
     }
-    if (tally.accepted === 0) refund();
+    if (nothingSent()) refund();
     const budget = { ordersToday: d.limiter.ordersToday(d.now()), dailyCap: d.config.dailyCap };
     return json(200, { ...result, budget });
   } catch (err) {
-    // Nothing the endpoint accepted: the click's orders go back, whatever stopped it.
-    if (tally.accepted === 0) refund();
+    // Only a click whose every broadcast was refused (or that attempted none) gets its orders back.
+    if (nothingSent()) refund();
     if (err instanceof SentNoOrder) {
       return json(502, { error: 'send-failed', chain: err.chain, txHash: err.txHash });
     }
     if (err instanceof BroadcastUnknown) {
-      d.log(`demo ${action} broadcast unanswered: ${redact(err)}`);
+      d.log(`demo ${action} broadcast unclear: ${redact(err)}`);
       return json(502, { error: 'send-unknown', chain: err.chain, txHash: err.txHash });
     }
     if (err instanceof BroadcastRefused) {
@@ -237,10 +232,9 @@ export async function demoButtons(d: DemoDeps): Promise<DemoStatusDTO> {
     dailyCap: d.config.dailyCap,
     capUsdc: d.config.drainMaxUsdc.toString(),
   };
-  const control = d.control();
-  const controlOff: DemoButtonDTO | undefined = control.ok ? undefined : { ok: false, reason: 'not-deployed', note: control.note };
+  const controlOff: DemoButtonDTO = { ok: false, reason: 'not-deployed', note: d.control().note };
   const all = (b: DemoButtonDTO) =>
-    Object.fromEntries(DEMO_ACTIONS.map((a) => [a, a === 'control' && controlOff ? controlOff : b])) as Record<DemoAction, DemoButtonDTO>;
+    Object.fromEntries(DEMO_ACTIONS.map((a) => [a, a === 'control' ? controlOff : b])) as Record<DemoAction, DemoButtonDTO>;
   if (!d.configured()) {
     return { configured: false, buttons: all({ ok: false, reason: 'not-configured' }), limits, asOfMs: d.now(), stale: false };
   }
@@ -250,7 +244,7 @@ export async function demoButtons(d: DemoDeps): Promise<DemoStatusDTO> {
   if (!input) return { configured: true, checksUnavailable: true, buttons: all({ ok: false, reason: 'stale' }), limits, asOfMs: d.now(), stale: false };
   const buttons = {} as Record<DemoAction, DemoButtonDTO>;
   for (const action of DEMO_ACTIONS) {
-    if (action === 'control' && controlOff) {
+    if (action === 'control') {
       buttons.control = controlOff;
       continue;
     }

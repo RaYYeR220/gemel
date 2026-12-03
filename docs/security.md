@@ -49,15 +49,18 @@ daily cap and the on-chain checks still would.
 
 The limits are kept in memory, **per server instance**. A host that runs several instances at once multiplies them by
 the instance count, and a cold start resets them. The clearing contract's lREACT floor and the signer's own balances are
-on-chain checks, so they hold across instances. A click counts against the limits when it passes its checks. If the
-endpoint accepts none of its transactions (it refused them, gave no answer, or the click stopped before sending), the
-click's orders are given back; the click itself still counts.
+on-chain checks, so they hold across instances.
 
-## Checks before anything is signed
+A click counts against the limits once it passes its checks. Its orders are given back in two cases only: the click
+broadcast nothing, or the send endpoint definitively refused every broadcast it made. Anything that may have reached the
+chain counts as consumed. That includes a broadcast that timed out or got a gateway error. The click itself always
+counts.
+
+## Checks before anything is broadcast
 
 1. The click and order limits. A refusal answers `429` with `Retry-After`.
 2. The service guard. It refuses in any of these cases, answering `503 {reason}`, and the buttons show that reason:
-   - its reads did not answer within 8 s (sooner if less of the click's time is left);
+   - its reads did not answer within 8 s, or by 4 s before the click's end, whichever is sooner;
    - the reads are stale;
    - the pool is paused;
    - the clearing contract owes Reactive, or is under its lREACT floor;
@@ -66,51 +69,56 @@ click's orders are given back; the click itself still counts.
 4. The signer's funds. The signer needs at least 0.0005 ETH on each chain it sends on. It also needs at least 0.5 USDC
    or 0.0003 gETH in each input its orders take, or the orders' total if that is larger.
 5. The limits again, then the click is counted, all within the same tick.
-6. Inside the signer lock, the funds are checked again against balances read afresh, less what this instance has
-   broadcast. A broadcast counts until two of its chain's blocks after its receipt, or for at most 150 s without one.
-   On one server instance, two clicks at once cannot both spend the same USDC.
+6. Inside the signer lock, the funds are checked again, against balances read afresh less what this instance has
+   broadcast and not seen confirmed. A broadcast stops counting 3 s after its receipt, or after 150 s without one. On
+   one server instance, two clicks at once cannot both spend the same USDC.
 
 Requests that a browser marks as coming from another site are refused.
 
 ## Nonces
 
-Each chain has one async lock. Inside the lock, the nonce is the higher of two counts:
+The demo keeps no nonce count of its own. Each chain has one lock, and a click does this inside it:
 
-- the send endpoint's pending count;
-- this instance's own count: one past the highest nonce it handed to the endpoint, and past every such nonce not yet
-  mined.
+1. Read the nonce `n`: the pending transaction count from the chain's send endpoint (`sepolia.base.org`,
+   `sepolia.unichain.org`). That endpoint faces the sequencer and counts what it has pooled.
+2. Check the funds afresh.
+3. Sign `n` (a burst signs `n` to `n + 4`) and broadcast.
+4. Keep holding the lock until the endpoint's pending count reaches `n + 1` (a burst: `n + 5`). The count is polled every
+   150 ms for at most 2.5 s, and never past the click's end.
 
-A nonce is handed back, and may be signed again, in only two cases:
+If the count does not move in that time, the lock is released anyway. The next click, on this instance or any other,
+reads the count again. So a transaction that was dropped has its nonce used again, and one that was pooled is skipped.
+No transaction is signed again within a click. The only repeat is the request-level one under Time limit per click.
 
-- The endpoint answered its broadcast with a refusal other than a nonce error. The transaction was never in the
-  endpoint's pool.
-- A later click finds the transaction dropped. Three things must all hold: its nonce is the next to be mined; the mined
-  count has stood still below the instance's count for more than 20 s; and neither the read nor the send endpoint
-  returns the transaction any more.
+A burst takes the Base lock and then the Unichain lock, always in that order.
 
-A transaction whose receipt is late, or whose broadcast got no answer, keeps its nonce, because it may still land.
+A failed broadcast is sorted as follows:
 
-If a send is refused for its nonce (`nonce too low`, `replacement underpriced`), the nonce counts as taken and the
-transaction is signed again once with the next one. The lock is held only until the transactions are broadcast. A burst
-takes the Base lock and then the Unichain lock, always in that order.
+- **Refused** (not sent): only the validation errors a node returns before a transaction enters its pool. These are
+  insufficient funds, intrinsic gas too low, a fee cap below the block's base fee, a gas limit above the block's, an
+  invalid sender, `nonce too low` and `replacement transaction underpriced`.
+- **Accepted:** `already known`, because the pool holds the transaction.
+- **Unknown:** everything else, including a broadcast with no answer within 8.5 s. It counts as sent and is returned
+  with its hash.
 
 ## Time limit per click
 
-Each click has 18 s from its arrival. Every read, the wait for the signer lock, signing and the wait for receipts come
-out of those 18 s.
+Each click has 18 s from its arrival.
 
-- **The lock.** The wait for the signer lock ends after 8 s at most, and in any case while 4 s of the click's time are
-  left.
-- **Before signing.** The quote and the fresh balance read must finish while 4 s are left. A burst needs 1.75 s more
-  for its timing. The guard's reads are bounded the same way; when they run out they answer `503 stale`, as above.
-- **Signing.** Nothing is signed with less than 4 s left. A click stopped by any of these rules answers `503 busy` with
-  `Retry-After`, and nothing is sent.
-- **Every request** the demo signer makes to an endpoint gives up after 4 s and is tried once more.
-- **Receipts** are waited for until the 18 s are up. An order whose receipt has not come by then is returned as pending,
-  with its transaction hash linked on the page.
-- **Endpoint outcomes.** A transaction the endpoint gave no answer for answers `502` with its hash, because it may still
-  land. A transaction that confirmed without placing an order answers `502` with its hash. A broadcast the endpoint
-  refused answers `502`, and nothing was sent.
+- **Reads and lock.** Every step before a broadcast must end by 4 s before the click's end: the guard's reads, the
+  quote, the wait for the signer lock (at most 8 s), the pending-count read, the fresh balance read and signing. A
+  burst's steps end 1.75 s earlier still, for its timing. A click that misses this answers `503 busy` with
+  `Retry-After`; it broadcast nothing, so its orders are given back.
+- **Requests.** Every request the demo signer makes to an endpoint gives up after 4 s and is tried once more.
+- **Broadcast.** A broadcast is waited for for at most 8.5 s.
+- **Receipts.** The pending-count poll and the receipt wait both stop at the click's end. An order whose receipt has
+  not come by then is returned as pending, with its transaction hash linked on the page.
+- **Endpoint outcomes.** A broadcast with no clear answer answers `502` with its hash. A transaction that confirmed
+  without placing an order answers `502` with its hash. A broadcast the endpoint refused answers `502`, and nothing was
+  sent.
 - **Bursts.** A burst returns every transaction it handed to an endpoint: as an order, as pending, or as failed.
 
 When a drain is refused, the last inventory move is waited for for at most 4 s. The answer then goes out without it.
+
+The longest a click can take is the 14 s by which every step before a broadcast must end, plus the 8.5 s broadcast cap:
+22.5 s, inside the route's 30 s.

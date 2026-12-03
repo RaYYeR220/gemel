@@ -14,10 +14,11 @@ import {
   type SwapIntent,
   type SwapParams,
 } from '@gemel/sdk';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DemoResultDTO, DemoStatusDTO, DrainRefusalDTO } from '@/lib/dto';
 import { readFixture } from '@/lib/server/gemel';
 import {
+  BROADCAST_CAP_MS,
   BUY_IN,
   CONTROL_NOT_DEPLOYED,
   InFlight,
@@ -26,12 +27,11 @@ import {
   chooseSide,
   controlAvailability,
   drainSizing,
-  type ControlPort,
 } from '@/lib/server/demo/actions';
 import { evaluateGuard, type GuardInput, type MoveGate } from '@/lib/server/demo/guard';
 import { demoButtons, handleDemo, redact, type DemoDeps } from '@/lib/server/demo/handler';
 import { Limiter, clientIp, demoConfig, visitorKey } from '@/lib/server/demo/limits';
-import { Busy, NonceKeeper, demoConfigured, type DemoSigner } from '@/lib/server/demo/signer';
+import { Busy, COUNT_CAP_MS, COUNT_POLL_MS, NonceKeeper, broadcastFailure, demoConfigured, type DemoSigner } from '@/lib/server/demo/signer';
 
 const E18 = 10n ** 18n;
 const status = (): GemelStatus => readFixture<GemelStatus>('status');
@@ -49,9 +49,6 @@ const HOLD: Record<ChainKey, Holdings> = {
   unichain: { eth: 4n * 10n ** 15n, usdc: 1_900_000n, gEth: 50n * 10n ** 15n },
 };
 
-/** A distinct transaction hash per number. */
-const H = (n: number): Hex => `0x${n.toString(16).padStart(64, '0')}`;
-
 interface Signed {
   chain: ChainKey;
   nonce: number;
@@ -61,19 +58,30 @@ interface Signed {
 /** How the fake chain answers the receipt wait for the `i`-th broadcast (0-based): placed by default. */
 type Receipt = 'placed' | 'hang' | 'revert' | 'slow';
 
-/** A demo signer that signs and sends nothing real: it records every signature and broadcast, with the fake clock. */
-function fakeSigner(
-  clock: { t: number },
-  s: GemelStatus,
-  holdings = HOLD,
-  pending: Record<ChainKey, number> = { base: 19, unichain: 14 },
-  receipt: (i: number) => Receipt = () => 'placed',
-) {
+interface FakeOptions {
+  receipt?: (i: number) => Receipt;
+  /** Pending-count reads after a broadcast before the send endpoint counts it (default 1: the next read). */
+  lag?: number;
+}
+
+/**
+ * A demo signer that signs and sends nothing real. It records every signature and broadcast. Its send endpoint counts
+ * pooled transactions from nonce 19 (Base) / 14 (Unichain), each from `lag` reads after its broadcast on; a dropped
+ * transaction is never counted and never gets a receipt.
+ */
+function fakeSigner(now: () => number, s: GemelStatus, holdings = HOLD, o: FakeOptions = {}) {
   const signed: Signed[] = [];
   const broadcasts: { chain: ChainKey; nonce: number; atMs: number; hash: Hex }[] = [];
   const raws = new Map<Hex, Signed>();
-  /** Errors the next broadcasts throw instead of being accepted, in order. */
+  /** Errors the next broadcasts throw instead of being taken, in order. */
   const refusals: Error[] = [];
+  const dropped = new Set<Hex>();
+  let dropNext = 0;
+  const start: Record<ChainKey, number> = { base: 19, unichain: 14 };
+  const reads: Record<ChainKey, number> = { base: 0, unichain: 0 };
+  const pooled: { chain: ChainKey; nonce: number; visibleAt: number }[] = [];
+  const lag = o.lag ?? 1;
+  const receipt = o.receipt ?? (() => 'placed');
   const ids: Record<ChainKey, bigint> = { base: 100n, unichain: 200n };
   const signer: DemoSigner = {
     address: '0x7F07B543dddB2301dfb4EeF7c061aaCAC6564E67',
@@ -89,11 +97,19 @@ function fakeSigner(
       const refusal = refusals.shift();
       if (refusal) throw refusal;
       const hash = keccak256(raw);
-      broadcasts.push({ chain, nonce: raws.get(raw)?.nonce ?? -1, atMs: clock.t, hash });
+      const nonce = raws.get(raw)?.nonce ?? -1;
+      broadcasts.push({ chain, nonce, atMs: now(), hash });
+      if (dropNext > 0) {
+        dropNext--;
+        dropped.add(hash);
+      } else {
+        pooled.push({ chain, nonce, visibleAt: reads[chain] + lag });
+      }
       await Promise.resolve();
       return hash;
     },
     placedBy: async (chain, txHash, sentAtMs) => {
+      if (dropped.has(txHash)) return new Promise<never>(() => {});
       const how = receipt(broadcasts.findIndex((b) => b.hash === txHash));
       if (how === 'hang') return new Promise<never>(() => {});
       if (how === 'slow') await new Promise((r) => setTimeout(r, 20));
@@ -112,24 +128,34 @@ function fakeSigner(
         sentAtMs,
       };
     },
-    // A lagging endpoint: the pending count never moves on its own.
+    // The send endpoint's pending count: consecutive pooled nonces from the start, each once it is visible.
     pendingNonce: async (chain) => {
       await new Promise((r) => setTimeout(r, 1));
-      return pending[chain];
+      reads[chain]++;
+      const visible = new Set(pooled.filter((x) => x.chain === chain && x.visibleAt <= reads[chain]).map((x) => x.nonce));
+      let n = start[chain];
+      while (visible.has(n)) n++;
+      return n;
     },
     holdings: async (chain) => holdings[chain],
     status: async () => s,
     inventoryMoves: async () => [],
-    latestNonce: async (chain) => pending[chain],
-    txSeen: async () => true,
   } as DemoSigner;
-  return { signer, signed, broadcasts, refusals };
+  return {
+    signer,
+    signed,
+    broadcasts,
+    refusals,
+    reads,
+    /** The next `k` broadcasts are taken but dropped: never counted, never mined. */
+    drop: (k = 1) => {
+      dropNext += k;
+    },
+  };
 }
 
 /** A JSON-RPC refusal as viem raises it: the node answered with an error object. */
 const rpcRefusal = (message: string) => Object.assign(new Error(message), { name: 'RpcRequestError', code: -32000 });
-/** No answer at all: viem's request timeout. */
-const noAnswer = () => Object.assign(new Error('The request took too long to respond.'), { name: 'TimeoutError' });
 
 const MOVE: MoveTrace = {
   asset: 'gETH',
@@ -150,51 +176,63 @@ function deps(
     env?: Record<string, string>;
     startMs?: number;
     receipt?: (i: number) => Receipt;
+    lag?: number;
     moveGate?: MoveGate;
     stale?: boolean;
+    /** Use the (faked) timers and `Date.now` for every wait, instead of the instant fake clock. */
+    realTime?: boolean;
   } = {},
 ) {
   const s = over.status ?? status();
   const holdings = over.holdings ?? HOLD;
   const clock = { t: over.startMs ?? Date.UTC(2026, 11, 4, 12, 0, 0, 300) };
-  const fake = fakeSigner(clock, s, holdings, undefined, over.receipt);
+  const now = over.realTime ? () => Date.now() : () => clock.t;
+  const fake = fakeSigner(now, s, holdings, { receipt: over.receipt, lag: over.lag });
   const config = demoConfig(over.env ?? {});
-  const keeper = new NonceKeeper((c) => fake.signer.pendingNonce(c), { now: () => clock.t, probe: fake.signer });
   const logs: string[] = [];
   const timeouts: number[] = [];
+  const spentOn: ChainKey[] = [];
+  const realWait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const sleep = over.realTime
+    ? realWait
+    : async (ms: number) => {
+        clock.t += ms;
+      };
+  // Instant-clock runs: real time, but never more than 50 ms, so a wait that hangs is given up quickly.
+  const timeout = over.realTime
+    ? realWait
+    : (ms: number) => {
+        timeouts.push(ms);
+        return new Promise<void>((r) => setTimeout(r, Math.min(ms, 50)));
+      };
+  const keeper = new NonceKeeper((c) => fake.signer.pendingNonce(c), { now, sleep, timeout });
   const d: DemoDeps = {
     config,
     limiter: new Limiter(config),
     configured: () => true,
     signer: () => fake.signer,
     nonces: () => keeper,
-    inFlight: new InFlight(() => clock.t),
+    inFlight: new InFlight(now),
     guardInput: async (): Promise<GuardInput> => ({
       status: s,
       stale: over.stale ?? false,
-      asOfMs: clock.t - 400,
+      asOfMs: now() - 400,
       holdings,
       rcFloorWei: config.rcFloorWei,
       ...(over.moveGate ? { moveGate: over.moveGate } : {}),
     }),
     lastMove: async () => MOVE,
     control: () =>
-      controlAvailability(undefined, () => {
+      controlAvailability(() => {
         throw new Error('control pools: not deployed');
       }),
-    now: () => clock.t,
-    sleep: async (ms) => {
-      clock.t += ms;
-    },
-    // Real time, but never more than 50 ms: a receipt that hangs is given up quickly.
-    timeout: (ms) => {
-      timeouts.push(ms);
-      return new Promise((r) => setTimeout(r, Math.min(ms, 50)));
-    },
-    spent: () => {},
+    now,
+    sleep,
+    timeout,
+    spent: (c) => spentOn.push(c),
     log: (l) => logs.push(l),
   };
-  return { d, fake, clock, logs, keeper, timeouts };
+  return { d, fake, clock, logs, keeper, timeouts, spentOn };
 }
 
 describe('limits', () => {
@@ -338,153 +376,131 @@ describe('guard', () => {
 
 describe('nonces', () => {
   it('demo_concurrentClicks_serializedNonces', async () => {
-    const { d, fake } = deps();
+    // The send endpoint counts a broadcast only two reads later: the first click holds the lock until it does.
+    const { d, fake } = deps({ lag: 2 });
     const [a, b] = await Promise.all([handleDemo('swap-base', '1.1.1.1', d), handleDemo('swap-base', '2.2.2.2', d)]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    const nonces = fake.broadcasts.map((x) => x.nonce).sort((x, y) => x - y);
-    expect(nonces).toEqual([19, 20]);
+    expect(fake.broadcasts.map((x) => x.nonce)).toEqual([19, 20]);
     expect(new Set(fake.signed.map((x) => x.nonce)).size).toBe(2);
     const ra = (await a.json()) as DemoResultDTO;
     const rb = (await b.json()) as DemoResultDTO;
-    expect(ra.orders).toHaveLength(1);
-    expect(rb.orders).toHaveLength(1);
     expect(ra.orders[0].orderId).not.toBe(rb.orders[0].orderId);
   });
 
-  it('withNonce_retriesOnceOnNonceTooLow', async () => {
-    const keeper = new NonceKeeper(async () => 5);
-    const seen: number[] = [];
-    const r = await keeper.withNonce('base', async (n) => {
-      seen.push(n);
-      if (seen.length === 1) throw new Error('nonce too low: next nonce 6, tx nonce 5');
-      return n;
-    });
-    expect(r).toBe(6);
-    expect(seen).toEqual([5, 6]);
-    // A second refusal is not retried again.
-    const twice = keeper.withNonce('base', async () => {
-      throw new Error('replacement transaction underpriced');
-    });
-    await expect(twice).rejects.toThrow(/underpriced/);
-    // Other errors are never retried.
-    let calls = 0;
-    await expect(
-      keeper.withNonce('base', async () => {
-        calls++;
-        throw new Error('insufficient funds');
-      }),
-    ).rejects.toThrow(/insufficient/);
-    expect(calls).toBe(1);
+  it('nonce_droppedTxNonceReusedByNextClick', async () => {
+    const { d, fake } = deps();
+    fake.drop(1);
+    const first = (await (await handleDemo('swap-base', '1.1.1.1', d)).json()) as DemoResultDTO;
+    // Taken by the endpoint but never pooled: no receipt, and the count never moves past it.
+    expect(first.orders).toHaveLength(0);
+    expect(first.pending).toEqual([{ chain: 'base', txHash: fake.broadcasts[0].hash }]);
+    expect((await handleDemo('swap-base', '2.2.2.2', d)).status).toBe(200);
+    // The next click reads the count again: the dropped nonce is simply used again.
+    expect(fake.broadcasts.map((x) => x.nonce)).toEqual([19, 19]);
   });
 
-  it('nonce_unsentRollsBackToLowest', async () => {
-    const keeper = new NonceKeeper(async () => 10);
-    for (const n of [10, 11, 12]) keeper.sent('base', n, H(n));
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(13);
-    // A refused 11 moves the count back to 11, not to the endpoint's 10 and not past 11.
-    keeper.unsent('base', 11);
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(11);
-    // A nonce above the count changes nothing; the lowest refused one wins.
-    keeper.unsent('base', 14);
-    keeper.unsent('base', 12);
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(11);
-    // Filling the gap moves the count past every nonce still outstanding.
-    keeper.sent('base', 11, H(111));
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(13);
-    // The endpoint's count still wins once it is higher.
-    const ahead = new NonceKeeper(async () => 20);
-    ahead.sent('base', 10, H(10));
-    ahead.unsent('base', 10);
-    expect(await ahead.withNonce('base', async (n) => n)).toBe(20);
-  });
-
-  it('nonce_droppedRecoveredOnlyWhenUnseen', async () => {
-    let t = 1_000_000;
-    let latest = 19;
-    const known = new Set<string>([H(19), H(20)]);
-    const keeper = new NonceKeeper(async () => 19, {
-      now: () => t,
-      probe: { latestNonce: async () => latest, txSeen: async (_c, h) => known.has(h) },
-    });
-    keeper.sent('base', 19, H(19));
-    keeper.sent('base', 20, H(20));
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(21);
-    // Stuck for over 20 s, but the endpoints still know 19: it may land, so it is never signed over.
-    t += 21_000;
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(21);
-    // Under 20 s since the mined count last moved: not yet, even though 20 is gone.
-    latest = 20;
-    known.delete(H(20));
-    t += 1_000;
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(21);
-    // Stuck at 20 for over 20 s and unknown to both endpoints: dropped, and 20 is handed back once.
-    t += 21_000;
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(20);
-    keeper.sent('base', 20, H(220));
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(21);
-  });
-
-  it('nonce_lateReceiptKeepsNonce', async () => {
-    // The first send's receipt never comes: the click answers with its hash, and its nonce is not handed out again.
+  it('nonce_pooledTxSkippedByNextClick', async () => {
+    // The first click's receipt never comes, but its transaction is pooled: the next click reads 20.
     const { d, fake } = deps({ receipt: (i) => (i === 0 ? 'hang' : 'placed') });
-    const first = await handleDemo('swap-base', '1.1.1.1', d);
-    expect(first.status).toBe(200);
-    const body = (await first.json()) as DemoResultDTO;
-    expect(body.orders).toHaveLength(0);
-    expect(body.pending).toEqual([{ chain: 'base', txHash: fake.broadcasts[0].hash }]);
-    const second = await handleDemo('swap-base', '2.2.2.2', d);
-    expect(second.status).toBe(200);
-    // The endpoint still reports 19 as the next nonce (it lags), but 19 is the first click's and may still land.
-    expect(fake.broadcasts.map((b) => b.nonce)).toEqual([19, 20]);
+    const first = (await (await handleDemo('swap-base', '1.1.1.1', d)).json()) as DemoResultDTO;
+    expect(first.pending).toEqual([{ chain: 'base', txHash: fake.broadcasts[0].hash }]);
+    expect((await handleDemo('swap-base', '2.2.2.2', d)).status).toBe(200);
+    expect(fake.broadcasts.map((x) => x.nonce)).toEqual([19, 20]);
   });
 
-  it('nonce_refusedBroadcastHandsBack', async () => {
+  it('nonce_gatewayTimeoutIsUnknownAndNotRefunded', async () => {
+    const { d, fake, spentOn } = deps();
+    fake.refusals.push(Object.assign(new Error('HTTP request failed.'), { name: 'HttpRequestError', details: '504 Gateway Timeout', status: 504 }));
+    const res = await handleDemo('swap-base', '1.1.1.1', d);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'send-unknown', chain: 'base', txHash: keccak256(toHex(`base:19:sell:${SELL_IN}`)) });
+    // It may have landed: it counts as consumed, for the day's cap and this visitor's budget, and balances are re-read.
+    expect(d.limiter.ordersToday(d.now())).toBe(1);
+    expect(spentOn).toContain('base');
+  });
+
+  it('nonce_refusedOnlyForPrePoolErrors', async () => {
     const { d, fake } = deps();
     fake.refusals.push(rpcRefusal('insufficient funds for gas * price + value'));
     const res = await handleDemo('swap-base', '1.1.1.1', d);
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: 'send-failed', refused: true });
-    // Nothing was accepted: refunded, and the refused nonce is used again.
+    // Definitively refused: refunded, and the next click reads the same count.
     expect(d.limiter.ordersToday(d.now())).toBe(0);
     expect((await handleDemo('swap-base', '1.1.1.1', d)).status).toBe(200);
-    expect(fake.broadcasts.map((b) => b.nonce)).toEqual([19]);
+    expect(fake.broadcasts.map((x) => x.nonce)).toEqual([19]);
+    expect(fake.signed.map((x) => x.nonce)).toEqual([19, 19]);
   });
 
-  it('nonce_refusedForItsNonceRetriesOnce', async () => {
-    const { d, fake } = deps();
-    fake.refusals.push(rpcRefusal('replacement transaction underpriced'));
-    const res = await handleDemo('swap-base', '1.1.1.1', d);
-    expect(res.status).toBe(200);
-    expect(fake.signed.map((x) => x.nonce)).toEqual([19, 20]);
-    expect(fake.broadcasts.map((b) => b.nonce)).toEqual([20]);
+  it('broadcast_classification', () => {
+    const refused = [
+      'insufficient funds for gas * price + value',
+      'intrinsic gas too low',
+      'max fee per gas less than block base fee: address 0x.., maxFeePerGas: 1 baseFee: 2',
+      'fee cap less than block base fee',
+      'exceeds block gas limit',
+      'invalid sender',
+      'nonce too low: next nonce 20, tx nonce 19',
+      'replacement transaction underpriced',
+    ];
+    for (const m of refused) expect(broadcastFailure(new Error(m)), m).toBe('refused');
+    // viem keeps the node's text in `details` and wraps it; the cause chain is searched.
+    expect(broadcastFailure(new Error('Transaction failed', { cause: Object.assign(new Error('RPC error'), { details: 'nonce too low' }) }))).toBe('refused');
+    expect(broadcastFailure(new Error('already known'))).toBe('accepted');
+    const unknown = ['execution reverted', 'Internal JSON-RPC error.', 'HTTP request failed. 504 Gateway Timeout', 'The request took too long to respond.', 'transaction underpriced'];
+    for (const m of unknown) expect(broadcastFailure(new Error(m)), m).toBe('unknown');
   });
 
-  it('nonce_unansweredBroadcastKeepsNonce', async () => {
-    const { d, fake } = deps();
-    fake.refusals.push(noAnswer());
-    const res = await handleDemo('swap-base', '1.1.1.1', d);
-    expect(res.status).toBe(502);
-    const body = await res.json();
-    expect(body).toEqual({ error: 'send-unknown', chain: 'base', txHash: keccak256(toHex(`base:19:sell:${SELL_IN}`)) });
-    // No broadcast was accepted, so the click is refunded; but 19 may have landed, so the next click signs 20.
-    expect(d.limiter.ordersToday(d.now())).toBe(0);
-    expect((await handleDemo('swap-base', '1.1.1.1', d)).status).toBe(200);
-    expect(fake.broadcasts.map((b) => b.nonce)).toEqual([20]);
+  it('burst_holdsLockUntilCountedOrCap', async () => {
+    let t = 0;
+    const sleep = async (ms: number) => {
+      t += ms;
+    };
+    // Counts all five on the third read after the broadcast: the lock is held through two polls, then let go.
+    let reads = 0;
+    let target = 0;
+    const keeper = new NonceKeeper(
+      async () => {
+        reads++;
+        return target && reads >= 4 ? target : 40;
+      },
+      { now: () => t, sleep, timeout: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) },
+    );
+    const r = await keeper.withNonce('base', async (n) => {
+      target = n + 5;
+      return { value: 'sent', handed: 5 };
+    });
+    expect(r).toEqual({ value: 'sent', nonce: 40, counted: true });
+    expect(t).toBe(2 * COUNT_POLL_MS);
+    // Never counted: the lock is held for the 2.5 s cap, then let go, and the next click reads the count afresh.
+    let t2 = 0;
+    const stuck = new NonceKeeper(async () => 40, {
+      now: () => t2,
+      sleep: async (ms) => {
+        t2 += ms;
+      },
+      timeout: (ms) => new Promise((res) => setTimeout(res, Math.min(ms, 20))),
+    });
+    const held = await stuck.withNonce('base', async () => ({ value: 'sent', handed: 5 }));
+    expect(held.counted).toBe(false);
+    expect(t2).toBeGreaterThanOrEqual(COUNT_CAP_MS - COUNT_POLL_MS);
+    expect(t2).toBeLessThanOrEqual(COUNT_CAP_MS);
+    expect((await stuck.withNonce('base', async (n) => ({ value: n, handed: 0 }))).value).toBe(40);
   });
 
   it('withNonce_busyWhenHeld', async () => {
     const keeper = new NonceKeeper(async () => 0, { lockTimeoutMs: 30 });
     let release!: () => void;
-    const held = keeper.withNonce('unichain', () => new Promise<void>((r) => (release = r)));
+    const held = keeper.withNonce('unichain', () => new Promise<{ value: void; handed: number }>((r) => (release = () => r({ value: undefined, handed: 0 }))));
     await new Promise((r) => setTimeout(r, 5));
-    const second = keeper.withNonce('unichain', async (n) => n);
+    const second = keeper.withNonce('unichain', async (n) => ({ value: n, handed: 0 }));
     await expect(second).rejects.toBeInstanceOf(Busy);
     // Another chain is not held up, and the queue moves on once the holder is done.
-    expect(await keeper.withNonce('base', async (n) => n)).toBe(0);
+    expect((await keeper.withNonce('base', async (n) => ({ value: n, handed: 0 }))).value).toBe(0);
     release();
     await held;
-    expect(await keeper.withNonce('unichain', async (n) => n)).toBe(0);
+    expect((await keeper.withNonce('unichain', async (n) => ({ value: n, handed: 0 }))).value).toBe(0);
   });
 });
 
@@ -500,19 +516,6 @@ describe('deadline', () => {
     expect(body.note).toMatch(/explorer/);
     // The receipt is waited for no longer than the request's budget.
     expect(Math.max(...timeouts.filter((ms) => ms !== 8_000))).toBeLessThanOrEqual(18_000);
-  });
-
-  it('deadline_budgetLessLockWait', async () => {
-    const { d, clock, timeouts } = deps();
-    const realGuard = d.guardInput;
-    // Five seconds pass before the click gets to send (reads, the signer lock): the receipt gets the rest.
-    d.guardInput = async (c) => {
-      clock.t += 5_000;
-      return realGuard(c);
-    };
-    expect((await handleDemo('swap-base', '1.1.1.1', d)).status).toBe(200);
-    // Reads before the send keep 4 s back (quote, fresh balances: 9 s); signing and the receipt get the rest (13 s).
-    expect(timeouts.filter((ms) => ms !== 8_000)).toEqual([9_000, 9_000, 13_000, 13_000]);
   });
 
   it('deadline_revertAnswers502WithItsHash', async () => {
@@ -729,83 +732,6 @@ describe('control', () => {
     // The real deployment record has no control pools yet either.
     expect(controlAvailability()).toEqual({ ok: false, note: CONTROL_NOT_DEPLOYED });
   });
-
-  it('control_runsThroughTheDemoSendPath', async () => {
-    const { d, fake } = deps();
-    const port = fakePort();
-    d.control = () => ({ ok: true, port: port.port });
-    const res = await handleDemo('control', '1.1.1.1', d);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as DemoResultDTO;
-    // Nonces come from the keeper: the swap takes Base's 19, the arbitrage step Base's 20 and Unichain's 14.
-    expect(port.log).toEqual(['swap:base:19', 'arb:20:14']);
-    expect(fake.broadcasts.map((b) => b.chain)).toEqual(['base', 'unichain', 'base']);
-    expect(body.control).toEqual({
-      swapTx: fake.broadcasts[0].hash,
-      gapBpsBefore: 120.5,
-      gapBpsAfter: 3.25,
-      arbTxs: [
-        { chain: 'unichain', txHash: fake.broadcasts[1].hash },
-        { chain: 'base', txHash: fake.broadcasts[2].hash },
-      ],
-      lpLossQuote: '1234',
-    });
-  });
-});
-
-/** A plain-pool port that signs recognisable transactions and records the nonces it was handed. */
-function fakePort(over: Partial<ControlPort> = {}) {
-  const log: string[] = [];
-  const gaps = [120.5, 3.25];
-  const port: ControlPort = {
-    signSwap: async (chain, _side, _amountIn, nonce) => {
-      log.push(`swap:${chain}:${nonce}`);
-      return toHex(`plain-swap:${chain}:${nonce}`);
-    },
-    prices: async () => ({ gapBps: gaps.shift()! }),
-    signArbStep: async (nonces) => {
-      log.push(`arb:${nonces.base}:${nonces.unichain}`);
-      return {
-        legs: [
-          { raw: toHex(`arb-buy:unichain:${nonces.unichain}`), spend: { chain: 'unichain', side: 'buy', amountIn: 150_000n } },
-          { raw: toHex(`arb-sell:base:${nonces.base}`), spend: { chain: 'base', side: 'sell', amountIn: SELL_IN } },
-        ],
-        profitQuote: 1234n,
-      };
-    },
-    confirmed: async () => true,
-    ...over,
-  };
-  return { port, log };
-}
-
-describe('control wiring', () => {
-  it('control_fundsAndServiceChecked', async () => {
-    const poor = { ...HOLD, base: { ...HOLD.base, usdc: 300_000n } };
-    const short = deps({ holdings: poor });
-    const p1 = fakePort();
-    short.d.control = () => ({ ok: true, port: p1.port });
-    const refused = await handleDemo('control', '1.1.1.1', short.d);
-    expect(refused.status).toBe(503);
-    expect(await refused.json()).toEqual({ error: 'refused', reason: 'signer-funds' });
-    const s = status();
-    s.rc.debt = 1n;
-    const indebted = deps({ status: s });
-    const p2 = fakePort();
-    indebted.d.control = () => ({ ok: true, port: p2.port });
-    expect(await (await handleDemo('control', '1.1.1.1', indebted.d)).json()).toEqual({ error: 'refused', reason: 'rc-debt' });
-    expect([...p1.log, ...p2.log]).toHaveLength(0);
-    expect(short.fake.broadcasts).toHaveLength(0);
-  });
-
-  it('control_lateReceiptAnswersPending', async () => {
-    const { d, fake } = deps();
-    const p = fakePort({ confirmed: () => new Promise<boolean>(() => {}) });
-    d.control = () => ({ ok: true, port: p.port });
-    const body = (await (await handleDemo('control', '1.1.1.1', d)).json()) as DemoResultDTO;
-    expect(body.pending).toEqual([{ chain: 'base', txHash: fake.broadcasts[0].hash }]);
-    expect(p.log).toEqual(['swap:base:19']);
-  });
 });
 
 describe('time limits', () => {
@@ -828,14 +754,15 @@ describe('time limits', () => {
   it('deadline_lockWaitCappedByClickTime', async () => {
     const keeper = new NonceKeeper(async () => 0, { lockTimeoutMs: 8_000 });
     let release!: () => void;
-    const held = keeper.withNonce('base', () => new Promise<void>((r) => (release = r)));
+    const held = keeper.withNonce('base', () => new Promise<{ value: void; handed: number }>((r) => (release = () => r({ value: undefined, handed: 0 }))));
     await new Promise((r) => setTimeout(r, 5));
     // 4.1 s left: the wait gives up after 100 ms, leaving the 4 s a send needs, instead of after the lock's 8 s.
     const t0 = Date.now();
-    await expect(keeper.withNonce('base', async (n) => n, { deadlineMs: Date.now() + 4_100 })).rejects.toBeInstanceOf(Busy);
+    const quick = async (n: number) => ({ value: n, handed: 0 });
+    await expect(keeper.withNonce('base', quick, { deadlineMs: Date.now() + 4_100 })).rejects.toBeInstanceOf(Busy);
     expect(Date.now() - t0).toBeLessThan(1_000);
     // Under 4 s left: refused at once, before waiting at all.
-    await expect(keeper.withNonce('unichain', async (n) => n, { deadlineMs: Date.now() + 3_000 })).rejects.toBeInstanceOf(Busy);
+    await expect(keeper.withNonce('unichain', quick, { deadlineMs: Date.now() + 3_000 })).rejects.toBeInstanceOf(Busy);
     release();
     await held;
   });
@@ -859,7 +786,7 @@ describe('time limits', () => {
     expect('lastMove' in (await res.json())).toBe(false);
   });
 
-  it('inFlight_holdsTwoBlocksAfterReceipt', () => {
+  it('inFlight_holdsThreeSecondsAfterReceipt', () => {
     let t = 0;
     const book = new InFlight(() => t);
     const h: Holdings = { eth: 1n, usdc: 1_000_000n, gEth: 0n };
@@ -868,14 +795,97 @@ describe('time limits', () => {
     expect(book.net('base', h).usdc).toBe(800_000n);
     book.done(id);
     book.done(uni);
-    t += 399;
+    // max(2 blocks, 3 s) on both chains: Base's 400 ms and Unichain's 2 s are both under 3 s.
+    t += 2_999;
     expect(book.net('base', h).usdc).toBe(800_000n);
+    expect(book.net('unichain', h).usdc).toBe(700_000n);
     t += 1;
     expect(book.net('base', h).usdc).toBe(1_000_000n);
-    // Unichain's blocks are a second: two of them.
-    expect(book.net('unichain', h).usdc).toBe(700_000n);
-    t += 1_600;
     expect(book.net('unichain', h).usdc).toBe(1_000_000n);
+  });
+
+  describe('deadline_worstCaseUnder24s', () => {
+    const START = Date.UTC(2026, 11, 4, 12, 0, 0, 300);
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.setSystemTime(START);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    /** Runs the click on fake timers, jumping from one timer to the next, and returns its answer and wall time. */
+    async function timed(run: () => Promise<Response>): Promise<{ res: Response; ms: number }> {
+      const t0 = Date.now();
+      let res: Response | undefined;
+      let at = 0;
+      // The answer's time is taken when it resolves, not when this loop next looks.
+      void run().then((r) => {
+        res = r;
+        at = Date.now();
+      });
+      for (let i = 0; i < 20_000 && !res; i++) await vi.advanceTimersToNextTimerAsync();
+      if (!res) throw new Error('the click never answered');
+      return { res, ms: at - t0 };
+    }
+
+    const after = <T>(ms: number, f: () => Promise<T>) => new Promise<T>((r) => setTimeout(() => r(f()), ms));
+
+    it('swap: slow reads just inside their caps, then a broadcast that never answers', async () => {
+      const { d, fake } = deps({ realTime: true });
+      const guard = d.guardInput;
+      d.guardInput = (c) => after(7_900, () => guard(c));
+      const quote = fake.signer.quote;
+      fake.signer.quote = (i, x) => after(5_900, () => quote(i, x));
+      fake.signer.broadcast = () => new Promise(() => {});
+      const { res, ms } = await timed(() => handleDemo('swap-base', '1.1.1.1', d));
+      expect(res.status).toBe(502);
+      expect((await res.json()).error).toBe('send-unknown');
+      // 7.9 + 5.9 s of reads, then the 8.5 s broadcast cap; the count poll and receipt wait are past the deadline.
+      expect(ms).toBeGreaterThanOrEqual(13_800 + BROADCAST_CAP_MS);
+      expect(ms).toBeLessThanOrEqual(24_000);
+    });
+
+    it('burst: reads up to its earlier cut, the schedule, then broadcasts that never answer', async () => {
+      const { d, fake } = deps({ realTime: true });
+      const guard = d.guardInput;
+      d.guardInput = (c) => after(7_900, () => guard(c));
+      const quote = fake.signer.quote;
+      fake.signer.quote = (i, x) => after(4_300, () => quote(i, x));
+      fake.signer.broadcast = () => new Promise(() => {});
+      const { res, ms } = await timed(() => handleDemo('burst', '1.1.1.1', d));
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as DemoResultDTO;
+      expect(body.pending).toHaveLength(10);
+      // Unanswered broadcasts may have landed: the burst's ten orders stay counted.
+      expect(d.limiter.ordersToday(d.now())).toBe(10);
+      expect(ms).toBeGreaterThanOrEqual(12_200 + BROADCAST_CAP_MS);
+      expect(ms).toBeLessThanOrEqual(24_000);
+    });
+
+    it('swap: a broadcast the endpoint never counts and a receipt that never comes', async () => {
+      const { d, fake } = deps({ realTime: true });
+      const guard = d.guardInput;
+      d.guardInput = (c) => after(7_900, () => guard(c));
+      const quote = fake.signer.quote;
+      fake.signer.quote = (i, x) => after(5_900, () => quote(i, x));
+      fake.drop(1);
+      const { res, ms } = await timed(() => handleDemo('swap-base', '1.1.1.1', d));
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as DemoResultDTO).pending).toHaveLength(1);
+      // The count poll (2.5 s) and the receipt wait both stop at the 18 s deadline.
+      expect(ms).toBeGreaterThanOrEqual(17_900);
+      expect(ms).toBeLessThanOrEqual(18_100);
+    });
+
+    it('swap: the signer lock held by another click', async () => {
+      const { d, keeper } = deps({ realTime: true });
+      void keeper.withNonce('base', () => new Promise<{ value: void; handed: number }>(() => {})).catch(() => undefined);
+      const { res, ms } = await timed(() => handleDemo('swap-base', '1.1.1.1', d));
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toBe('busy');
+      expect(ms).toBeGreaterThanOrEqual(8_000);
+      expect(ms).toBeLessThanOrEqual(8_100);
+      expect(d.limiter.ordersToday(d.now())).toBe(0);
+    });
   });
 });
 

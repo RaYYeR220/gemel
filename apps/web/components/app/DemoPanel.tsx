@@ -299,8 +299,8 @@ export function DemoPanel() {
             kind: 'error',
             text: (
               <>
-                The {NAME[b.chain]} endpoint did not answer the broadcast of <TxLink chain={b.chain} hash={b.txHash} />: it may
-                still land. Follow it on the explorer.
+                The {NAME[b.chain]} endpoint gave no clear answer to the broadcast of{' '}
+                <TxLink chain={b.chain} hash={b.txHash} />: it may still land, so it counts as sent. Follow it on the explorer.
               </>
             ),
           });
