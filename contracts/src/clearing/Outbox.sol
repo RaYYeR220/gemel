@@ -37,8 +37,9 @@ library Outbox {
     /// @notice One callback awaiting its acknowledgement, in one slot. `kind` 0 marks an empty entry.
     /// @dev `ref` and `data` carry what a resend needs beyond the stored state: for a settlement, its batch id
     ///      and that batch's `priceX96`; for a teleport or a CCTP burn, the amount in `data` (and the burn's
-    ///      `maxFee` in `ref`). A price is display data for the hooks; one that does not fit 128 bits (over 2^32
-    ///      raw quote units per raw base unit) is stored as the largest that does.
+    ///      `maxFee` in `ref`). A settlement's price is display only: each item pays the amount stored with its
+    ///      order, never an amount derived from the price. So a price over 128 bits (above 2^32 raw quote units per
+    ///      raw base unit) is stored as the largest that fits rather than given a slot of its own.
     struct Entry {
         uint8 kind;
         uint8 chain;
@@ -70,6 +71,9 @@ library Outbox {
         /// @dev Ticks in a row that went to the order flow (clearing, refunds, queue skips). It lives here
         ///      because every clearing that sends a settlement writes this slot anyway.
         uint8 orderStreak;
+        /// @dev Settlements closed, counted modulo 2^24. Every settlement id issued is sent, so with
+        ///      `nextSettleId` it gives how many are still open (`settlesOpen`) without the clearing writing a thing.
+        uint24 settlesClosed;
     }
 
     function init(Data storage o) internal {
@@ -106,7 +110,22 @@ library Outbox {
         bool stuck = e.attempts & STUCK != 0;
         delete o.entries[keyOf(kind, id)];
         if (!stuck) --o.live;
+        if (kind == SETTLE) {
+            unchecked {
+                ++o.settlesClosed;
+            }
+        }
         return true;
+    }
+
+    /// @notice Settlements sent and not yet closed, Stuck ones included: while any is open, a fill may still be
+    ///         undone. Fewer than 2^24 are ever open at once, so the count modulo 2^24 is the count.
+    function settlesOpen(Data storage o) internal view returns (uint256) {
+        unchecked {
+            // casting to 'uint24' is safe because the difference is taken modulo 2^24 on purpose
+            // forge-lint: disable-next-line(unsafe-typecast)
+            return uint24(uint24(o.nextSettleId - 1) - o.settlesClosed);
+        }
     }
 
     function get(Data storage o, uint8 kind, uint64 id) internal view returns (Entry storage) {

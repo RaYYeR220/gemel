@@ -50,6 +50,7 @@ contract GemelClearingOpsTest is GemelFixture {
         uint256(keccak256("OrderPlaced(uint64,address,bool,uint128,uint128,uint40,uint40)"));
     uint256 internal constant ORDER_RECLAIMED = uint256(keccak256("OrderReclaimed(uint64)"));
     uint256 internal constant SETTLEMENT_APPLIED = uint256(keccak256("SettlementApplied(uint64,uint8,uint8,uint8)"));
+    uint256 internal constant FILL_SKIPPED = uint256(keccak256("FillSkipped(uint64,uint64,uint8)"));
     uint256 internal constant LIQUIDITY_DEPOSITED =
         uint256(keccak256("LiquidityDeposited(uint64,address,uint128,uint128)"));
     uint256 internal constant WITHDRAW_REQUESTED =
@@ -497,8 +498,9 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    function test_withdraw_otherChain_triggersMoveThenPays() public {
-        // The LP deposits on Base only...
+    /// @dev An LP who deposited on Base asks to be paid on Unichain, which holds none of the pool: the payout is
+    ///      made on Base, to the same address, and nothing is moved or charged for it.
+    function test_withdraw_otherChain_paidWhereTheInventoryIs() public {
         _deposit(0, 1, lp1, 10e18, 20_000e6);
         _ticks(maturity);
         _calls();
@@ -508,75 +510,94 @@ contract GemelClearingOpsTest is GemelFixture {
         uint128 outB = uint128(FullMath.mulDiv(rb, shares, t));
         uint128 outQ = uint128(FullMath.mulDiv(rq, shares, t));
 
-        // ...and withdraws on Unichain, which holds none of the pool yet: the payout is owed there.
+        vm.recordLogs();
         _withdraw(1, 1, lp1, shares, 0, 0);
-        assertEq(rc.custodyOf(1, Asset.Base), 0);
-        assertEq(rc.deficitOf(1, Asset.Base), outB);
-        assertEq(rc.deficitOf(1, Asset.Quote), outQ);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 2);
+        assertEq(logs[1].topics[0], IGemelClearing.LpPayoutQueued.selector);
+        assertEq(rc.lpPayoutOf(1).chain, 0);
+        assertEq(rc.lpPayoutOf(1).lp, lp1);
+        assertEq(rc.lpPayoutOf(1).baseAmount, outB);
+        assertEq(rc.lpPayoutOf(1).quoteAmount, outQ);
+        assertEq(rc.lpPayoutOf(2).lp, address(0));
+        assertEq(rc.withdrawalOf(1, 1), 1);
+        assertEq(rc.custodyOf(0, Asset.Base), 10e18 - outB);
+        assertEq(rc.custodyOf(0, Asset.Quote), 20_000e6 - outQ);
+        assertEq(rc.deficitOf(1, Asset.Base) + rc.deficitOf(1, Asset.Quote), 0);
         _assertBooksBalance();
 
-        // gETH first: Base sends what Unichain owes plus half of what the pool keeps.
-        uint256 moveB = (rb - outB) / 2 + outB;
-        vm.expectEmit(address(rc));
-        emit IGemelClearing.InventoryMove(uint8(Asset.Base), 0, 1, uint128(moveB), 1);
         _tick();
         Call[] memory c = _calls();
         assertEq(c.length, 1);
-        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 0, 1, moveB);
-
-        // Then USDC, while the teleport is in flight: a move of just what Unichain owes the LP, whose fee the LP
-        // pays. The payout waits for both.
-        uint256 moveQ = outQ;
-        _tick();
-        c = _calls();
-        assertEq(c.length, 1);
-        _assertBridge(c[0], 0, 2, moveQ);
-        _tick();
-        assertEq(_calls().length, 0);
-
-        // The gETH lands on Unichain and repays its debt.
-        _teleportedOut(0, 1, moveB);
-        _assertBooksBalance();
-        _ticks(maturity);
-        c = _calls();
-        assertEq(c.length, 1);
-        _assertTeleport(c[0], IGemelHook.teleportIn.selector, 1, 1, moveB);
-        _teleportedIn(1, 1, moveB);
-        assertEq(rc.deficitOf(1, Asset.Base), 0);
-        assertEq(rc.custodyOf(1, Asset.Base), moveB - outB);
-        _assertBooksBalance();
-        _tick();
-        assertEq(_only(_calls(), IGemelHook.payLp.selector).length, 0, "paid before the USDC arrived");
-
-        // The USDC lands over CCTP, less what the forwarder kept.
-        uint256 fee = moveQ / 10_000;
-        _bridgedOut(0, 2, moveQ);
-        _assertBooksBalance();
-        _minted(1, moveQ - fee, fee);
-        _tick();
-        c = _calls();
-        assertEq(c.length, 1);
-        _assertAbsorb(c[0], 1, 2);
-        vm.expectEmit(address(rc));
-        emit IGemelClearing.LpBridgeFeeCharged(1, uint128(fee));
-        _absorbed(1, 2, moveQ - fee);
-        // The fee came out of the payout, not the pool.
-        assertEq(rc.deficitOf(1, Asset.Quote), 0);
-        assertEq(rc.custodyOf(1, Asset.Quote), 0);
-        assertEq(rc.lpPayoutOf(1).quoteAmount, outQ - fee);
-        (, uint256 rq2) = rc.reserves();
-        assertEq(rq2, rq - outQ);
-        _assertBooksBalance();
-
-        // Now Unichain covers both legs: the LP is paid there.
-        _tick();
-        c = _calls();
-        assertEq(c.length, 1);
-        _assertPayLp(c[0], 1, 1, lp1, outB, outQ - fee);
-        _lpPaid(1, 1);
+        _assertPayLp(c[0], 0, 1, lp1, outB, outQ);
+        _lpPaid(0, 1);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
         assertFalse(rc.cronActive());
+        (uint256 rb2, uint256 rq2) = rc.reserves();
+        assertEq(rb2, rb - outB);
+        assertEq(rq2, rq - outQ);
         _assertBooksBalance();
+    }
+
+    /// @dev The only LP leaves through Unichain, which holds half the pool: Unichain pays all it holds, Base the
+    ///      rest, to the same address. The LP gets exactly its part; nothing moves and no bridge fee is paid.
+    function test_withdraw_lastLp_paidInFullFromBothChains() public {
+        uint256 t = _seedLp(1);
+        uint128 shares = uint128(rc.sharesOf(lp1));
+        (uint256 rb, uint256 rq) = rc.reserves();
+        uint256 outB = FullMath.mulDiv(rb, shares, t);
+        uint256 outQ = FullMath.mulDiv(rq, shares, t);
+
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.LpPayoutQueued(1, lp1, 1, SEED_B, SEED_Q);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.LpPayoutQueued(2, lp1, 0, uint128(outB - SEED_B), uint128(outQ - SEED_Q));
+        _withdraw(1, 1, lp1, shares, 0, 0);
+        assertEq(rc.withdrawalOf(1, 1), 1);
+        for (uint8 chain; chain < 2; ++chain) {
+            assertEq(rc.deficitOf(chain, Asset.Base) + rc.deficitOf(chain, Asset.Quote), 0);
+        }
+        _assertBooksBalance();
+
+        vm.recordLogs();
+        _serve(4, [false, false]);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].topics[0] != IGemelClearing.InventoryMove.selector, "an exit moved inventory");
+        }
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.lpPayoutOf(2).state, Operations.LP_PAID);
+        assertEq(uint256(rc.lpPayoutOf(1).baseAmount) + rc.lpPayoutOf(2).baseAmount, outB);
+        assertEq(uint256(rc.lpPayoutOf(1).quoteAmount) + rc.lpPayoutOf(2).quoteAmount, outQ);
+        (uint256 rb2, uint256 rq2) = rc.reserves();
+        assertEq(rb2, rb - outB);
+        assertEq(rq2, rq - outQ);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    /// @dev A leg the asked chain holds none of is paid from the other chain however small, rather than moved or
+    ///      given up.
+    function test_withdraw_smallLegFromTheOtherChain() public {
+        uint256 t = _seedLp(1);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        // All the pool's USDC sits on Base.
+        rc.seedPool(uint128(rb), uint128(rq), SEED_B, 2 * SEED_Q, SEED_B, 0);
+        uint128 shares = uint128(FullMath.mulDiv(50_000, t, rq));
+        uint256 outQ = FullMath.mulDiv(rq, shares, t);
+        uint256 outB = FullMath.mulDiv(rb, shares, t);
+        assertLt(outQ, 70_000);
+        _withdraw(1, 1, lp1, shares, 0, 0);
+        _assertBooksBalance();
+
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 1, 1, lp1, outB, 0);
+        _tick();
+        c = _calls();
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 0, 2, lp1, 0, outQ);
     }
 
     // ---------------------------------------------------------------- inventory
@@ -595,15 +616,16 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(c.length, 1);
         _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, amount);
         assertEq(c[0].gasLimit, CALLBACK_GAS);
-        // Nothing moves on the books until the hook burns it.
-        assertEq(rc.custodyOf(1, Asset.Base), 90e18);
-        assertEq(rc.inFlightOf(Asset.Base), 0);
+        // The gETH leaves Unichain's books as the move is planned, so nothing else can spend it meanwhile.
+        assertEq(rc.custodyOf(1, Asset.Base), HALF_B);
+        assertEq(rc.inFlightOf(Asset.Base), amount);
         assertTrue(rc.cronActive());
+        _assertBooksBalance();
 
         // A burn reported by the wrong chain, or for another id, is ignored.
         _teleportedOut(0, 1, amount);
         _teleportedOut(1, 2, amount);
-        assertEq(rc.custodyOf(1, Asset.Base), 90e18);
+        assertEq(rc.moveOf(Asset.Base).phase, Operations.MOVE_SENT);
 
         _teleportedOut(1, 1, amount);
         assertEq(rc.custodyOf(1, Asset.Base), HALF_B);
@@ -657,8 +679,8 @@ contract GemelClearingOpsTest is GemelFixture {
         Outbox.Entry memory e = rc.outboxOf(Outbox.BRIDGE_OUT, 1);
         assertEq(e.data, amount);
         assertEq(e.ref, maxFee);
-        // The pool sets the move's whole fee aside at once, off Base and off the reserve.
-        assertEq(rc.custodyOf(0, Asset.Quote), 180_000e6 - maxFee);
+        // The USDC leaves Base's books as the move is planned, and its whole fee leaves the reserve.
+        assertEq(rc.custodyOf(0, Asset.Quote), HALF_Q);
         (, uint256 rq0) = rc.reserves();
         assertEq(rq0, RQ - maxFee);
         _assertBooksBalance();
@@ -788,7 +810,9 @@ contract GemelClearingOpsTest is GemelFixture {
         _teleportFailed(1, 1);
         _teleportedOut(1, 1, 40e18);
         assertEq(rc.moveOf(Asset.Base).id, 2);
-        assertEq(rc.custodyOf(1, Asset.Base), 90e18);
+        assertEq(rc.moveOf(Asset.Base).phase, Operations.MOVE_SENT);
+        assertEq(rc.custodyOf(1, Asset.Base), 50e18);
+        _assertBooksBalance();
     }
 
     function test_bridgeFailed_replansNewId() public {
@@ -1086,29 +1110,46 @@ contract GemelClearingOpsTest is GemelFixture {
         _ack(1, 2);
         _assertBooksBalance();
 
-        // The first LP takes most of its shares out on Base: Base owes gETH and USDC, and both move in.
+        // The first LP takes most of its shares out on Base: Base pays all it holds, Unichain the rest.
         _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
         _assertBooksBalance();
+        assertEq(rc.custodyOf(0, Asset.Base) + rc.custodyOf(0, Asset.Quote), 0);
+        _tick();
+        _payAll();
+        _tick();
+        _payAll();
+        _assertBooksBalance();
+
+        // Base, emptied, gets both assets back from Unichain. Each leaves Unichain's books as it is planned.
+        uint256 uniB = rc.custodyOf(1, Asset.Base);
         _tick();
         Call[] memory c = _calls();
         assertEq(c[0].selector, IGemelHook.teleportOut.selector);
         (, uint64 tid, uint128 tAmount) = abi.decode(_args(c[0].payload), (address, uint64, uint128));
+        assertEq(rc.custodyOf(1, Asset.Base), uniB - tAmount);
+        _assertBooksBalance();
+        uint256 uniQ = rc.custodyOf(1, Asset.Quote);
+        (, uint256 rq0) = rc.reserves();
         _tick();
         c = _calls();
         assertEq(c[0].selector, IGemelHook.bridgeUsdcOut.selector);
-        (, uint64 bid, uint128 bAmount,) = abi.decode(_args(c[0].payload), (address, uint64, uint128, uint128));
+        (, uint64 bid, uint128 bAmount, uint128 maxFee) =
+            abi.decode(_args(c[0].payload), (address, uint64, uint128, uint128));
+        assertEq(rc.custodyOf(1, Asset.Quote), uniQ - bAmount);
+        _assertBooksBalance();
 
         _teleportedOut(1, tid, tAmount);
         _assertBooksBalance();
-        // The USDC mint and its absorb land before the burn is reported.
+        // The USDC mint and its absorb land before the burn is reported: the move is booked as landed then.
         uint128 cctpFee = bAmount / 10_000;
         _minted(0, bAmount - cctpFee, cctpFee);
         _tick();
         _assertAbsorb(_calls()[0], 0, bid);
-        // Its own mint shows the burn happened: the whole move is booked now, the fee paid by the payout it was for.
-        uint128 legBefore = rc.lpPayoutOf(2).quoteAmount;
         _absorbed(0, bid, bAmount - cctpFee);
-        assertEq(rc.lpPayoutOf(2).quoteAmount, legBefore - cctpFee);
+        assertEq(rc.moveOf(Asset.Quote).flags & Operations.ABSORBED, Operations.ABSORBED);
+        assertEq(rc.inFlightOf(Asset.Quote), 0);
+        (, uint256 rq1) = rc.reserves();
+        assertEq(rq1, rq0 - maxFee + maxFee - cctpFee);
         _assertBooksBalance();
         _ticks(maturity);
         _calls();
@@ -1116,11 +1157,9 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
         // The burn report closes the move; nothing more is booked.
         _bridgedOut(1, bid, bAmount);
-        assertEq(rc.lpPayoutOf(2).quoteAmount, legBefore - cctpFee);
         assertEq(rc.moveOf(Asset.Quote).phase, 0);
-        _assertBooksBalance();
-        _tick();
-        _payAll();
+        (, uint256 rq2) = rc.reserves();
+        assertEq(rq2, rq1);
         _assertBooksBalance();
         assertEq(rc.deficitOf(0, Asset.Base) + rc.deficitOf(0, Asset.Quote), 0);
     }
@@ -1262,6 +1301,42 @@ contract GemelClearingOpsTest is GemelFixture {
         used = _meteredReact(_hookLog(mq.from, BRIDGE_FAILED, mq.id, 0, abi.encode(uint8(3))));
         emit log_named_uint("BridgeFailed", used);
         assertLt(used, 750_000);
+    }
+
+    /// @dev The exit paths a settlement holds back: a withdraw request queued behind it, the reclaim that undoes
+    ///      its last item and closes it after looking at every item, and the tick that values the request and
+    ///      splits it across both chains.
+    function test_gas_queuedExit_under750k() public {
+        _seedLp(1);
+        uint64 n = uint64(rc.MAX_OPEN_PER_CLEAR());
+        for (uint64 id = 1; id <= n; ++id) {
+            _place(0, id, false, 0.05e18, 0, 0);
+        }
+        _tick();
+        _calls();
+        assertEq(rc.settlesOpen(), 1);
+        assertEq(rc.outboxOf(Outbox.SETTLE, 1).count, n);
+
+        uint256 used = _meteredReact(_withdrawLog(1, 1, lp1, uint128(rc.sharesOf(lp1)), 0, 0));
+        assertEq(rc.withdrawalOf(1, 1), type(uint64).max - 1);
+        emit log_named_uint("WithdrawRequested, queued", used);
+        assertLt(used, 750_000);
+
+        for (uint64 id = 1; id < n; ++id) {
+            _react(_hookLog(0, ORDER_RECLAIMED, id, 0, ""));
+        }
+        assertEq(rc.settlesOpen(), 1);
+        used = _meteredReact(_hookLog(0, ORDER_RECLAIMED, n, 0, ""));
+        assertEq(rc.settlesOpen(), 0);
+        emit log_named_uint("OrderReclaimed, closes the settlement it was last in", used);
+        assertLt(used, 750_000);
+
+        (used,) = _meteredTick();
+        assertEq(rc.withdrawalOf(1, 1), 1);
+        assertEq(rc.lpPayoutOf(2).chain, 0);
+        emit log_named_uint("queued withdrawal valued, paid from both chains", used);
+        assertLt(used, 750_000);
+        _assertBooksBalance();
     }
 
     /// @dev A tick that has had its turns at clearing and finds no other work likely clears as usual; the check
@@ -1502,31 +1577,27 @@ contract GemelClearingOpsTest is GemelFixture {
     }
 
     /// @dev A chain found short of an asset still sends what it holds beyond that need, so an old shortfall
-    ///      cannot hold back a payout owed on the other chain.
+    ///      cannot hold back what the other chain owes.
     function test_shortSource_stillSendsItsSpare() public {
-        _seedLp(1);
-        rc.setShortfall(1, Asset.Base, 0.5e18);
-        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
-        uint256 owed = rc.deficitOf(0, Asset.Base);
-        assertGt(owed, 0);
+        // Base owes 2 gETH; Unichain holds 5 but was found short 2.
+        rc.seedPool(3e18, RQ, 0, HALF_Q, 5e18, HALF_Q);
+        rc.setDeficit(0, Asset.Base, 2e18);
+        rc.setShortfall(1, Asset.Base, 2e18);
+        _assertBooksBalance();
 
         _tick();
         Call[] memory c = _calls();
         assertEq(c.length, 1);
-        (, uint64 id, uint128 amount) = abi.decode(_args(c[0].payload), (address, uint64, uint128));
-        assertEq(c[0].selector, IGemelHook.teleportOut.selector);
-        assertEq(c[0].chain, 1);
-        assertEq(id, 1);
-        assertGe(amount, owed);
-        assertLe(amount, SEED_B - 0.5e18);
+        // Base would take its target and its debt, 3.5; Unichain spares 3, which covers the debt.
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 3e18);
         // Unichain keeps its own shortfall, and the gETH it holds against it.
-        assertEq(rc.shortfallOf(1, Asset.Base), 0.5e18);
+        assertEq(rc.shortfallOf(1, Asset.Base), 2e18);
+        assertEq(rc.custodyOf(1, Asset.Base), 2e18);
 
         _serve(8 * maturity, [false, false]);
-        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.deficitOf(0, Asset.Base), 0);
         // Unichain's own need was served afterwards.
         assertEq(rc.shortfallOf(1, Asset.Base), 0);
-        assertEq(rc.deficitOf(0, Asset.Base) + rc.deficitOf(0, Asset.Quote), 0);
         assertFalse(rc.cronActive());
         _assertBooksBalance();
     }
@@ -1548,26 +1619,63 @@ contract GemelClearingOpsTest is GemelFixture {
     /// @dev A payout waiting on a move whose callbacks went Stuck has nothing for a tick to do: Cron1 goes off.
     ///      The owner's retry brings the move, and with it the payout, back.
     function test_stuckMove_letsCronDrop_untilRetried() public {
-        _seedLp(1);
-        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
-        // Unichain's hook answers nothing: both moves out of it go Stuck.
+        uint64 owedOnBase = _exitWhileGethMovesToBase();
+        // Unichain's hook answers nothing: the move out of it and the payout there go Stuck.
         _serve(rc.ACK_TIMEOUT_BLOCKS() * (2 + rc.MAX_RESENDS()), [false, true]);
         assertEq(rc.outboxOf(Outbox.TELEPORT_OUT, 1).attempts & Outbox.STUCK, Outbox.STUCK);
-        assertEq(rc.outboxOf(Outbox.BRIDGE_OUT, 2).attempts & Outbox.STUCK, Outbox.STUCK);
+        assertEq(rc.lpPayoutOf(owedOnBase + 1).state, Operations.LP_STUCK);
         assertEq(rc.outboxLive(), 0);
-        assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
+        assertEq(rc.lpPayoutOf(owedOnBase).state, Operations.LP_QUEUED);
         assertFalse(rc.cronActive());
         _ticks(5);
         assertFalse(rc.cronActive());
 
         vm.startPrank(owner);
         rc.retryStuck(Outbox.TELEPORT_OUT, 1);
-        rc.retryStuck(Outbox.BRIDGE_OUT, 2);
+        rc.retryStuck(Outbox.PAY_LP, owedOnBase + 1);
         vm.stopPrank();
         _serveNow([false, false]);
         _serve(4 * maturity, [false, false]);
-        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.lpPayoutOf(owedOnBase).state, Operations.LP_PAID);
         assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    /// @dev What a withdrawal cannot be paid from either chain is in flight: it is owed on the chain the move lands
+    ///      on, paid when it lands, and the write-off of that move is refused while the pool could not bear it.
+    function test_withdraw_remainderInFlight_paidOnLanding() public {
+        uint64 owedOnBase = _exitWhileGethMovesToBase();
+        Operations.LpOp memory op = rc.lpPayoutOf(owedOnBase);
+        uint256 owed = rc.deficitOf(0, Asset.Base);
+        assertGt(owed, 0);
+        assertLe(owed, rc.inFlightOf(Asset.Base));
+        assertEq(op.chain, 0);
+        assertEq(rc.lpPayoutOf(owedOnBase + 1).chain, 1);
+
+        // The part Unichain pays goes at once; Base's waits for the gETH.
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        assertEq(c[0].chain, 1);
+        _lpPaid(1, owedOnBase + 1);
+        _ticks(2);
+        assertEq(_only(_calls(), IGemelHook.payLp.selector).length, 0, "paid before the gETH landed");
+
+        _teleportedOut(1, 1, 4e18);
+        _ticks(maturity);
+        assertEq(_only(_calls(), IGemelHook.teleportIn.selector).length, 1);
+        vm.expectRevert(Operations.ReserveTooSmall.selector);
+        vm.prank(owner);
+        rc.abortMove(Asset.Base);
+
+        _teleportedIn(0, 1, 4e18);
+        assertEq(rc.deficitOf(0, Asset.Base), 0);
+        assertTrue(rc.cronActive());
+        _tick();
+        c = _calls();
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 0, owedOnBase, lp1, op.baseAmount, op.quoteAmount);
+        _lpPaid(0, owedOnBase);
         _assertBooksBalance();
     }
 
@@ -1779,70 +1887,55 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    /// @dev The only LP leaves through the chain that holds half the USDC. The move that brings the rest costs a
-    ///      CCTP fee larger than the USDC the pool keeps: the payout pays it, and is paid in full less that fee.
-    function test_forcedBridgeFee_lastLpExit_chargedToPayout() public {
+    /// @dev R31 review probe P5: a payout given up as Stuck at the front of the line does not hide a payable one
+    ///      behind it; Cron1 stays on for it.
+    function test_payoutsCanMove_seesPastAStuckPayout() public {
         _seedLp(1);
-        uint256 t = rc.totalShares();
-        uint128 shares = uint128(rc.sharesOf(lp1));
-        (uint256 rb, uint256 rq) = rc.reserves();
-        uint256 outQ = FullMath.mulDiv(rq, shares, t);
-        uint256 owedQ = outQ - SEED_Q;
-        _withdraw(1, 1, lp1, shares, 0, 0);
-        (, uint256 left) = rc.reserves();
-        // What the pool keeps is far less than the move's fee.
-        assertLt(left, owedQ / 10_000);
-
-        uint256 fee = owedQ / 10_000;
-        vm.recordLogs();
-        _serve(4 * maturity, [false, false]);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 charged;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(rc) && logs[i].topics[0] == IGemelClearing.LpBridgeFeeCharged.selector) {
-                assertEq(uint256(logs[i].topics[1]), 1);
-                charged += abi.decode(logs[i].data, (uint128));
-            }
-        }
-        assertEq(charged, fee);
-        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
-        assertEq(rc.lpPayoutOf(1).quoteAmount, outQ - fee);
-        assertEq(rc.lpPayoutOf(1).baseAmount, FullMath.mulDiv(rb, shares, t));
-        // The pool's own USDC is untouched by the fee, and nothing is owed anywhere.
-        (, uint256 rq2) = rc.reserves();
-        assertEq(rq2, left);
-        assertEq(rc.deficitOf(1, Asset.Quote) + rc.deficitOf(1, Asset.Base), 0);
+        uint128 slice = uint128(rc.sharesOf(lp1) / 100);
+        _withdraw(0, 1, lp1, slice, 0, 0);
+        _tick();
+        _calls();
+        // Op 1 is never answered and goes Stuck.
+        _ticks(rc.ACK_TIMEOUT_BLOCKS() * (2 + rc.MAX_RESENDS()));
+        _calls();
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_STUCK);
         assertFalse(rc.cronActive());
-        _assertBooksBalance();
+        // A new withdrawal, covered on Base.
+        _withdraw(0, 2, lp1, slice, 0, 0);
+        assertEq(rc.lpPayoutOf(2).state, Operations.LP_QUEUED);
+        assertTrue(rc.cronActive(), "Cron1 off with a payable payout queued");
+        _tick();
+        _assertPayLp(_calls()[0], 0, 2, lp1, rc.lpPayoutOf(2).baseAmount, rc.lpPayoutOf(2).quoteAmount);
     }
 
-    /// @dev A payout's USDC leg smaller than any CCTP move would cost is given up rather than left waiting: the
-    ///      payout goes out with its other leg, and the pool keeps that USDC where it is.
-    function test_forcedBridgeFee_dustLegWaived() public {
-        uint256 t = _seedLp(1);
-        // All the pool's USDC sits on Base.
-        (uint256 rb, uint256 rq) = rc.reserves();
-        rc.seedPool(uint128(rb), uint128(rq), SEED_B, 2 * SEED_Q, SEED_B, 0);
-        uint128 shares = uint128(FullMath.mulDiv(50_000, t, rq));
-        uint256 outQ = FullMath.mulDiv(rq, shares, t);
-        uint256 outB = FullMath.mulDiv(rb, shares, t);
-        assertLt(outQ, 70_000);
-        _withdraw(1, 1, lp1, shares, 0, 0);
-        assertEq(rc.deficitOf(1, Asset.Quote), outQ);
-
-        vm.expectEmit(address(rc));
-        emit IGemelClearing.LpBridgeFeeCharged(1, uint128(outQ));
+    /// @dev R32: a move leaves its sending chain's books when it is planned, so a clearing before the burn cannot
+    ///      spend the same inventory; a refused burn puts it back.
+    function test_plannedMove_debitsItsSourceAtOnce() public {
+        rc.seedPool(RB, RQ, 10e18, 180_000e6, 90e18, 20_000e6);
         _tick();
-        assertEq(_calls().length, 0);
-        assertEq(rc.lpPayoutOf(1).quoteAmount, 0);
-        assertEq(rc.deficitOf(1, Asset.Quote), 0);
-        (, uint256 rq2) = rc.reserves();
-        assertEq(rq2, rq);
-        _assertBooksBalance();
         _tick();
         Call[] memory c = _calls();
-        assertEq(c.length, 1);
-        _assertPayLp(c[0], 1, 1, lp1, outB, 0);
+        assertEq(c.length, 2);
+        uint256 maxFee = uint256(80_000e6) * 2 / 10_000 + 70_000;
+        assertEq(rc.custodyOf(1, Asset.Base), 50e18);
+        assertEq(rc.inFlightOf(Asset.Base), 40e18);
+        assertEq(rc.custodyOf(0, Asset.Quote), 100_000e6);
+        assertEq(rc.inFlightOf(Asset.Quote), 80_000e6 - maxFee);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        assertEq(rb, RB);
+        assertEq(rq, RQ - maxFee);
+        _assertBooksBalance();
+
+        // Both hooks refuse: each amount is back where it was, and the fee set aside is back in the reserve.
+        _teleportFailed(1, 1);
+        _bridgeFailed(0, 2);
+        assertEq(rc.custodyOf(1, Asset.Base), 90e18);
+        assertEq(rc.custodyOf(0, Asset.Quote), 180_000e6);
+        assertEq(rc.inFlightOf(Asset.Base) + rc.inFlightOf(Asset.Quote), 0);
+        (rb, rq) = rc.reserves();
+        assertEq(rb, RB);
+        assertEq(rq, RQ);
+        _assertBooksBalance();
     }
 
     /// @dev A USDC move the pool pays for starts only if the pool's USDC covers its `maxFee`.
@@ -1858,14 +1951,14 @@ contract GemelClearingOpsTest is GemelFixture {
         rc.seedPool(RB, 0.1e6, HALF_B, 10e6, HALF_B, 0);
         rc.setDeficit(1, Asset.Quote, 9.9e6);
         _tick();
-        // Base sends what Unichain needs less the fee it sets aside beside it.
-        _assertBridge(_calls()[0], 0, 1, 10e6 - (uint256(0.05e6 + 9.9e6) * 2 / 10_000 + 70_000));
+        // Base sends what Unichain owes and half the pool's own USDC; CCTP's fee comes out of that.
+        _assertBridge(_calls()[0], 0, 1, 9.95e6);
         _assertBooksBalance();
     }
 
-    /// @dev A USDC move the pool pays for sets its whole `maxFee` aside when it is planned, so nothing that drains
-    ///      the reserve while it is under way (here the only LP leaving) can leave its fee unpaid; at the landing,
-    ///      what CCTP did not take comes back.
+    /// @dev A USDC move sets its whole `maxFee` aside when it is planned, so nothing that drains the reserve while
+    ///      it is under way (here the only LP leaving) can leave its fee unpaid; at the landing, what CCTP did not
+    ///      take comes back.
     function test_poolPaidMove_setsItsFeeAside() public {
         _seedLp(1);
         (uint256 rb, uint256 rq) = rc.reserves();
@@ -1879,13 +1972,17 @@ contract GemelClearingOpsTest is GemelFixture {
         _bridgedOut(0, bid, amount);
         _assertBooksBalance();
 
-        // The only LP leaves while the move is in flight: the reserve keeps only the locked minimum's share.
+        // The only LP leaves while the move is in flight: the reserve keeps only the locked minimum's share. The
+        // part of its USDC neither chain holds is owed where the move lands.
         uint256 t = rc.totalShares();
         uint128 shares = uint128(rc.sharesOf(lp1));
         _withdraw(0, 1, lp1, shares, 0, 0);
-        assertEq(rc.lpPayoutOf(1).quoteAmount, FullMath.mulDiv(rq1, shares, t));
+        assertEq(uint256(rc.lpPayoutOf(1).quoteAmount) + rc.lpPayoutOf(2).quoteAmount, FullMath.mulDiv(rq1, shares, t));
+        assertEq(rc.lpPayoutOf(2).chain, 1);
+        assertGt(rc.deficitOf(1, Asset.Quote), 0);
         (, uint256 left) = rc.reserves();
         assertLt(left, amount / 10_000);
+        _assertBooksBalance();
 
         uint256 fee = amount / 10_000;
         _minted(1, amount - fee, fee);
@@ -1894,115 +1991,124 @@ contract GemelClearingOpsTest is GemelFixture {
         _absorbed(1, bid, amount - fee);
         (, uint256 rq2) = rc.reserves();
         assertEq(rq2, left + maxFee - fee);
+        assertEq(rc.deficitOf(1, Asset.Quote), 0);
         _assertBooksBalance();
     }
 
-    /// @dev A USDC move made for a payout and written off is borne by that payout; a gETH move whose write-off the
-    ///      pool cannot bear is refused.
-    function test_abortPayoutMove_borneByThePayout() public {
-        _seedLp(1);
-        uint256 t = rc.totalShares();
-        uint128 shares = uint128(rc.sharesOf(lp1));
-        (, uint256 rq) = rc.reserves();
-        uint256 outQ = FullMath.mulDiv(rq, shares, t);
-        _withdraw(1, 1, lp1, shares, 0, 0);
+    /// @dev R31 review probe P3, now consistent: a written-off USDC move is borne by the pool, and its late
+    ///      landing is the pool's again.
+    function test_abortUsdcMove_borneByThePool_lateLandingBack() public {
+        rc.seedPool(RB, RQ, HALF_B, 180_000e6, HALF_B, 20_000e6);
+        uint128 amount = HALF_Q - 20_000e6;
+        uint256 maxFee = uint256(amount) * 2 / 10_000 + 70_000;
         _tick();
-        Call[] memory c = _calls();
-        (, uint64 tid, uint128 tAmount) = abi.decode(_args(c[0].payload), (address, uint64, uint128));
-        _tick();
-        c = _calls();
-        (, uint64 bid, uint128 bAmount,) = abi.decode(_args(c[0].payload), (address, uint64, uint128, uint128));
-        assertEq(bAmount, outQ - SEED_Q);
-
-        _teleportedOut(0, tid, tAmount);
-        _ticks(maturity);
         _calls();
-        vm.expectRevert(Operations.ReserveTooSmall.selector);
-        vm.prank(owner);
-        rc.abortMove(Asset.Base);
-
-        _bridgedOut(0, bid, bAmount);
-        (, uint256 left) = rc.reserves();
-        vm.expectEmit(address(rc));
-        emit IGemelClearing.LpBridgeFeeCharged(1, bAmount);
+        _bridgedOut(0, 1, amount);
         vm.prank(owner);
         rc.abortMove(Asset.Quote);
-        (, uint256 rq2) = rc.reserves();
-        assertEq(rq2, left);
-        assertEq(rc.lpPayoutOf(1).quoteAmount, outQ - bAmount);
-        assertEq(rc.deficitOf(1, Asset.Quote), 0);
+        (, uint256 rq) = rc.reserves();
+        assertEq(rq, RQ - amount);
         _assertBooksBalance();
-    }
 
-    /// @dev A payout whose chain is repaid by trading while its USDC move is still under way waits for that move,
-    ///      and pays its fee: the pool never pays the fee of a move made for a payout.
-    function test_payoutWaitsForItsOwnMove() public {
-        uint256 t = _seedLp(1);
-        (uint256 rb, uint256 rq) = rc.reserves();
-        // Unichain holds most of the gETH, so only USDC is missing there.
-        rc.seedPool(uint128(rb), uint128(rq), 2e18, SEED_Q, 8e18, SEED_Q);
-        uint128 shares = uint128(rc.sharesOf(lp1) * 6 / 10);
-        uint256 outQ = FullMath.mulDiv(rq, shares, t);
-        _withdraw(1, 1, lp1, shares, 0, 0);
-        uint256 owed = rc.deficitOf(1, Asset.Quote);
-        assertEq(owed, outQ - SEED_Q);
-        _tick();
-        Call[] memory c = _calls();
-        assertEq(c.length, 1);
-        (, uint64 bid, uint128 amount,) = abi.decode(_args(c[0].payload), (address, uint64, uint128, uint128));
-        assertEq(amount, owed);
-
-        // A buy on Unichain brings in more USDC than it owes.
-        _place(1, 1, true, 3000e6, 0, 0);
-        _tick();
-        assertEq(_only(_calls(), IGemelHook.settle.selector).length, 1);
-        assertEq(rc.deficitOf(1, Asset.Quote), 0);
-        _ticks(3);
-        assertEq(_only(_calls(), IGemelHook.payLp.selector).length, 0, "paid before its move landed");
-
-        uint256 fee = amount / 10_000;
-        (, uint256 rqBefore) = rc.reserves();
-        _bridgedOut(0, bid, amount);
+        uint256 fee = 8e6;
         _minted(1, amount - fee, fee);
         _tick();
-        _assertAbsorb(_only(_calls(), IGemelHook.absorbUsdc.selector)[0], 1, bid);
-        _absorbed(1, bid, amount - fee);
-        (, uint256 rqAfter) = rc.reserves();
-        assertEq(rqAfter, rqBefore);
-        _tick();
-        c = _only(_calls(), IGemelHook.payLp.selector);
-        assertEq(c.length, 1);
-        (,,,, uint128 paidQ) = abi.decode(_args(c[0].payload), (address, uint64, address, uint128, uint128));
-        assertEq(paidQ, outQ - fee);
+        Call[] memory c = _only(_calls(), IGemelHook.absorbUsdc.selector);
+        (, uint64 aid) = abi.decode(_args(c[0].payload), (address, uint64));
+        _absorbed(1, aid, amount - fee);
+        (, rq) = rc.reserves();
+        assertEq(rq, RQ - fee);
+        assertLt(fee, maxFee);
         _assertBooksBalance();
     }
 
-    /// @dev The only LP leaves while a fill is unconfirmed, then the fill is undone: the pool must give back more
-    ///      of the order's input than it holds. The queued payout, valued with that fill in the reserves, gives the
-    ///      difference back, and the books stay whole.
-    function test_reversalAfterExit_clawsBackFromQueuedPayout() public {
+    /// @dev A withdraw request that arrives while a settlement is unconfirmed waits: the shares are not burned and
+    ///      nothing is valued. The trader then reclaims the order (its settlement given up as Stuck): the fill is
+    ///      undone at the reserves as they were before any exit, the settlement closes, and the withdrawal is valued
+    ///      at the reserves after the reversal.
+    function test_withdrawWaitsForOpenSettlement_reclaimReversesFirst() public {
         _seedLp(1);
-        // A large sell on Base fills; its settlement is not yet acknowledged.
-        _place(0, 1, false, 4e18, 0, 0);
+        (uint256 rb0, uint256 rq0) = rc.reserves();
+        _place(0, 1, false, 1e18, 0, 0);
         _tick();
         _calls();
         assertEq(rc.orderOf(0, 1).state, Book.SETTLING);
-        uint256 t = rc.totalShares();
-        uint128 shares = uint128(rc.sharesOf(lp1));
-        (uint256 rb,) = rc.reserves();
-        uint256 outB = FullMath.mulDiv(rb, shares, t);
-        _withdraw(1, 1, lp1, shares, 0, 0);
-        (uint256 left,) = rc.reserves();
-        assertLt(left, 4e18);
+        assertEq(rc.settlesOpen(), 1);
 
-        // The trader reclaims the order: its 4 gETH go back, more than the pool still holds.
-        vm.expectEmit(address(rc));
-        emit IGemelClearing.LpPayoutClawedBack(1, uint8(Asset.Base), uint128(4e18 - left));
+        uint128 shares = uint128(rc.sharesOf(lp1));
+        uint256 t = rc.totalShares();
+        vm.recordLogs();
+        _withdraw(1, 1, lp1, shares, 0, 0);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(rc.withdrawalOf(1, 1), type(uint64).max - 1);
+        assertEq(rc.sharesOf(lp1), shares);
+        assertEq(rc.lpPayoutOf(1).lp, address(0));
+        // A replay is not queued twice.
+        _withdraw(1, 1, lp1, shares, 0, 0);
+
+        // The settlement goes unanswered and is given up; nothing is valued meanwhile.
+        _ticks(rc.ACK_TIMEOUT_BLOCKS() * (2 + rc.MAX_RESENDS()));
+        _calls();
+        assertEq(rc.outboxOf(Outbox.SETTLE, 1).attempts & Outbox.STUCK, Outbox.STUCK);
+        assertEq(rc.lpPayoutOf(1).lp, address(0));
+        assertEq(rc.sharesOf(lp1), shares);
+        // Behind a Stuck settlement the request is not tick work.
+        assertFalse(rc.cronActive());
+
+        // The trader reclaims: the fill is undone at the pre-exit reserves, the settlement closes.
         _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
         assertEq(rc.orderOf(0, 1).state, Book.REVERSED);
-        assertEq(rc.lpPayoutOf(1).baseAmount, outB - (4e18 - left));
-        (uint256 rb2,) = rc.reserves();
-        assertEq(rb2, 0);
+        (uint256 rb1, uint256 rq1) = rc.reserves();
+        assertEq(rb1, rb0);
+        assertEq(rq1, rq0);
+        assertEq(rc.settlesOpen(), 0);
+        assertEq(rc.outboxOf(Outbox.SETTLE, 1).kind, 0);
+        assertTrue(rc.cronActive());
+
+        // The next tick values the withdrawal at the reserves after the reversal.
+        _tick();
+        assertEq(rc.sharesOf(lp1), 0);
+        uint256 outB = FullMath.mulDiv(rb1, shares, t);
+        uint256 outQ = FullMath.mulDiv(rq1, shares, t);
+        assertEq(rc.withdrawalOf(1, 1), 1);
+        assertEq(uint256(rc.lpPayoutOf(1).baseAmount) + rc.lpPayoutOf(2).baseAmount, outB);
+        assertEq(uint256(rc.lpPayoutOf(1).quoteAmount) + rc.lpPayoutOf(2).quoteAmount, outQ);
+        _serve(4, [false, false]);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.lpPayoutOf(2).state, Operations.LP_PAID);
+        assertFalse(rc.cronActive());
+        _assertBooksBalance();
+    }
+
+    /// @dev The same with the fill skipped by its hook while the request waits (the order was reclaimed there
+    ///      before the settlement arrived): the skip undoes the fill, the acknowledgement closes the settlement, and
+    ///      the withdrawal is valued after both.
+    function test_withdrawWaitsForOpenSettlement_skipReversesFirst() public {
+        _seedLp(1);
+        (uint256 rb0, uint256 rq0) = rc.reserves();
+        _place(0, 1, false, 1e18, 0, 0);
+        _tick();
+        _calls();
+        uint128 shares = uint128(rc.sharesOf(lp1));
+        uint256 t = rc.totalShares();
+        _withdraw(0, 1, lp1, shares, 0, 0);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+        // While the settlement is live the request keeps Cron1 on, but no tick values it.
+        _ticks(3);
+        assertEq(rc.sharesOf(lp1), shares);
+
+        _react(_hookLog(0, FILL_SKIPPED, 1, 1, abi.encode(uint8(0))));
+        (uint256 rb1, uint256 rq1) = rc.reserves();
+        assertEq(rb1, rb0);
+        assertEq(rq1, rq0);
+        _tick();
+        assertEq(rc.sharesOf(lp1), shares);
+        _ack(0, 1);
+        assertEq(rc.settlesOpen(), 0);
+        _tick();
+        assertEq(rc.sharesOf(lp1), 0);
+        assertEq(uint256(rc.lpPayoutOf(1).baseAmount) + rc.lpPayoutOf(2).baseAmount, FullMath.mulDiv(rb1, shares, t));
+        assertEq(uint256(rc.lpPayoutOf(1).quoteAmount) + rc.lpPayoutOf(2).quoteAmount, FullMath.mulDiv(rq1, shares, t));
         _assertBooksBalance();
     }
 
@@ -2081,8 +2187,9 @@ contract GemelClearingOpsTest is GemelFixture {
     }
 
     /// @dev The clearing contract against two real hooks: a deposit on Base, the inventory spread to Unichain, a
-    ///      withdrawal on Unichain larger than Unichain holds. At every rest point each hook's free custody (custody
-    ///      less what pending orders are owed) is exactly what the clearing contract counts for that chain.
+    ///      withdrawal on Unichain larger than Unichain holds, paid from both. At every rest point each hook's free
+    ///      custody (custody less what pending orders are owed) is exactly what the clearing contract counts for
+    ///      that chain.
     function test_mirrorMatchesHooks_throughLpAndMoves() public {
         GemelClearingHarness live = new GemelClearingHarness(owner);
         GemelChain memory a = _deployChain(0, address(live), 10);
@@ -2122,15 +2229,35 @@ contract GemelClearingOpsTest is GemelFixture {
         vm.prank(lp1);
         b.hook.requestWithdraw(shares, 0, 0);
         _pump(ch, 6 * maturity);
-        assertEq(b.gEth.balanceOf(lp1), outB);
-        // The USDC Unichain lacked came over CCTP, and the LP paid that move's fee.
-        assertEq(b.usdc.balanceOf(lp1), outQ - owedQ / 10_000);
+        // Unichain paid all it held, Base the rest, to the same LP; no fee came out of it.
+        assertGt(owedQ, 0);
+        assertEq(a.gEth.balanceOf(lp1) + b.gEth.balanceOf(lp1), outB);
+        assertEq(a.usdc.balanceOf(lp1) + b.usdc.balanceOf(lp1), outQ);
         assertEq(rc.lpPayoutOf(1).state, Operations.LP_PAID);
+        assertEq(rc.lpPayoutOf(2).state, Operations.LP_PAID);
         assertEq(rc.outboxLive(), 0);
         _assertMirror(ch);
     }
 
     // ---------------------------------------------------------------- review helpers
+
+    /// @dev `lp1` holds the whole pool, 1 gETH on Base and 9 on Unichain; a 4 gETH teleport to Base is planned
+    ///      (id 1). Then it takes 9/10 of its shares out on Base: Base pays what it holds and the 4 gETH in flight,
+    ///      Unichain the rest. Returns the payout owed on Base; Unichain's is the next.
+    function _exitWhileGethMovesToBase() internal returns (uint64 owedOnBase) {
+        _seedLp(1);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        rc.seedPool(uint128(rb), uint128(rq), 1e18, SEED_Q, 9e18, SEED_Q);
+        _tick();
+        Call[] memory c = _calls();
+        assertEq(c.length, 1);
+        _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 1, 4e18);
+        _withdraw(0, 1, lp1, uint128(rc.sharesOf(lp1) * 9 / 10), 0, 0);
+        owedOnBase = rc.withdrawalOf(0, 1);
+        assertEq(rc.lpPayoutOf(owedOnBase).chain, 0);
+        assertEq(rc.lpPayoutOf(owedOnBase + 1).chain, 1);
+        _assertBooksBalance();
+    }
 
     /// @dev A USDC move to Unichain, burned and minted, whose absorb goes Stuck unanswered.
     function _stuckUsdcAbsorb() internal returns (uint128 amount) {

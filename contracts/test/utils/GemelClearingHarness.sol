@@ -4,6 +4,7 @@ pragma solidity ^0.8.29;
 import {Asset} from "../../src/GemelTypes.sol";
 import {GemelClearing} from "../../src/clearing/GemelClearing.sol";
 import {Book} from "../../src/clearing/Book.sol";
+import {Outbox} from "../../src/clearing/Outbox.sol";
 
 /// @notice GemelClearing with test-only access to its order book and ledger.
 contract GemelClearingHarness is GemelClearing {
@@ -68,5 +69,10 @@ contract GemelClearingHarness is GemelClearing {
     /// @notice Records that `chain` was found short of asset `a`, as a batch that could not pay would.
     function setShortfall(uint8 chain, Asset a, uint128 value) external {
         _ledger.shortfall[chain][uint8(a)] = value;
+    }
+
+    /// @notice Settlements not yet closed, Stuck ones included.
+    function settlesOpen() external view returns (uint256) {
+        return Outbox.settlesOpen(_outbox);
     }
 }

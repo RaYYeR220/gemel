@@ -298,6 +298,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
         if (state != Book.SETTLING && (state != Book.DONE || r.settleId == 0)) return;
         _reverse(r);
         _book.setState(key, Book.REVERSED);
+        if (state == Book.SETTLING) Operations.retireSettlement(_outbox, _book, r.settleId);
     }
 
     /// @dev A chain applied settlement `settleId`: every item still waiting on it is done, and the outbox entry
@@ -362,16 +363,11 @@ contract GemelClearing is AbstractReactive, ClearingState {
         if (stuck) emit OrderStuck(chain, orderId);
     }
 
-    /// @dev Undoes what an order's settlement item did to the books. A refund moved nothing. Should the pool hold
-    ///      less of the order's input than it must give back (LPs left while the fill was unconfirmed, valued with
-    ///      it in the reserves), queued LP payouts give the difference back first.
+    /// @dev Undoes what an order's settlement item did to the books. A refund moved nothing. No LP has left since
+    ///      the fill: withdrawals are valued only while no settlement is open.
     function _reverse(Book.Rec storage r) internal {
         if (r.settleId == 0 || r.flags & Book.REFUND != 0) return;
-        uint256 input = r.isBuy ? Ledger.QUOTE : Ledger.BASE;
-        uint256 held = input == Ledger.BASE ? _ledger.reserveBase : _ledger.reserveQuote;
-        uint128 amountIn = r.amountIn;
-        if (held < amountIn) Operations.clawBack(_ops, _ledger, input, amountIn - held);
-        _ledger.reverseFill(r.chain, r.isBuy, amountIn, r.minOut);
+        _ledger.reverseFill(r.chain, r.isBuy, r.amountIn, r.minOut);
     }
 
     // ---------------------------------------------------------------- LP and inventory events
@@ -391,7 +387,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
         uint128 minBase,
         uint128 minQuote
     ) internal virtual {
-        Operations.onWithdrawRequested(_ops, _ledger, chain, withdrawId, lp, shares, minBase, minQuote);
+        Operations.onWithdrawRequested(_ops, _ledger, _outbox, chain, withdrawId, lp, shares, minBase, minQuote);
     }
 
     function _onLpPaid(uint8 chain, uint64 opId, address, uint128, uint128) internal virtual {
@@ -402,8 +398,9 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///      when its timeout comes. A new id could pay the LP twice.
     function _onLpPayFailed(uint8 chain, uint64 opId) internal virtual {}
 
-    function _onTeleportedOut(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {
-        Operations.onTeleportedOut(_ops, _ledger, _outbox, chain, teleportId, amount);
+    /// @dev The burn is exactly the amount sent: the hook burns all of it or refuses.
+    function _onTeleportedOut(uint8 chain, uint64 teleportId, uint128) internal virtual {
+        Operations.onTeleportedOut(_ops, _outbox, chain, teleportId);
     }
 
     function _onTeleportedIn(uint8 chain, uint64 teleportId, uint128 amount) internal virtual {
@@ -411,11 +408,12 @@ contract GemelClearing is AbstractReactive, ClearingState {
     }
 
     function _onTeleportFailed(uint8 chain, uint64 teleportId, uint8) internal virtual {
-        Operations.onTeleportFailed(_ops, _outbox, chain, teleportId);
+        Operations.onTeleportFailed(_ops, _ledger, _outbox, chain, teleportId);
     }
 
-    function _onUsdcBridgedOut(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {
-        Operations.onUsdcBridgedOut(_ops, _ledger, _outbox, chain, bridgeId, amount);
+    /// @dev The burn is exactly the amount sent: the hook burns all of it or refuses.
+    function _onUsdcBridgedOut(uint8 chain, uint64 bridgeId, uint128) internal virtual {
+        Operations.onUsdcBridgedOut(_ops, _ledger, _outbox, chain, bridgeId);
     }
 
     function _onUsdcAbsorbed(uint8 chain, uint64 bridgeId, uint128 amount) internal virtual {
@@ -499,12 +497,13 @@ contract GemelClearing is AbstractReactive, ClearingState {
     }
 
     /// @dev Whether work besides the order flow is likely waiting: a callback due for a resend, a deposit, a
-    ///      queued LP payout or a step of a move, or a chain short of or owing an asset. Six slot reads, some of
-    ///      which the clearing makes anyway, so it can be checked before a clearing.
+    ///      withdraw request, a queued LP payout or a step of a move, or a chain short of or owing an asset. Six slot
+    ///      reads, some of which the clearing makes anyway, so it can be checked before a clearing.
     ///      It errs on the side of yes. A tick that yields on it may find nothing it can do yet: a move already
     ///      under way while the shortfall it answers is recorded again, a deposit not yet matured, a payout waiting
-    ///      on a move. That tick is spent and its batch clears one block later; with orders due on every tick this
-    ///      happens at most once every `MAX_ORDER_STREAK + 1` ticks.
+    ///      on a move, a withdraw request behind a settlement still open. That tick is spent and its batch clears
+    ///      one block later; with orders due on every tick this happens at most once every `MAX_ORDER_STREAK + 1`
+    ///      ticks.
     function _otherWorkLikely() internal view returns (bool) {
         if (_outbox.live != 0 && block.number >= _outbox.resendAt) return true;
         if (Operations.waiting(_ops)) return true;
@@ -557,13 +556,15 @@ contract GemelClearing is AbstractReactive, ClearingState {
     // ---------------------------------------------------------------- Cron1 subscription
 
     /// @dev Whether anything needs a tick: queued orders, callbacks awaiting acknowledgement (Stuck ones are not),
-    ///      resting orders to refund while paused or draining, a deposit or a step of a move, or an LP payout a
-    ///      tick can move on. Resting orders alone never do: they are looked at again only when a clearing runs for
-    ///      other work. Nor does a payout that waits on a move already under way or on inventory no chain can
-    ///      spare: whatever changes that arrives in a reaction, which checks again.
+    ///      resting orders to refund while paused or draining, a deposit or a step of a move, a withdraw request
+    ///      no open settlement holds back, or an LP payout a tick can move on. Resting orders alone never do: they
+    ///      are looked at again only when a clearing runs for other work. Nor does a payout that waits on a move
+    ///      already under way, or a withdraw request behind a Stuck settlement: whatever changes that arrives in a
+    ///      reaction, which checks again.
     function _hasWork() internal view virtual returns (bool) {
         return _book.openCount != 0 || _outbox.live != 0 || ((paused || drainUntil != 0) && _book.resting.length != 0)
-            || Operations.due(_ops) || (_ops.lpQueued != 0 && Operations.payoutsCanMove(_ops, _ledger));
+            || Operations.due(_ops) || (_ops.exitHead != _ops.exitTail && _outbox.settlesOpen() == 0)
+            || (_ops.lpQueued != 0 && Operations.payoutsCanMove(_ops, _ledger));
     }
 
     /// @dev Runs at the end of every reaction: subscribes to Cron1 when work appears and unsubscribes in the
@@ -667,7 +668,9 @@ contract GemelClearing is AbstractReactive, ClearingState {
         return _ops.lpOps[opId];
     }
 
-    /// @notice The payout a withdraw request became; `type(uint64).max` if it was rejected, 0 if never seen.
+    /// @notice The payout a withdraw request became (its part on the other chain, if any, is the next id);
+    ///         `type(uint64).max` if it was rejected, `type(uint64).max - 1` while it waits for the open
+    ///         settlements to close, 0 if never seen.
     function withdrawalOf(uint8 chain, uint64 withdrawId) external view returns (uint64) {
         return _ops.withdrawals[(uint256(chain) << 64) | withdrawId];
     }
