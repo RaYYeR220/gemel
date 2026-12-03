@@ -1,7 +1,7 @@
 {
   "schema": "gemel.replay/1",
-  "generatedAt": "2026-12-03T07:05:47.879Z",
-  "gitSha": "f79bda2703401ddb224e6acb40cf43d63a44a329",
+  "generatedAt": "2026-12-03T12:58:56.742Z",
+  "gitSha": "cd30265171afa45325b7847ab22267d7a4f0c579",
   "inputs": {
     "tape": "data/tape-20261202T22Z.json",
     "tapeSha256": "00e0fdfaeeb106058c63dd4228520dc186676af687be2023cb41eca25b7d9c38",
@@ -24,8 +24,8 @@
       }
     },
     "realGap": "results/real-gap.json",
-    "sourcesSha256": "797888c87ca62abf0aa57e0105467c01565b9f77f8f6544388d53d21628f769c",
-    "gitDirty": true,
+    "sourcesSha256": "9fe50031c4d043cf0ffe624282e496e40f6e662e327c57e33c2eeb79df2dbc4b",
+    "gitDirty": false,
     "gitShaMeaning": "repository HEAD when this file was generated. A results file is committed together with the code change that produced it, so gitSha is that commit's parent and gitDirty says the replay sources differed from it; sourcesSha256 pins the exact contracts, replay harness and scorer that produced the file (recompute it from any checkout to verify)."
   },
   "window": {
@@ -1152,5 +1152,8 @@
     "gap": "Time-weighted |ln(P_base/P_uni)| between a control's two pools; Gemel's is zero by construction.",
     "cow": "Matched volume: per batch, twice the smaller of the buy and sell notional, over all of Gemel's notional. Fee forgone: what a pool charging its fee on every order would have taken on it.",
     "latency": "Blocks of the replay clock (one tape second per block) from placement to fill; not live latency."
-  }
+  },
+  "notes": [
+    "1,023 of the tape's 3,436 swaps (29.8% by count) fell below the hook's minimum order once scaled down 100x (0.1 USDC in for a buy, 0.0001 gETH in for a sell) and were left out of the replay; they carried 0.130% of the tape's volume (USD at the reference price). The other 2,413 swaps were replayed through Gemel and every control."
+  ]
 }
