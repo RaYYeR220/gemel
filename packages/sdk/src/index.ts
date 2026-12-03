@@ -8,3 +8,5 @@ export * from './math/fullMath.ts';
 export * from './math/batchMath.ts';
 export * from './quote.ts';
 export * from './write/index.ts';
+export * from './read/index.ts';
+export * from './client.ts';
