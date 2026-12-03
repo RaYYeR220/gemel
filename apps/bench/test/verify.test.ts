@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { toFunctionSelector } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { gemelClearingAbi, gemelHookAbi } from '@gemel/sdk';
-import { exitCodeOf, main, runChecks, type Check } from '../src/verify-onchain.ts';
+import { exitCodeOf, main, runChecks, short, type Check } from '../src/verify-onchain.ts';
 import { BATCH_CLEARED, verifySetup, wrap } from './helpers/verifyReplay.ts';
 
 const byName = (checks: Check[], name: string) => checks.find((c) => c.name === name)!;
@@ -57,7 +57,7 @@ describe('verify:onchain', () => {
       const c = byName(checks, name);
       expect(c.status).toBe('skipped');
     }
-    expect(byName(checks, 'batch price').detail).toMatch(/historical state/);
+    expect(byName(checks, 'batch price').detail).toMatch(/historical read failed/);
     expect(exitCodeOf(checks)).toBe(0);
   });
 
@@ -128,9 +128,17 @@ describe('verify:onchain negatives', () => {
 
   it('verify_deadline_skipsTheRest', async () => {
     const { gemel, transports } = verifySetup((lasna) => wrap(lasna, () => new Promise(() => {})));
+    const t0 = Date.now();
     const checks = await runChecks(gemel, { transports, timeoutMs: 200 });
+    expect(Date.now() - t0).toBeLessThan(3000);
     expect(checks.some((c) => c.status === 'skipped' && c.detail === 'deadline reached')).toBe(true);
     expect(checks.filter((c) => c.status === 'fail')).toHaveLength(0);
+  });
+
+  it('verify_errorsCarryOriginsOnly', () => {
+    const e = new Error('request to https://rpc.example/key123/path failed (https://other.example/k?x=1)');
+    expect(short(e)).toBe('request to https://rpc.example failed (https://other.example)');
+    expect(short(e)).not.toMatch(/key123/);
   });
 
   it('verify_refusesBadTimeout', async () => {

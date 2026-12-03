@@ -81,9 +81,17 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 /** Per-request timeout and retries on the public endpoints, so a dead one cannot hold a run for minutes. */
 const REQUEST_TIMEOUT_MS = 8_000;
 
-const short = (e: unknown): string => {
+/** The first line of an error with every URL cut down to its origin: an endpoint's path may carry a key. */
+export const short = (e: unknown): string => {
   const o = e as { shortMessage?: string; message?: string } | undefined;
-  const m = (o?.shortMessage ?? o?.message ?? String(e)).split('\n')[0];
+  const first = (o?.shortMessage ?? o?.message ?? String(e)).split('\n')[0];
+  const m = first.replace(/https?:\/\/[^\s"')\]]+/gi, (u) => {
+    try {
+      return new URL(u).origin;
+    } catch {
+      return '<url>';
+    }
+  });
   return m.length > 160 ? `${m.slice(0, 157)}...` : m;
 };
 
@@ -274,7 +282,7 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
     }
     return p;
   };
-  const historyDenied = (e: unknown) => `the Lasna RPC does not serve historical state (${short(e)})`;
+  const historyDenied = (e: unknown) => `historical read failed: ${short(e)}`;
 
   const latest = filledBatches[0];
   const verifiedLinks = (c: Cleared) => [addressLink('lasna', rc), txLink('lasna', c.log.transactionHash ?? '0x')];
