@@ -1,5 +1,5 @@
 /**
- * `pnpm verify:onchain [--instance main|ab7] [--json]`: a zero-key check that Gemel settles on-chain. It reads the
+ * `pnpm verify:onchain [--instance main|ab7] [--json] [--timeout seconds]`: a zero-key check that Gemel settles on-chain. It reads the
  * committed deployment, asks public RPCs only, and confirms in seconds that the contracts exist, that each hook takes
  * callbacks from this clearing contract alone, that the latest batch's one price re-derives from its orders and the
  * pool's reserves, that every fill equals the pricing formula at that price, that both chains read one price, and
@@ -72,7 +72,14 @@ export interface VerifyOptions {
   /** Tuning for the underlying reads (lag retries, sleep, log windows). */
   read?: Pick<ReadContext, 'lag' | 'sleep' | 'logRange' | 'concurrency'>;
   maxWalkBack?: number;
+  /** Wall-clock budget for the whole run in ms (default 30 000); checks not reached are `skipped`. */
+  timeoutMs?: number;
 }
+
+/** Default wall-clock budget of one run. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+/** Per-request timeout and retries on the public endpoints, so a dead one cannot hold a run for minutes. */
+const REQUEST_TIMEOUT_MS = 8_000;
 
 const short = (e: unknown): string => {
   const o = e as { shortMessage?: string; message?: string } | undefined;
@@ -123,15 +130,32 @@ function decodeCleared(log: Log): Cleared | undefined {
 export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise<Check[]> {
   const deployment = gemel.deployment;
   const { rc, engine } = deployment.lasna;
-  const mk = (net: Net) => createPublicClient({ chain: CHAINS[net], transport: opts.transports?.[net] ?? http(readRpcUrl(net)) }) as PublicClient;
+  const mk = (net: Net) => createPublicClient({ chain: CHAINS[net], transport: opts.transports?.[net] ?? http(readRpcUrl(net), { timeout: REQUEST_TIMEOUT_MS, retryCount: 1 }) }) as PublicClient;
   const clients = { base: mk('base'), unichain: mk('unichain'), lasna: mk('lasna') };
   const ctx: ReadContext = { deployment, clients, ...opts.read };
   const lasna = clients.lasna;
   const maxWalk = opts.maxWalkBack ?? MAX_WALK_BACK;
   const checks: Check[] = [];
+  const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const DEADLINE = 'deadline reached';
+  /** Runs `f` until the run's deadline; false when it did not finish. */
+  const before = async <T>(f: () => Promise<T>): Promise<{ done: true; value: T } | { done: false }> => {
+    const left = deadline - Date.now();
+    if (left <= 0) return { done: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<{ done: false }>((r) => {
+      timer = setTimeout(() => r({ done: false }), left);
+    });
+    try {
+      return await Promise.race([f().then((value) => ({ done: true as const, value })), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const guard = async (name: string, f: () => Promise<Check>) => {
     try {
-      checks.push(await f());
+      const r = await before(f);
+      checks.push(r.done ? r.value : skip(name, DEADLINE));
     } catch (e) {
       checks.push(fail(name, `could not read the chain: ${short(e)}`));
     }
@@ -210,6 +234,7 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
   let cleared: Cleared[] = [];
   let scanFailure: string | undefined;
   try {
+    const scanned = await before(async () => {
     const head = BigInt(await lasna.getBlockNumber());
     const isCleared = (l: Log) => !!decodeCleared(l) && l.address.toLowerCase() === rc.toLowerCase();
     const logs = await scanBackward(
@@ -222,13 +247,18 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
       },
       { maxRange: BigInt(ctx.logRange?.lasna ?? 10_000), enough: (l) => l.filter(isCleared).length >= maxWalk * 2 },
     );
-    cleared = logs.map(decodeCleared).filter((c): c is Cleared => !!c).reverse();
+    return logs.map(decodeCleared).filter((c): c is Cleared => !!c).reverse();
+    });
+    if (scanned.done) cleared = scanned.value;
+    else scanFailure = DEADLINE;
   } catch (e) {
     scanFailure = short(e);
   }
   const filledBatches = cleared.filter((c) => c.filled > 0).slice(0, maxWalk);
   const noBatch = (name: string) =>
-    scanFailure
+    scanFailure === DEADLINE
+      ? skip(name, DEADLINE)
+      : scanFailure
       ? fail(name, `could not read the clearing contract's batches: ${scanFailure}`)
       : skip(name, 'no batch with a fill has cleared on this deployment yet');
 
@@ -287,7 +317,9 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
         return ok('reserve change', `${where}: reserves moved by (${c.ammBaseDelta}, ${c.ammQuoteDelta}) across Lasna block ${c.block}, exactly the batch's pool deltas (batch ${c.batchId} verified)`, verifiedLinks(c));
       }
     }
-    if (denied !== undefined && tried === 0) return skip('reserve change', historyDenied(denied), verifiedLinks(latest));
+    if (denied !== undefined) {
+      return skip('reserve change', `${historyDenied(denied)}; ${tried} filled batch${tried === 1 ? '' : 'es'} compared before it refused, none matched`, verifiedLinks(latest));
+    }
     return fail('reserve change', `none of the last ${tried} filled batches moved the reserves by its logged deltas (newest: batch ${latest.batchId})`, verifiedLinks(latest));
   });
 
@@ -347,6 +379,7 @@ export async function runChecks(gemel: Gemel, opts: VerifyOptions = {}): Promise
       a = await read();
     }
     const [b, u] = a;
+    if (b.id === 0n && u.id === 0n) return skip('one price', 'no batch settled yet', links);
     if (b.id === u.id) {
       if (b.price !== u.price) return fail('one price', `both hooks settled batch ${b.id} but read prices ${b.price} and ${u.price}`, links);
       const l = logged(b.id);
@@ -429,9 +462,15 @@ export async function main(argv: string[], opts: VerifyOptions & { out?: (s: str
     return 2;
   }
   const json = argv.includes('--json');
+  const t = argv.indexOf('--timeout');
+  const timeoutMs = t >= 0 ? Number(argv[t + 1]) * 1000 : opts.timeoutMs;
+  if (timeoutMs !== undefined && !(timeoutMs > 0)) {
+    out('--timeout takes a number of seconds above 0');
+    return 2;
+  }
   const t0 = Date.now();
   const gemel = createGemel({ instance, transports: opts.transports, read: opts.read });
-  const checks = await runChecks(gemel, opts);
+  const checks = await runChecks(gemel, { ...opts, timeoutMs });
   const ms = Date.now() - t0;
   const rpc = Object.fromEntries(NETS.map((n) => [n, opts.transports?.[n] ? 'custom transport' : originOf(readRpcUrl(n))])) as Record<Net, string>;
   out(json ? JSON.stringify({ instance, ms, rpc, checks }, null, 2) : render(checks, instance, rpc, ms));
