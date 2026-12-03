@@ -41,7 +41,20 @@ _not measured yet_
 <!-- /gemel:control-slice -->
 
 <!-- gemel:safety -->
-_not measured yet_
+Foundry: 257 of 257 tests pass across 17 suites (0 failed); 10000 fuzz runs per test, invariants 256 runs of depth 64.
+
+Live controls on the deployed pools, 10 transactions:
+
+| result | control | chains |
+|---|---|---|
+| ✓ | a resting limit order cannot be reclaimed before its reclaim time | Base |
+| ✓ | a resting limit that cannot be met is refunded with its input intact | Unichain |
+| ✓ | an exact-output swap is refused by the hook | Base and Unichain |
+| ✓ | a swap with no order data is refused by the hook | Base and Unichain |
+| ✓ | an order below the minimum size is refused by the hook | Base and Unichain |
+| ✓ | an order whose payout address is the USDC token itself is refused | Base and Unichain |
+
+Order scoreboard: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. Counts every order since deployment on both hooks (not only the controls). 2 of 311 orders are neither filled, refunded nor reclaimed: 2 of them were resting limit orders (0 open) at the time of this read, and a resting limit is refunded by the next clearing after its deadline, so it stays in this gap until another order arrives.
 <!-- /gemel:safety -->
 
 A block that reads _not measured yet_ has no committed result behind it, and no claim rests on it.

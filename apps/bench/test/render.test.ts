@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LatencyResult, OmniAbResult, RealGapResult, ReplayResult } from '@gemel/sdk';
+import { LatencyResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
 import { BLOCKS, NOT_MEASURED, latencyTableOf, maxGapTradeChainOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
 import { checkRefs, extractProof, proofCheck, type Chain } from '../src/render/check-links.ts';
@@ -68,12 +68,12 @@ describe('render', () => {
   });
 
   it('render_missingResult_rendersNotMeasured, and strict fails without writing', async () => {
-    const root = workdir({ 'README.md': marked('safety') });
+    const root = workdir({ 'README.md': marked('control-slice') });
     const out = await render({ strict: false, root });
-    expect(out.missing).toEqual(['safety']);
+    expect(out.missing).toEqual(['control-slice']);
     expect(readFileSync(join(root, 'README.md'), 'utf8')).toContain(NOT_MEASURED);
-    const root2 = workdir({ 'README.md': marked('safety') });
-    await expect(render({ strict: true, root: root2 })).rejects.toThrow(/not measured yet: safety/);
+    const root2 = workdir({ 'README.md': marked('control-slice') });
+    await expect(render({ strict: true, root: root2 })).rejects.toThrow(/not measured yet: control-slice/);
     expect(readFileSync(join(root2, 'README.md'), 'utf8')).toContain('old');
   });
 
@@ -298,5 +298,87 @@ describe('proof:check', () => {
       console.error = orig;
     }
     expect(errors.join(' ')).toMatch(/no transaction links/);
+  });
+});
+
+describe('safety, moves and LP blocks', () => {
+  const read = (n: string) => JSON.parse(readFileSync(join(REPO_ROOT, `results/${n}.json`), 'utf8'));
+  const safetyR = SafetyResult.parse(read('safety'));
+  const movesR = MovesResult.parse(read('moves'));
+  const full = (over: Partial<Ctx['results']> = {}) => ctx({ safety: safetyR, moves: movesR, ...over });
+
+  it('safety: forge numbers and one tick per control group, all from the file', () => {
+    const out = BLOCKS.safety(full())!;
+    const f = safetyR.forge;
+    expect(out).toContain(`${f.passed} of ${f.tests} tests pass across ${f.suites} suites`);
+    expect(out).toContain(`${f.fuzzRuns} fuzz runs`);
+    const names = new Set(safetyR.live.map((c) => c.name));
+    expect(out.split('\n').filter((r) => r.startsWith('| ✓ |'))).toHaveLength(names.size);
+    expect(BLOCKS.safety(ctx())).toBeNull();
+  });
+
+  it('safety: a failed or skipped control is not ticked', () => {
+    const s = structuredClone(safetyR);
+    s.live[0].ok = false;
+    expect(BLOCKS.safety(full({ safety: s }))).toContain('| ✗ |');
+  });
+
+  it('proofNegatives: status 0 only on reverting txs, refund control shows placement, refund settle and batch', () => {
+    const out = BLOCKS['proof-negatives'](full())!;
+    const rows = out.split('\n').slice(2);
+    expect(rows).toHaveLength(safetyR.live.length);
+    safetyR.live.forEach((c, i) => {
+      expect(rows[i].includes('<!-- status 0 -->')).toBe(c.expect === 'revert');
+      if (c.expect === 'revert') expect(rows[i]).toContain(`\`${c.error}\``);
+      if (c.expect === 'refund') {
+        expect(rows[i]).toContain(c.refund!.settleTx.slice(0, 10));
+        expect(rows[i]).toContain(`batch ${c.refund!.batchId}`);
+      }
+    });
+    expect(out).toMatch(/https:\/\/sepolia\.uniscan\.xyz\/tx\/0x[0-9a-f]{64}/);
+  });
+
+  it('proofNegatives: the markers are what proof:check reads', () => {
+    const { txs } = extractProof(BLOCKS['proof-negatives'](full())!);
+    const reverts = safetyR.live.filter((c) => c.expect === 'revert').length;
+    expect(txs.filter((t) => t.expect === 0)).toHaveLength(reverts);
+    expect(txs.filter((t) => t.expect === 1)).toHaveLength(safetyR.live.length - reverts + 1);
+  });
+
+  it('proofMoves: burn to landing is the headline, trigger to landing is labelled an upper bound', () => {
+    const out = BLOCKS['proof-moves'](full())!;
+    const rows = out.split('\n').slice(2, 2 + movesR.moves.length);
+    expect(out).toContain('burn to landing | trigger to landing (upper bound)');
+    movesR.moves.forEach((m, i) => {
+      expect(rows[i]).toContain(sec(m.burnToLandMs!));
+      expect(rows[i]).toContain(sec(m.triggerToLandMs!));
+      expect(rows[i]).toContain(m.outTx!.slice(0, 10));
+      expect(rows[i]).toContain(m.lasnaPlanTx.slice(0, 10));
+      expect(rows[i]).toContain(m.inTx!.slice(0, 10));
+      expect(rows[i].includes('USDC |') && m.feeUsdc !== undefined).toBe(m.kind === 'USDC');
+    });
+    expect(out).not.toMatch(/burnToLandMs|triggerToLandMs|triggerBatchId/);
+  });
+
+  it('archMovesFootnotes: one footnote per move with its three transactions', () => {
+    const out = BLOCKS['arch-moves-footnotes'](full())!;
+    expect(out.split('\n')).toHaveLength(movesR.moves.length);
+    for (const m of movesR.moves) for (const h of [m.outTx!, m.lasnaPlanTx, m.inTx!]) expect(out).toContain(h);
+    expect(BLOCKS['arch-moves-footnotes'](ctx())).toBeNull();
+  });
+
+  it('proofLp: not measured until the file exists, then one row per step', () => {
+    expect(BLOCKS['proof-lp'](ctx())).toBeNull();
+    const h = (n: number) => `0x${n.toString(16).padStart(64, '0')}` as `0x${string}`;
+    const lp = {
+      schema: 'gemel.lp/1', generatedAt: 'x', gitSha: 'y',
+      deposit: { chain: 'base', tx: h(1), ms: null }, maturity: { chain: 'lasna', tx: h(2), ms: 2400 },
+      request: { chain: 'base', tx: h(3) }, valuation: { chain: 'lasna', tx: h(4), ms: 1000 },
+      payout: [{ chain: 'base', tx: h(5), ms: 3000 }, { chain: 'unichain', tx: h(6) }],
+    } as unknown as NonNullable<Ctx['results']['lp']>;
+    const out = BLOCKS['proof-lp'](ctx({ lp }))!;
+    expect(out.split('\n')).toHaveLength(2 + 6);
+    expect(out).toContain('https://lasna.reactscan.net/tx/' + h(4));
+    expect(out).toContain('2.40 s');
   });
 });

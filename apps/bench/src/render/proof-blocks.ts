@@ -1,0 +1,127 @@
+// Blocks drawn from the safety, moves and LP results. Every cell comes from the file; the labels are the file's own.
+import { explorerTx, type ChainKey, type Hex, type MoveRecord, type SafetyControl } from '@gemel/sdk';
+import { sec } from '../latency/render.ts';
+import type { Block } from './blocks.ts';
+import type { LpView } from './inputs.ts';
+
+type Net = ChainKey | 'lasna';
+const NAME: Record<Net, string> = { base: 'Base', unichain: 'Unichain', lasna: 'Lasna' };
+const short = (h: string) => `${h.slice(0, 10)}…`;
+const txLink = (net: Net, h: Hex | undefined): string => (h ? `[${short(h)}](${explorerTx(net, h)})` : '–');
+const REVERTED = ' <!-- status 0 -->';
+
+/** Raw units to a decimal string: wei at 18 places, USDC at 6, trimmed to 6 decimals. */
+const units = (raw: string, places: number): string => {
+  const v = BigInt(raw);
+  const base = 10n ** BigInt(places);
+  const frac = (v % base).toString().padStart(places, '0').slice(0, 6).replace(/0+$/, '');
+  return `${v / base}${frac ? `.${frac}` : ''}`;
+};
+const amountOf = (m: MoveRecord): string => (m.kind === 'gETH' ? `${units(m.amount, 18)} gETH` : `${units(m.amount, 6)} USDC`);
+
+const MARK = (ok: boolean, skipped?: boolean): string => (skipped ? 'skipped' : ok ? '✓' : '✗');
+const labelOf = (c: SafetyControl): string => c.label ?? c.name;
+
+export const safety: Block = ({ results: { safety: s } }) => {
+  if (!s) return null;
+  const f = s.forge;
+  const sb = s.scoreboard;
+  const groups = new Map<string, SafetyControl[]>();
+  for (const c of s.live) groups.set(c.name, [...(groups.get(c.name) ?? []), c]);
+  const rows = [...groups.values()].map((cs) => {
+    const ok = cs.every((c) => c.ok && !c.skipped);
+    const chains = cs.map((c) => NAME[c.chain]).join(' and ');
+    return `| ${MARK(ok)} | ${labelOf(cs[0])} | ${chains} |`;
+  });
+  return [
+    `Foundry: ${f.passed} of ${f.tests} tests pass across ${f.suites} suites (${f.failed} failed); ${f.fuzzRuns} fuzz runs per test, invariants ${f.invariantRuns} runs of depth ${f.invariantDepth}.`,
+    '',
+    `Live controls on the deployed pools, ${s.live.length} transactions:`,
+    '',
+    '| result | control | chains |',
+    '|---|---|---|',
+    ...rows,
+    '',
+    `Order scoreboard: ${sb.orders} placed, ${sb.filled} filled, ${sb.refunded} refunded, ${sb.reclaimed} reclaimed, ${sb.skipped} skipped; ${sb.stuckOrders} stuck orders, ${sb.stuckCallbacks} stuck callbacks, ${sb.clearFailed} failed clearings, over ${sb.batches} batches. ${s.scoreboardNote}`,
+  ].join('\n');
+};
+
+/** One row per live control: label, chain, transaction, and what was observed. Reverts carry the status marker proof:check reads. */
+export const proofNegatives: Block = ({ results: { safety: s } }) => {
+  if (!s) return null;
+  const rows = s.live.map((c) => {
+    const chain = NAME[c.chain];
+    const label = labelOf(c);
+    if (c.expect === 'revert') {
+      const tx = c.txHash ? `${txLink(c.chain, c.txHash)}${REVERTED}` : '–';
+      const seen = c.skipped ? `skipped: ${c.observed}` : c.error ? `\`${c.error}\`${c.ok ? '' : ` (not seen: ${c.observed})`}` : c.observed;
+      return `| ${label} | ${chain} | ${tx} | ${seen} |`;
+    }
+    const r = c.refund;
+    const refund = r
+      ? `order placed in the transaction shown, refunded in ${txLink(c.chain, r.settleTx)}${r.batchId ? ` (batch ${r.batchId})` : ''}`
+      : c.observed;
+    return `| ${label} | ${chain} | ${c.txHash ? txLink(c.chain, c.txHash) : '–'} | ${c.ok ? 'refunded in full: ' : 'not refunded: '}${refund} |`;
+  });
+  return ['| control | chain | transaction | observed |', '|---|---|---|---|', ...rows].join('\n');
+};
+
+/** The result's own definitions, with its field names spoken as the column names. */
+const plain = (t: string): string =>
+  t
+    .replace(/triggerBatchId/g, 'the triggering batch')
+    .replace(/triggerToLandMs/g, 'trigger to landing')
+    .replace(/burnToLandMs/g, 'burn to landing')
+    .replace(/\(resolutionMs\)/g, '(its block-time resolution)');
+
+const route = (m: MoveRecord): string => `${NAME[m.from]} → ${NAME[m.to]}`;
+const kindOf = (m: MoveRecord): string => (m.kind === 'gETH' ? 'gETH teleport' : 'USDC over CCTP v2');
+
+/** burnToLandMs is the headline; triggerToLandMs counts from the triggering settlement and is only an upper bound. */
+export const proofMoves: Block = ({ results: { moves: m } }) => {
+  if (!m) return null;
+  if (!m.moves.length) return m.notes.join(' ') || null;
+  const rows = m.moves.map((x) => {
+    const ms = (v: number | undefined) => (v === undefined ? '–' : sec(v));
+    const fee = x.feeUsdc ? `${units(x.feeUsdc, 6)} USDC` : '–';
+    const status = x.status === 'in' ? '' : ` (${x.status})`;
+    return `| ${kindOf(x)}${status} | ${route(x)} | ${amountOf(x)} | ${txLink(x.from, x.outTx)} | ${txLink('lasna', x.lasnaPlanTx)} | ${txLink(x.to, x.inTx)} | ${ms(x.burnToLandMs)} | ${ms(x.triggerToLandMs)} | ${fee} |`;
+  });
+  return [
+    '| move | direction | amount | burn tx | Lasna plan tx | landing tx | burn to landing | trigger to landing (upper bound) | CCTP fee |',
+    '|---|---|---|---|---|---|---|---|---|',
+    ...rows,
+    '',
+    plain(m.triggerDefinition),
+    '',
+    plain(m.notes.find((n) => n.startsWith('burnToLandMs')) ?? ''),
+  ]
+    .join('\n')
+    .trimEnd();
+};
+
+/** Footnotes under the architecture paths: the live moves of the current deployment, with their transactions. */
+export const archMovesFootnotes: Block = ({ results: { moves: m } }) => {
+  if (!m || !m.moves.length) return null;
+  const lines = m.moves.map((x, i) => {
+    const out = x.kind === 'gETH' ? '`teleportOut`' : 'CCTP burn';
+    const inn = x.kind === 'gETH' ? '`teleportIn`' : 'forwarded mint';
+    return `${i + 1}. ${kindOf(x)}, ${route(x)}, ${amountOf(x)}: planned on Lasna ${txLink('lasna', x.lasnaPlanTx)}, ${out} on ${NAME[x.from]} ${txLink(x.from, x.outTx)}, ${inn} on ${NAME[x.to]} ${txLink(x.to, x.inTx)}; ${x.burnToLandMs === undefined ? 'landing time not recorded' : `${sec(x.burnToLandMs)} from burn to landing`}.`;
+  });
+  return lines.join('\n');
+};
+
+/** One LP round trip: deposit, maturity, withdraw request, valuation, payout. */
+export const proofLp: Block = ({ results: { lp } }) => {
+  if (!lp) return null;
+  const payout = Array.isArray(lp.payout) ? lp.payout : [lp.payout];
+  const steps: [string, LpView['deposit']][] = [
+    ['deposit', lp.deposit],
+    ['shares minted at maturity', lp.maturity],
+    ['withdraw request', lp.request],
+    ['valued on Lasna', lp.valuation],
+    ...payout.map((p, i): [string, LpView['deposit']] => [payout.length > 1 ? `payout ${i + 1}` : 'payout', p]),
+  ];
+  const rows = steps.map(([label, st]) => `| ${label} | ${NAME[st.chain]} | ${txLink(st.chain, st.tx)} | ${st.ms == null ? '–' : sec(st.ms)} |`);
+  return ['| step | chain | transaction | after the step before |', '|---|---|---|---|', ...rows].join('\n');
+};

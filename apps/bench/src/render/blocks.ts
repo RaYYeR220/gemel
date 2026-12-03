@@ -6,6 +6,7 @@ import { explorerAddress, type ChainKey, type LatencyPath, type LatencyResult, t
 import { LABEL, chainOf, link, sec } from '../latency/render.ts';
 import { PATHS, percentile } from '../latency/summary.ts';
 import { type Results, RESULT_FILES } from './inputs.ts';
+import { archMovesFootnotes, proofLp, proofMoves, proofNegatives, safety } from './proof-blocks.ts';
 
 export const NOT_MEASURED = '_not measured yet_';
 
@@ -159,7 +160,7 @@ const omniAb: Block = ({ results: { omniAb: o } }) => {
 
 /** Present-but-unrendered results: named, with their provenance, until their own renderer lands. */
 const pending =
-  (key: 'controlSlice' | 'safety' | 'moves'): Block =>
+  (key: 'controlSlice'): Block =>
   ({ results }) => {
     const r = results[key];
     return r ? `Measured: \`${RESULT_FILES[key]}\` (generated ${r.generatedAt}, code ${r.gitSha.slice(0, 7)}).` : null;
@@ -225,10 +226,12 @@ export const BLOCKS: Record<string, Block> = {
   'replay-table': replayTable,
   'control-slice': pending('controlSlice'),
   'omni-ab': omniAb,
-  safety: pending('safety'),
+  safety,
   scoreboard,
   'proof-addresses': proofAddresses,
   'proof-loops': proofLoops,
-  'proof-negatives': pending('safety'),
-  'proof-moves': pending('moves'),
+  'proof-negatives': proofNegatives,
+  'proof-moves': proofMoves,
+  'proof-lp': proofLp,
+  'arch-moves-footnotes': archMovesFootnotes,
 };

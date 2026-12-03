@@ -84,7 +84,14 @@ Every other order of the run, with its four transactions and block numbers, is i
 Moves the clearing contract made on the live deployment, burn to landing:
 
 <!-- gemel:proof-moves -->
-_not measured yet_
+| move | direction | amount | burn tx | Lasna plan tx | landing tx | burn to landing | trigger to landing (upper bound) | CCTP fee |
+|---|---|---|---|---|---|---|---|---|
+| gETH teleport | Base → Unichain | 0.004988 gETH | [0x9a3bff53…](https://sepolia.basescan.org/tx/0x9a3bff53bfeb54b4699eae43091f5237d6ffc0d049bacd39166ca7e699f36d2d) | [0xb4f72c44…](https://lasna.reactscan.net/tx/0xb4f72c44b45ff724f80381934fdb5690b68bebb256ce25279d4c18cc35e71be8) | [0xef2c5822…](https://sepolia.uniscan.xyz/tx/0xef2c58220151f5efe6155d1b5ffdc36f659b83b7198ac1151c003a1c4e13642a) | 6.60 s | 7.00 s | – |
+| USDC over CCTP v2 | Unichain → Base | 8.579986 USDC | [0x722fdfef…](https://sepolia.uniscan.xyz/tx/0x722fdfef70781758f82339b211d78d61739e5707288cb615a2ce7329e6b4aa81) | [0x35211739…](https://lasna.reactscan.net/tx/0x35211739af4aa7ee8d6cf9fb53c02cf1d88de0d4bf40153c43f9567b2bdcfb3d) | [0x9f9de8c3…](https://sepolia.basescan.org/tx/0x9f9de8c347b39dd4c44a2d5c5078a087ff086a48125a4aa3a5b3483b86056451) | 8.00 s | 10.80 s | 0.071715 USDC |
+
+the triggering batch is the latest batch with an order on the receiving chain cleared before the move was planned; trigger to landing counts from that batch's settlement on the receiving chain, so it is an upper bound on trigger to landing (the crossing may have come in an earlier batch). burn to landing is the directly observed figure.
+
+burn to landing spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (its block-time resolution) and any clock offset between the chains.
 <!-- /gemel:proof-moves -->
 
 Both lanes also ran live on an earlier deployment (commit `84f8cb3`, recorded in `contracts/deployments/spike.md`):
@@ -121,12 +128,29 @@ A full exit, on the previous deployment (commit `da17bb1`), before the current o
 | paid on Unichain | [0xa382fadc…](https://sepolia.uniscan.xyz/tx/0xa382fadcfc1c65f0b3d9205e7e00757b9f0e69f39e39cad23f1a25cbca33ea5e) |
 | paid on Base | [0xbe25a169…](https://sepolia.basescan.org/tx/0xbe25a1699c0def57f871f6c53a9cbc7d73d05d552b1ba8ada173a13199976dd1) |
 
+A full round trip on the current deployment: deposit, shares at maturity, withdraw request, valuation on Lasna, payout.
+
+<!-- gemel:proof-lp -->
+_not measured yet_
+<!-- /gemel:proof-lp -->
+
 ## Negative controls
 
 Transactions that must fail or be refunded, and are:
 
 <!-- gemel:proof-negatives -->
-_not measured yet_
+| control | chain | transaction | observed |
+|---|---|---|---|
+| a resting limit order cannot be reclaimed before its reclaim time | Base | [0x0de04321…](https://sepolia.basescan.org/tx/0x0de0432115048eb5767827f6c2d8e32a08e9d389c9e6f106e7b7b4f8df32a7ec) <!-- status 0 --> | `TooEarly` |
+| a resting limit that cannot be met is refunded with its input intact | Unichain | [0x893a881d…](https://sepolia.uniscan.xyz/tx/0x893a881d080bd46d759401a676bdb740859e7cb6c2033ba357a7b35ce32bf699) | refunded in full: order placed in the transaction shown, refunded in [0x2e36217d…](https://sepolia.uniscan.xyz/tx/0x2e36217d46f07b20719e405fd688d76e4a4d3548ebc01ac1c3b90517f736d293) (batch 188) |
+| an exact-output swap is refused by the hook | Base | [0x575f9bca…](https://sepolia.basescan.org/tx/0x575f9bcaaf73353b586b5b8484c3c4f809e1cf119e92e7a68117ff857836e8ad) <!-- status 0 --> | `ExactOutputNotSupported` |
+| a swap with no order data is refused by the hook | Base | [0x0ec923d4…](https://sepolia.basescan.org/tx/0x0ec923d4ceaf00a8db1ce62a8bc5f49f391d3071be67f167574deae25c8854ab) <!-- status 0 --> | `MissingHookData` |
+| an exact-output swap is refused by the hook | Unichain | [0x2c00de05…](https://sepolia.uniscan.xyz/tx/0x2c00de059c2cbddf56196d31c61d183afb8174f2960866b5f361f140cbd4dba3) <!-- status 0 --> | `ExactOutputNotSupported` |
+| a swap with no order data is refused by the hook | Unichain | [0x3c59c06a…](https://sepolia.uniscan.xyz/tx/0x3c59c06a2bf46c244c68ef802007d8d2dfa8d15a34d46c5535e3cc0d01b0fa9a) <!-- status 0 --> | `MissingHookData` |
+| an order below the minimum size is refused by the hook | Base | [0xefb31cdb…](https://sepolia.basescan.org/tx/0xefb31cdbbe1197182f546f8ab7dcff167196fe2249508cf37be98c5dbefa9730) <!-- status 0 --> | `OrderTooSmall` |
+| an order whose payout address is the USDC token itself is refused | Base | [0x57ef31e7…](https://sepolia.basescan.org/tx/0x57ef31e7317fef4b5074004236d1df6394f1822d4073af2a610a7065df3a6fce) <!-- status 0 --> | `UnpayableRecipient` |
+| an order below the minimum size is refused by the hook | Unichain | [0x0a907962…](https://sepolia.uniscan.xyz/tx/0x0a907962b750764c68b13950bacf87f9f60058c5a4d1c5266de53fc5488e5536) <!-- status 0 --> | `OrderTooSmall` |
+| an order whose payout address is the USDC token itself is refused | Unichain | [0xb29079cd…](https://sepolia.uniscan.xyz/tx/0xb29079cdbb8b7d3d05edbeb2b2700b3c0c7a3c895a54ffcd248fa66a9b5dbbd7) <!-- status 0 --> | `UnpayableRecipient` |
 <!-- /gemel:proof-negatives -->
 
 Every refusal also has a test in the Foundry suite. The review findings behind them are in [docs/security.md](docs/security.md).
