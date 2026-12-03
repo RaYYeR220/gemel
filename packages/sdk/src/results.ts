@@ -918,5 +918,7 @@ export const ReplayResult = z.object({
   controlWins: z.array(ReplayControlWin),
   claims: z.record(z.string()),
   definitions: z.record(z.string()),
+  /** Disclosures about what the replay left out (absent from files written before it was added). */
+  notes: z.array(z.string()).min(1).optional(),
 });
 export type ReplayResult = z.infer<typeof ReplayResult>;

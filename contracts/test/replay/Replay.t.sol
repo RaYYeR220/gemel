@@ -246,36 +246,19 @@ contract ReplayTest is ControlMarket {
         }
     }
 
-    /// @dev Gemel's pool, half on each chain, funded with `deal` (the replay's depth is past gETH's capped seed
-    ///      mint); then blocks run until the deposits mature into shares. One curve prices both chains, so how its
-    ///      custody is split does not move its price.
+    /// @dev Gemel's pool, half on each chain, seeded through the owner's capped gETH mint (the deepest level needs
+    ///      about 411 gETH a chain plus the tape's sells, inside the 1,000 cap); then blocks run until the deposits
+    ///      mature into shares. One curve prices both chains, so how its custody is split does not move its price.
     function _seedGemel(uint256 base, uint256 quote) internal {
         gemelSeedBase = base;
         gemelSeedQuote = quote;
         // casting to 'uint128' is safe because the replay's reserves are far below 2^128
         // forge-lint: disable-next-line(unsafe-typecast)
         (uint128 b, uint128 q) = (uint128(base / 2), uint128(quote / 2));
-        _dealDeposit(0, lp, b, q);
-        _dealDeposit(1, lp, b, q);
+        _deposit(0, lp, b, q);
+        _deposit(1, lp, b, q);
         _pump();
         require(rc.totalShares() > 0, "deposits never matured");
-    }
-
-    /// @dev `_deposit`, with the gETH dealt instead of minted. It is counted with the faucet's, as gETH made outside
-    ///      the owner's seed mint, so the supply checks still add up.
-    function _dealDeposit(uint8 c, address who, uint128 baseAmount, uint128 quoteAmount) internal {
-        _collect();
-        GemelChain memory chain = ch[c];
-        deal(address(chain.gEth), who, baseAmount, true);
-        gEthFaucet += baseAmount;
-        usdcFunded += quoteAmount;
-        chain.usdc.mint(who, quoteAmount);
-        vm.startPrank(who);
-        chain.gEth.approve(address(chain.hook), type(uint256).max);
-        chain.usdc.approve(address(chain.hook), type(uint256).max);
-        chain.hook.deposit(baseAmount, quoteAmount);
-        vm.stopPrank();
-        _collect();
     }
 
     /// @dev The order as a Gemel market order (fresh trader and recipient, no limit, no deadline) and as the same

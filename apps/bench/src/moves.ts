@@ -243,7 +243,7 @@ function patchResult(): number {
   r.units = UNITS;
   r.notes = [...r.notes.filter((n: string) => !CAVEATS.includes(n)), ...CAVEATS];
   r.inputs.gitShaMeaning = 'code version that wrote this file';
-  r.inputs.patchedFrom = 'the recorded run; no orders were sent';
+  r.inputs.regeneratedFrom = 'rewritten from the recorded run; no transactions sent';
   r.gitSha = gitSha();
   writeFileSync(path, JSON.stringify(MovesResult.parse(r), null, 2) + '\n');
   console.log('results/moves.json patched');

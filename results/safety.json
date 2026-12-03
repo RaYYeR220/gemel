@@ -25,7 +25,7 @@
       "unichainSend": "https://sepolia.unichain.org"
     },
     "script": "apps/bench/src/safety.ts",
-    "patchedFrom": "the recorded controls; no transactions were sent"
+    "regeneratedFrom": "rewritten from the recorded run; no transactions sent"
   },
   "forge": {
     "suites": 17,

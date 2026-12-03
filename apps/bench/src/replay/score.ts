@@ -17,7 +17,7 @@ import {
   type ReplayScenario,
   type ReplaySplit,
 } from '@gemel/sdk';
-import { priceIndex, repoRoot, sha256, type PriceRow } from './prepare.ts';
+import { MIN_BUY_IN, MIN_SELL_IN, priceIndex, repoRoot, sha256, type PriceRow } from './prepare.ts';
 
 /**
  * Scores the replay ledgers. Prices are USD per ETH as floats; every amount comes in as a raw integer string.
@@ -494,6 +494,7 @@ export function score(s: ScoreInput): ReplayResult {
     controlWins: wins,
     claims: claims(s, rows, h, latency, wins),
     definitions: definitions(head.scaleDiv),
+    notes: notes(head.orders.length, s.dropped ?? { n: 0, volumeShare: 0 }, head.scaleDiv),
   });
 }
 
@@ -605,6 +606,20 @@ function claims(
     `(mean ${latency.mean.toFixed(3)}, max ${latency.max}); a plain pool fills in the same block. This is replay-clock ` +
     `latency, not live latency.`;
   return { traderCost, lp, gap, arbitrage, latency: lat };
+}
+
+/** What the replay left out, in words. */
+export function notes(replayed: number, dropped: { n: number; volumeShare: number }, scaleDiv: number): string[] {
+  const total = replayed + dropped.n;
+  const minBuy = Number(MIN_BUY_IN) / 1e6;
+  const minSell = Number(MIN_SELL_IN) / 1e18;
+  return [
+    `${dropped.n.toLocaleString('en-US')} of the tape's ${total.toLocaleString('en-US')} swaps ` +
+      `(${total ? ((dropped.n / total) * 100).toFixed(1) : '0.0'}% by count) fell below the hook's minimum order once ` +
+      `scaled down ${scaleDiv}x (${minBuy} USDC in for a buy, ${minSell} gETH in for a sell) and were left out of the ` +
+      `replay; they carried ${(dropped.volumeShare * 100).toFixed(3)}% of the tape's volume (USD at the reference price). ` +
+      `The other ${replayed.toLocaleString('en-US')} swaps were replayed through Gemel and every control.`,
+  ];
 }
 
 function definitions(scaleDiv: number): Record<string, string> {
