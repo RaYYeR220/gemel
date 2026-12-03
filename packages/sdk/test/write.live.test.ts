@@ -40,7 +40,7 @@ describe.skipIf(!live)('live write path', () => {
       const approvals = await writer.ensureApprovals(chain);
       const next = await read.readContract({ address: c.hook, abi: gemelHookAbi, functionName: 'nextOrderId' });
 
-      const placed = await writer.swap({ chain, side: 'buy', amountIn: 100_000n });
+      const placed = await writer.swap({ chain, side: 'buy', amountIn: 100_000n, slippageBps: 50 });
       expect(placed.orderId > next - 1n).toBe(true);
       expect(placed.resolutionMs).toBe(chain === 'base' ? 200 : 1000);
       const receipt = await read.waitForTransactionReceipt({ hash: placed.txHash });

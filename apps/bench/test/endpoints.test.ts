@@ -14,10 +14,15 @@ describe('swap route endpoints', () => {
     const rec = endpointRecord('base', env);
     expect(rec).toEqual({ read: 'https://base.example.com', send: 'https://send.example.com', custom: true });
     expect(JSON.stringify(rec)).not.toMatch(/SECRET|user|pw|apikey/);
+    // The read override never redirects sends: those have their own variable.
     expect(endpointRecord('unichain', { GEMEL_RPC_UNICHAIN: 'https://uni.example.com/SECRET' })).toEqual({
       read: 'https://uni.example.com',
-      send: 'https://uni.example.com',
+      send: 'https://sepolia.unichain.org',
       custom: true,
+    });
+    expect(endpoints('unichain', { GEMEL_RPC_UNICHAIN_SEND: 'https://uni-send.example.com/SECRET' })).toEqual({
+      read: 'https://sepolia.unichain.org',
+      send: 'https://uni-send.example.com/SECRET',
     });
   });
 

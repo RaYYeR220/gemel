@@ -11,9 +11,10 @@ import {
   type Transport,
   type WalletClient,
 } from 'viem';
-import { erc20Abi } from '../abi/index.ts';
-import { CHAINS, sendRpcUrl } from '../chains.ts';
+import { erc20Abi, gemelClearingAbi } from '../abi/index.ts';
+import { CHAINS, readRpcUrl, sendRpcUrl } from '../chains.ts';
 import { loadDeployment } from '../deployments.ts';
+import { DEFAULT_SLIPPAGE_BPS, minOutFromQuote, quoteFromState } from '../quote.ts';
 import type { ChainKey, SwapRoute } from '../results.ts';
 import type { Deployment } from '../types.ts';
 import { approvalsNeeded } from './approvals.ts';
@@ -29,6 +30,7 @@ import {
   validateSwap,
   type PlacedOrder,
   type RawBlockTime,
+  type ResolvedSwap,
   type SwapParams,
 } from './swap.ts';
 
@@ -52,6 +54,8 @@ export interface WriterOptions {
   deployment?: Deployment;
   /** Per chain: reads default to the chain's read RPC, sends to `sendRpcUrl(chain)`. */
   transports?: Partial<Record<ChainKey, { read?: Transport; send?: Transport }>>;
+  /** Reads the clearing contract's reserves on Reactive, to derive a swap's minimum fill from a quote. */
+  lasna?: Transport;
   route?: Partial<Record<ChainKey, SwapRoute>>;
   /** Clock in ms. */
   now?: () => number;
@@ -59,8 +63,13 @@ export interface WriterOptions {
 
 export interface GemelWriter {
   address: Address;
-  /** Signs a swap at `nonce` without sending it. Size and deadline are checked before any RPC call. */
+  /**
+   * Signs a swap at `nonce` without sending it. Size and deadline are checked before any RPC call. A swap with no
+   * `minOut` gets one from a fresh quote less `slippageBps` (default 50); `minOut: 0n` opts out of any protection.
+   */
   signSwap(p: SwapParams, nonce: number): Promise<Hex>;
+  /** `p` with its minimum fill decided: as given, or from a quote at the clearing contract's current reserves. */
+  resolveMinOut(p: SwapParams): Promise<ResolvedSwap>;
   /** Sends a signed swap and waits for the hook to take it. */
   sendSigned(chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder>;
   swap(p: SwapParams): Promise<PlacedOrder>;
@@ -141,10 +150,22 @@ export function createWriter(opts: WriterOptions): GemelWriter {
     }
   };
 
+  let lasnaClient: PublicClient | undefined;
+  const lasna = () =>
+    (lasnaClient ??= createPublicClient({ chain: CHAINS.lasna, transport: opts.lasna ?? http(readRpcUrl('lasna')) }) as PublicClient);
+
+  const resolveMinOut = async (p: SwapParams): Promise<ResolvedSwap> => {
+    if (p.minOut !== undefined) return { ...p, minOut: p.minOut };
+    const [base, quote] = await lasna().readContract({ address: dep().lasna.rc, abi: gemelClearingAbi, functionName: 'reserves' });
+    const q = quoteFromState({ base, quote }, p);
+    return { ...p, minOut: minOutFromQuote(q, p.slippageBps ?? DEFAULT_SLIPPAGE_BPS) };
+  };
+
   const signSwap = async (p: SwapParams, nonce: number): Promise<Hex> => {
+    validateSwap(p, nowSec());
+    const resolved = await resolveMinOut(p);
     const t = nowSec();
-    validateSwap(p, t);
-    const call = swapCall(p, { deployment: dep(), trader: account.address, route: routeOf(p.chain), routerDeadline: t + ROUTER_TTL_SEC });
+    const call = swapCall(resolved, { deployment: dep(), trader: account.address, route: routeOf(p.chain), routerDeadline: t + ROUTER_TTL_SEC });
     const { send } = clients(p.chain);
     const [block, tip] = await Promise.all([send.getBlock({ blockTag: 'latest' }), send.estimateMaxPriorityFeePerGas()]);
     // Twice the base fee keeps a pre-signed swap valid through a few blocks of fee rises.
@@ -185,6 +206,7 @@ export function createWriter(opts: WriterOptions): GemelWriter {
   return {
     address: account.address,
     signSwap,
+    resolveMinOut,
     sendSigned,
 
     async swap(p) {

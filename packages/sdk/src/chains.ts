@@ -3,9 +3,12 @@ import type { ChainKey } from './results.ts';
 
 const env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {};
 
-/** Every RPC can be overridden with GEMEL_RPC_<NAME>. */
+/**
+ * Every RPC can be overridden with GEMEL_RPC_<NAME>. `GEMEL_RPC_BASE` and `GEMEL_RPC_UNICHAIN` are the read endpoints
+ * (logs, views, receipts); `GEMEL_RPC_BASE_SEND` and `GEMEL_RPC_UNICHAIN_SEND` are where transactions go.
+ */
 export const rpcUrl = (
-  name: 'BASE' | 'BASE_SEND' | 'UNICHAIN' | 'LASNA' | 'BASE_MAINNET' | 'UNICHAIN_MAINNET',
+  name: 'BASE' | 'BASE_SEND' | 'UNICHAIN' | 'UNICHAIN_SEND' | 'LASNA' | 'BASE_MAINNET' | 'UNICHAIN_MAINNET',
   fallback: string,
 ): string => env[`GEMEL_RPC_${name}`] || fallback;
 
@@ -13,6 +16,7 @@ export const RPC_DEFAULTS = {
   base: 'https://base-sepolia-rpc.publicnode.com',
   baseSend: 'https://sepolia.base.org',
   unichain: 'https://sepolia.unichain.org',
+  unichainSend: 'https://sepolia.unichain.org',
   lasna: 'https://lasna-rpc.rnk.dev/',
   baseMainnet: 'https://base-rpc.publicnode.com',
   unichainMainnet: 'https://mainnet.unichain.org',
@@ -20,10 +24,18 @@ export const RPC_DEFAULTS = {
 
 /**
  * Where transactions go: Base Sepolia's own endpoint (fast to accept, but its 200-block log cap rules it out for
- * reads), Unichain Sepolia's public RPC. Reads use `CHAINS[chain]`.
+ * reads), Unichain Sepolia's public RPC. Reads use `readRpcUrl` (the endpoint in `CHAINS[chain]`).
  */
 export const sendRpcUrl = (chain: ChainKey): string =>
-  chain === 'base' ? rpcUrl('BASE_SEND', RPC_DEFAULTS.baseSend) : rpcUrl('UNICHAIN', RPC_DEFAULTS.unichain);
+  chain === 'base' ? rpcUrl('BASE_SEND', RPC_DEFAULTS.baseSend) : rpcUrl('UNICHAIN_SEND', RPC_DEFAULTS.unichainSend);
+
+/** Where logs, views and receipts are read. */
+export const readRpcUrl = (chain: ChainKey | 'lasna'): string =>
+  chain === 'base'
+    ? rpcUrl('BASE', RPC_DEFAULTS.base)
+    : chain === 'unichain'
+      ? rpcUrl('UNICHAIN', RPC_DEFAULTS.unichain)
+      : rpcUrl('LASNA', RPC_DEFAULTS.lasna);
 
 /** eth_getLogs spans to use per public endpoint (each is below the measured cap). */
 export const LOG_RANGE: Record<ChainKey | 'lasna', number> = { base: 2000, unichain: 1000, lasna: 10000 };

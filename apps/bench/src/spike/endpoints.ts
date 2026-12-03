@@ -10,7 +10,7 @@ const READ: Record<ChainKey, { env: string; url: string }> = {
 };
 const SEND: Record<ChainKey, { env: string; url: string }> = {
   base: { env: 'GEMEL_RPC_BASE_SEND', url: RPC_DEFAULTS.baseSend },
-  unichain: { env: 'GEMEL_RPC_UNICHAIN', url: RPC_DEFAULTS.unichain },
+  unichain: { env: 'GEMEL_RPC_UNICHAIN_SEND', url: RPC_DEFAULTS.unichainSend },
 };
 
 /** Full endpoint URLs to talk to. Never written to a results file: an override may carry a key. */

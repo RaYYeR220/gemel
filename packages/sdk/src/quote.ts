@@ -6,10 +6,41 @@ import { clear, clearingMode, priceFromTotals, type ClearingMode, type MathOrder
 export interface SwapIntent {
   side: Side;
   amountIn: bigint;
-  /** The least the swap accepts; omitted or 0 is a market order. */
+  /**
+   * The least the swap accepts. When omitted, the client derives it from a fresh quote less `slippageBps`; an explicit
+   * `0n` sends the order with no protection at all.
+   */
   minOut?: bigint;
+  /** Tolerance under the quoted fill when `minOut` is derived, in basis points (default 50). */
+  slippageBps?: number;
   /** Unix seconds after which a resting limit order is refunded. It sets timing only, never the price. */
   deadline?: number;
+}
+
+/** Slippage under the quote a derived `minOut` allows when the caller names none: 0.5%. */
+export const DEFAULT_SLIPPAGE_BPS = 50;
+
+/** A quote that cannot protect an order: it would not fill now, or would pay nothing. */
+export class QuoteUnusable extends Error {
+  constructor(public readonly quote: Quote) {
+    super(`a quote that ${quote.filled ? `pays only ${quote.amountOut}` : 'does not fill'} cannot set a minimum fill`);
+    this.name = 'QuoteUnusable';
+  }
+}
+
+/**
+ * The least fill to accept for a quoted swap: `amountOut · (10,000 − slippageBps) / 10,000`, rounded down. Other
+ * orders in the same batch, deposits and inventory fees move the batch price between the quote and the clearing,
+ * so the tolerance is what an order lets that cost it.
+ */
+export function minOutFromQuote(quote: Quote, slippageBps: number = DEFAULT_SLIPPAGE_BPS): bigint {
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps >= 10_000) {
+    throw new RangeError(`slippageBps ${slippageBps} must be an integer in [0, 10000)`);
+  }
+  const minOut = (quote.amountOut * BigInt(10_000 - slippageBps)) / 10_000n;
+  // A minimum of 0 would send the order unprotected; that takes an explicit `minOut: 0n`.
+  if (!quote.filled || minOut === 0n) throw new QuoteUnusable(quote);
+  return minOut;
 }
 
 export interface Quote {

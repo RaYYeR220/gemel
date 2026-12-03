@@ -10,8 +10,8 @@
 //   all                  every step above, in that order
 //   status               the clearing contract's books, read only
 //
-// Env: GEMEL_DEPLOYER_KEY (required to send), GEMEL_RPC_LASNA, GEMEL_RPC_BASE, GEMEL_RPC_UNICHAIN, DEPLOYMENTS_DIR
-// (default deployments), GEMEL_TX_LOG (file in DEPLOYMENTS_DIR every sent transaction is appended to, default
+// Env: GEMEL_DEPLOYER_KEY (required to send), GEMEL_RPC_LASNA, GEMEL_RPC_BASE / GEMEL_RPC_UNICHAIN (reads),
+// GEMEL_RPC_BASE_SEND / GEMEL_RPC_UNICHAIN_SEND (where forge sends transactions), DEPLOYMENTS_DIR (default deployments), GEMEL_TX_LOG (file in DEPLOYMENTS_DIR every sent transaction is appended to, default
 // txs.json), GEMEL_RESUME=1 (DeployChain reuses the gETH and hook already recorded for the chain), and whatever the
 // forge scripts read: GEMEL_RC_FUNDING, GEMEL_PROXY_DEPOSIT, GEMEL_SEED_USDC, GEMEL_BATCH_BLOCKS.
 // The key is handed to forge through the environment only; nothing here prints or writes it.
@@ -25,10 +25,21 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = resolve(ROOT, process.env.DEPLOYMENTS_DIR ?? "deployments");
 const TX_LOG = join(DIR, process.env.GEMEL_TX_LOG ?? "txs.json");
 
+// The same variables and defaults as the SDK: `read` serves calls and balances, `send` takes forge's transactions.
+const env = (name, fallback) => process.env[name] || fallback;
+const LASNA_RPC = env("GEMEL_RPC_LASNA", "https://lasna-rpc.rnk.dev/");
 const CHAINS = {
-  lasna: { id: 5318007, rpc: process.env.GEMEL_RPC_LASNA ?? "https://lasna-rpc.rnk.dev/" },
-  base: { id: 84532, rpc: process.env.GEMEL_RPC_BASE ?? "https://sepolia.base.org" },
-  unichain: { id: 1301, rpc: process.env.GEMEL_RPC_UNICHAIN ?? "https://sepolia.unichain.org" },
+  lasna: { id: 5318007, read: LASNA_RPC, send: LASNA_RPC },
+  base: {
+    id: 84532,
+    read: env("GEMEL_RPC_BASE", "https://base-sepolia-rpc.publicnode.com"),
+    send: env("GEMEL_RPC_BASE_SEND", "https://sepolia.base.org"),
+  },
+  unichain: {
+    id: 1301,
+    read: env("GEMEL_RPC_UNICHAIN", "https://sepolia.unichain.org"),
+    send: env("GEMEL_RPC_UNICHAIN_SEND", "https://sepolia.unichain.org"),
+  },
 };
 const USDC = {
   base: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -50,7 +61,7 @@ function run(cmd, args, extraEnv = {}, capture = false) {
 }
 
 function cast(chain, ...args) {
-  return run("cast", [...args, "--rpc-url", CHAINS[chain].rpc], {}, true)
+  return run("cast", [...args, "--rpc-url", CHAINS[chain].read], {}, true)
     .split(/\r?\n/)
     .map((line) => line.replace(/\s*\[.*\]$/, ""));
 }
@@ -86,7 +97,7 @@ function gasFlags(script, chain) {
 /// and every transaction with its receipt. A run that sent nothing returns no transactions.
 function forgeScript(script, chain, env = {}) {
   if (!process.env.GEMEL_DEPLOYER_KEY) throw new Error("set GEMEL_DEPLOYER_KEY");
-  const { id, rpc } = CHAINS[chain];
+  const { id, send: rpc } = CHAINS[chain];
   const latest = join(ROOT, "broadcast", script, String(id), "run-latest.json");
   const before = existsSync(latest) ? statSync(latest).mtimeMs : 0;
   const args = ["script", `script/${script}`, "--rpc-url", rpc, "--broadcast", "--slow", ...gasFlags(script, chain)];

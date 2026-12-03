@@ -53,6 +53,17 @@ export interface SwapParams extends SwapIntent {
   recipient?: Address;
 }
 
+/** A swap whose minimum fill is settled: the caller's own, or one derived from a fresh quote. */
+export type ResolvedSwap = SwapParams & { minOut: bigint };
+
+/** A swap built with no minimum fill decided: derive one from a quote, or pass `minOut: 0n` to opt out. */
+export class MissingMinOut extends Error {
+  constructor() {
+    super('minOut is not set: derive it from a quote, or pass 0n to send the order unprotected');
+    this.name = 'MissingMinOut';
+  }
+}
+
 /** An order the hook has taken. Fills arrive later, from the clearing contract. */
 export interface PlacedOrder {
   chain: ChainKey;
@@ -74,6 +85,10 @@ export function validateSwap(p: SwapParams, nowSec: number): void {
   if (p.amountIn < minimum) throw new OrderTooSmall(p.side, p.amountIn, minimum);
   const minOut = p.minOut ?? 0n;
   if (minOut < 0n || minOut > UINT128_MAX) throw new RangeError(`minOut ${minOut} is outside uint128`);
+  const bps = p.slippageBps;
+  if (bps !== undefined && (!Number.isInteger(bps) || bps < 0 || bps >= 10_000)) {
+    throw new RangeError(`slippageBps ${bps} must be an integer in [0, 10000)`);
+  }
   const d = p.deadline ?? 0;
   if (!Number.isInteger(d) || d < 0 || (d !== 0 && (d <= nowSec || d > nowSec + LIMIT_MAX_TTL))) {
     throw new BadDeadline(d, nowSec);
@@ -89,15 +104,19 @@ export interface SwapCallContext {
   routerDeadline: number;
 }
 
-/** The transaction that places `p`: router address and calldata. Pure; size and deadline are `validateSwap`'s job. */
-export function swapCall(p: SwapParams, ctx: SwapCallContext): { to: Address; data: Hex; route: SwapRoute; zeroForOne: boolean; hookData: Hex } {
+/**
+ * The transaction that places `p`: router address and calldata. Pure; size and deadline are `validateSwap`'s job.
+ * The minimum fill must be decided before this: a swap without one throws `MissingMinOut`, never goes out at 0.
+ */
+export function swapCall(p: ResolvedSwap, ctx: SwapCallContext): { to: Address; data: Hex; route: SwapRoute; zeroForOne: boolean; hookData: Hex } {
+  if (p.minOut === undefined) throw new MissingMinOut();
   const chain = ctx.deployment.chains[p.chain];
   const route = ctx.route ?? SWAP_ROUTE[p.chain];
   const recipient = getAddress(p.recipient ?? ctx.trader);
   const refused = ['0x0000000000000000000000000000000000000000', chain.hook, POOL_MANAGER[p.chain]].map((a) => getAddress(a));
   if (refused.includes(recipient)) throw new BadRecipient(recipient);
   const zeroForOne = zeroForOneFor(chain.poolKey, chain.usdc, p.side);
-  const hookData = encodeHookData(recipient, p.minOut ?? 0n, p.deadline ?? 0);
+  const hookData = encodeHookData(recipient, p.minOut, p.deadline ?? 0);
   const data = encodeRouteCalldata(route, {
     poolKey: chain.poolKey,
     zeroForOne,
