@@ -190,7 +190,12 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
     }
   }
 
-  const client = samples.map((s) => s.clientMs).filter((x): x is number => x !== null);
+  const clientOf = (xs: LatencySample[]) => xs.map((s) => s.clientMs).filter((x): x is number => x !== null);
+  const client = clientOf(samples);
+  const clientChain = (chain: ChainKey) => {
+    const ms = clientOf(samples.filter((s) => s.chain === chain));
+    return { n: ms.length, p50Ms: pct(ms, 50), p95Ms: pct(ms, 95) };
+  };
   const landed = (asset: MoveTrace['asset']) => moves.filter((m) => m.asset === asset && m.status === 'in' && m.latencyMs !== undefined).map((m) => m.latencyMs!);
   const firstMs = Math.min(...rows.flatMap((r) => (r.trace ? [r.trace.originTsMs] : [])));
   const lastMs = Math.max(...rows.flatMap((r) => (r.trace ? [r.trace.settle?.tsMs ?? r.trace.originTsMs] : [])));
@@ -214,7 +219,13 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
     pairs,
     bursts,
     lasna: { seenToClearBlocks: blockStats(samples.map((s) => s.seenToClearBlocks)) },
-    client: { n: client.length, p50Ms: pct(client, 50), p95Ms: pct(client, 95), pollMs: meta.pollMs },
+    client: {
+      n: client.length,
+      p50Ms: pct(client, 50),
+      p95Ms: pct(client, 95),
+      pollMs: meta.pollMs,
+      byChain: { base: clientChain('base'), unichain: clientChain('unichain') },
+    },
     moves: {
       gETH: { n: landed('gETH').length, p50Ms: pct(landed('gETH'), 50) },
       USDC: { n: landed('USDC').length, p50Ms: pct(landed('USDC'), 50) },

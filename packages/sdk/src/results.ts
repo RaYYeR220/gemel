@@ -391,7 +391,19 @@ export const LatencyResult = z.object({
     }),
   ),
   lasna: z.object({ seenToClearBlocks: BlockStats }),
-  client: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms, p95Ms: Ms, pollMs: z.number().int().positive() }),
+  client: z.object({
+    n: z.number().int().nonnegative(),
+    p50Ms: Ms,
+    p95Ms: Ms,
+    pollMs: z.number().int().positive(),
+    /** The same per chain: each chain's public read endpoint adds its own delay. */
+    byChain: z
+      .object({
+        base: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms, p95Ms: Ms }),
+        unichain: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms, p95Ms: Ms }),
+      })
+      .optional(),
+  }),
   moves: z.object({
     gETH: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms }),
     USDC: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms }),

@@ -243,6 +243,7 @@ async function summarizeAll(gemel: Gemel) {
       script: relative(root, fileURLToPath(import.meta.url)).split('\\').join('/'),
       pilot,
       scenario: pilot ? PILOT : fullCfg,
+      planned: (pilot ? buildPilot(0) : buildScenario(0, fullCfg)).length,
       rcFloorLreact: formatEther(floorWei),
       checkEvery: checkEvery ?? 20,
       sizes: { buy: SIZES.buy.toString(), sell: SIZES.sell.toString() },
@@ -282,6 +283,7 @@ async function summarizeAll(gemel: Gemel) {
   console.log(`pairs ${JSON.stringify(result.pairs)}; bursts ${JSON.stringify(result.bursts)}`);
   console.log(`client p50 ${result.client.p50Ms} ms, p95 ${result.client.p95Ms} ms; Lasna seen→clear blocks ${JSON.stringify(result.lasna.seenToClearBlocks)}`);
   if (paths.doc) {
+    mkdirSync(dirname(at(paths.doc)), { recursive: true });
     writeFileSync(at(paths.doc), renderLatencyDoc(result, { resultPath: paths.out, script: 'apps/bench/src/latency/cli.ts' }));
     console.log(`${paths.doc} rendered`);
   }

@@ -179,7 +179,7 @@ describe('summary', () => {
 
 describe('render', () => {
   it('render_numbersFromResult', () => {
-    const rows = [1, 2, 3].map((i) => row(`A-${i}`, 'A', trace('base', i, { cross: i === 2 })));
+    const rows = [1, 2, 3].map((i) => row(`A-${i}`, 'A', trace('base', i, { cross: i === 2, observedAtMs: 1_000_000 + i * 10_000 + 2_500 })));
     const r = summarize(rows, [], META);
     const md = renderLatencyDoc(r, { resultPath: 'results/latency.json', script: 'apps/bench/src/latency/cli.ts' });
     expect(sec(1243)).toBe('1.24 s');
@@ -188,6 +188,10 @@ describe('render', () => {
     expect(md).toContain('https://sepolia.basescan.org/tx/' + tx(2));
     expect(md).toContain('https://lasna.reactscan.net/tx/' + tx(2002));
     expect(md).toContain(r.method);
+    expect(r.client.byChain!.base).toEqual({ n: 3, p50Ms: 3_000, p95Ms: 3_000 });
+    expect(r.client.byChain!.unichain.p50Ms).toBeNull();
+    const cut = renderLatencyDoc({ ...r, sent: 3, inputs: { planned: 5, rcFloorLreact: '4' }, lreact: { ...r.lreact, endWei: '3208524600000000000' } }, { resultPath: 'r', script: 's' });
+    expect(cut).toContain('3 of the 5 planned orders were sent. The runner sends no further group once the clearing contract holds under 4 lREACT; it held 3.2085 lREACT at the end.');
     expect(renderLatencyDoc(r, { resultPath: 'results/latency.json', script: 'x' })).toBe(renderLatencyDoc(r, { resultPath: 'results/latency.json', script: 'x' }));
   });
 });
