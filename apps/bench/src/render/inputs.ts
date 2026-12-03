@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
+import { GasResult, LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
 
 /** Results whose producers are still landing: only the envelope is checked here. */
 export const OpaqueResult = z.object({ schema: z.string(), generatedAt: z.string(), gitSha: z.string() }).passthrough();
@@ -18,6 +18,7 @@ export interface Results {
   safety?: SafetyResult;
   moves?: MovesResult;
   lp?: LpResult;
+  gas?: GasResult;
 }
 
 export const RESULT_FILES = {
@@ -29,6 +30,7 @@ export const RESULT_FILES = {
   safety: 'results/safety.json',
   moves: 'results/moves.json',
   lp: 'results/lp.json',
+  gas: 'results/gas.json',
 } as const;
 
 const SCHEMAS = {
@@ -40,6 +42,7 @@ const SCHEMAS = {
   safety: SafetyResult,
   moves: MovesResult,
   lp: LpResult,
+  gas: GasResult,
 } as const;
 
 export function loadResults(root: string): Results {

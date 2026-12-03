@@ -104,6 +104,19 @@ flowchart LR
 4. It pays each fill on the order's own chain with a settle callback. The hook pays from custody.
 5. After each batch it checks custody per chain. If a chain is short, it moves inventory there: gETH by teleport, USDC over CCTP v2.
 
+**One clearing per reaction.** Reactive caps a reaction's gas, so a whole batch has to clear inside one. A clearing takes at most 10 queued orders plus 4 resting ones, and the Gas tests build the heaviest versions of that.
+
+<!-- gemel:gas -->
+The worst clearing measured in tests uses 747,432 gas and the worst live batch so far (14 orders) used 621,409 of Reactive's 900,000-gas cap ([reaction](https://lasna.reactscan.net/tx/0x8de33e629ed8f323fc896cab1dd3911a5d0510a169310989b51d0dfcd7fbc6b6)).
+
+- Clearing with debts and stale queue entries (tests): 747,432 gas
+- Heaviest LP or inventory job (tests): 314,945 gas
+- Heaviest reaction of a busy loop (tests): 482,295 gas
+- Resend of four settlements (tests): 375,128 gas
+- Base settle callback, 12 items (live, batch 18): 531,339 gas ([tx](https://sepolia.basescan.org/tx/0x1c95db6476225ed036d1362362209ef3969cc77c405836cc632a9c361748b39a))
+- Unichain settle callback, 2 items (live, batch 18): 201,091 gas ([tx](https://sepolia.uniscan.xyz/tx/0xe55d77a8186de416979861452c5a03eff63d3c95dd7b06121a35844e56ecbbb8))
+<!-- /gemel:gas -->
+
 Every arrow ran live on the current deployment. [docs/architecture.md](docs/architecture.md) links the transactions for each step. The one exception is the clearing contract's reaction to Circle's mint, which `results/moves.json` records as the USDC the hook absorbed rather than as a transaction.
 
 ## Try it

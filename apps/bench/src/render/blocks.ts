@@ -2,7 +2,7 @@
 // a results file; the sentences are fixed and only their numbers move.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { explorerAddress, type ChainKey, type LatencyPath, type LatencyResult, type RealGapResult, type ReplayResult } from '@gemel/sdk';
+import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult, type RealGapResult, type ReplayResult } from '@gemel/sdk';
 import { LABEL, chainOf, link, sec } from '../latency/render.ts';
 import { PATHS, percentile } from '../latency/summary.ts';
 import { type Results, RESULT_FILES } from './inputs.ts';
@@ -229,6 +229,33 @@ const pending =
     return r ? `Measured: \`${RESULT_FILES[key]}\` (generated ${r.generatedAt}, code ${r.gitSha.slice(0, 7)}).` : null;
   };
 
+const num = (n: number): string => n.toLocaleString('en-US');
+
+/** One clearing per reaction: the worst clearing the tests measure and the worst live batch, against Reactive's cap. */
+const gas: Block = ({ results: { gas: g } }) => {
+  if (!g) return null;
+  const h = g.harness;
+  const c = g.live.clearing;
+  const orders = g.live.filled + g.live.waiting;
+  const first = c.available
+    ? `The worst clearing measured in tests uses ${num(h.worstClearing.gas)} gas and the worst live batch so far (${orders} orders) used ${num(c.gasUsed)} of Reactive's ${num(g.cap)}-gas cap ([reaction](${explorerTx('lasna', c.tx)})).`
+    : `The worst clearing measured in tests uses ${num(h.worstClearing.gas)} gas, under Reactive's ${num(g.cap)}-gas cap. The live figure is unavailable: ${c.reason}.`;
+  const live = g.live.settles.map((s) =>
+    s.available
+      ? `- ${s.what} (live, batch ${g.live.batchId}): ${num(s.gasUsed)} gas ([tx](${explorerTx(s.chain, s.tx)}))`
+      : `- ${s.what} (live, batch ${g.live.batchId}): unavailable, ${s.reason}`,
+  );
+  return [
+    first,
+    '',
+    `- Clearing with debts and stale queue entries (tests): ${num(h.deficitVariant.gas)} gas`,
+    `- Heaviest LP or inventory job (tests): ${num(h.heaviestOpsJob.gas)} gas`,
+    `- Heaviest reaction of a busy loop (tests): ${num(h.heaviestLoopReaction.gas)} gas`,
+    `- Resend of four settlements (tests): ${num(h.resendSettlements.gas)} gas`,
+    ...live,
+  ].join('\n');
+};
+
 const scoreboard: Block = ({ results: { latency: l } }) => {
   if (!l) return null;
   const o = l.outcomes;
@@ -293,6 +320,7 @@ export const BLOCKS: Record<string, Block> = {
   'control-slice': pending('controlSlice'),
   'omni-ab': omniAb,
   safety,
+  gas,
   scoreboard,
   'proof-addresses': proofAddresses,
   'proof-loops': proofLoops,

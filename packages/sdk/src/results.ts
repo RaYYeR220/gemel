@@ -922,3 +922,68 @@ export const ReplayResult = z.object({
   notes: z.array(z.string()).min(1).optional(),
 });
 export type ReplayResult = z.infer<typeof ReplayResult>;
+
+/** One gas figure a Gas test logs, with the test that logged it. */
+export const GasFigure = z.object({
+  test: z.string(),
+  label: z.string(),
+  gas: z.number().int().positive(),
+}).strict();
+export type GasFigure = z.infer<typeof GasFigure>;
+
+/** A live figure read from a receipt, or the reason it could not be read. */
+export const GasLive = z.discriminatedUnion('available', [
+  z.object({
+    available: z.literal(true),
+    what: z.string(),
+    chain: z.enum(['lasna', 'base', 'unichain']),
+    tx: Hex,
+    block: z.number().int().nonnegative(),
+    gasUsed: z.number().int().positive(),
+    /** The most gas the transaction was allowed, where the chain sets one. */
+    limit: z.number().int().positive().optional(),
+  }).strict(),
+  z.object({
+    available: z.literal(false),
+    what: z.string(),
+    chain: z.enum(['lasna', 'base', 'unichain']),
+    tx: Hex,
+    reason: z.string(),
+  }).strict(),
+]);
+export type GasLive = z.infer<typeof GasLive>;
+
+export const GasResult = z.object({
+  schema: z.literal('gemel.gas/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  gitShaMeaning: z.string(),
+  /** Reactive's per-reaction gas cap. */
+  cap: z.number().int().positive(),
+  harness: z.object({
+    command: z.string(),
+    /** The budget the Gas tests assert, below the cap. */
+    budget: z.number().int().positive(),
+    tests: z.number().int().positive(),
+    passed: z.number().int().nonnegative(),
+    /** Every figure the tests log. */
+    figures: z.array(GasFigure),
+    /** The worst clearing across the clearing shapes, deficit variant included. */
+    worstClearing: GasFigure,
+    deficitVariant: GasFigure,
+    heaviestOpsJob: GasFigure,
+    heaviestLoopReaction: GasFigure,
+    resendSettlements: GasFigure,
+  }).strict(),
+  live: z.object({
+    deployment: z.string(),
+    batchId: z.number().int().nonnegative(),
+    /** From the batch's BatchCleared event: orders filled in it, and orders it left waiting. */
+    filled: z.number().int().nonnegative(),
+    waiting: z.number().int().nonnegative(),
+    clearing: GasLive,
+    settles: z.array(GasLive),
+  }).strict(),
+  notes: z.array(z.string()),
+}).strict();
+export type GasResult = z.infer<typeof GasResult>;
