@@ -1,0 +1,710 @@
+{
+  "schema": "gemel.latency/1",
+  "generatedAt": "2026-12-03T07:42:27.463Z",
+  "gitSha": "0053e3b5e92f45d9b1aeeff4f17515c7141c38d0",
+  "inputs": {
+    "gitShaMeaning": "code version that wrote this file",
+    "orders": "results/raw/latency-pilot.jsonl",
+    "ordersSha256": "a3c60106c23606d2b8337ef1c9a81478d3757ca6f0516aa1f617114f9166b1b3",
+    "script": "apps/bench/src/latency/cli.ts",
+    "pilot": true,
+    "scenario": {
+      "solo": {
+        "count": 4,
+        "gapMs": 4000
+      },
+      "pairs": {
+        "count": 1,
+        "gapMs": 6000
+      },
+      "bursts": {
+        "count": 1,
+        "perChain": 2,
+        "gapMs": 15000
+      },
+      "phaseGapMs": 10000,
+      "startMs": 5000
+    },
+    "sizes": {
+      "buy": "200000",
+      "sell": "120000000000000"
+    },
+    "slippageBps": {
+      "A": 400,
+      "B": 400,
+      "C": 1000,
+      "D": 400
+    },
+    "marketOrders": true,
+    "trader": "0xEE96Bb6E05271a68701801516C63b5f3Be93c71B",
+    "deployment": {
+      "rc": "0xE948D7ecB9C50aA21EA8964900A0DE02187235Fc",
+      "base": "0x3b70B5B7bda6B6F7f1A16449F3f9D91e69e46888",
+      "unichain": "0x3Bb130d4F864fdb5d74CD94127De4016A6cca888"
+    },
+    "rpc": {
+      "base": "https://base-sepolia-rpc.publicnode.com",
+      "baseSend": "https://sepolia.base.org",
+      "unichain": "https://sepolia.unichain.org",
+      "unichainSend": "https://sepolia.unichain.org",
+      "lasna": "https://lasna-rpc.rnk.dev"
+    }
+  },
+  "instance": "main",
+  "batchBlocks": 1,
+  "window": {
+    "fromSec": 1796283707,
+    "toSec": 1796283728
+  },
+  "n": 10,
+  "sent": 10,
+  "outcomes": {
+    "filled": 10,
+    "refunded": 0,
+    "reclaimed": 0,
+    "stuck": 0,
+    "pending": 0
+  },
+  "incomplete": 0,
+  "notPlaced": {
+    "reverted": 0,
+    "sendFailed": 0,
+    "signFailed": 0
+  },
+  "paths": {
+    "base-solo": {
+      "n": 4,
+      "p50Ms": 2000,
+      "p95Ms": 2600,
+      "p99Ms": null,
+      "minMs": 2000,
+      "maxMs": 2600,
+      "resolutionMs": 200,
+      "settleBlocks": {
+        "p50": 10,
+        "p95": 13,
+        "max": 13
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      }
+    },
+    "base-netted": {
+      "n": 1,
+      "p50Ms": 2600,
+      "p95Ms": 2600,
+      "p99Ms": null,
+      "minMs": 2600,
+      "maxMs": 2600,
+      "resolutionMs": 200,
+      "settleBlocks": {
+        "p50": 13,
+        "p95": 13,
+        "max": 13
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      }
+    },
+    "unichain-solo": {
+      "n": 4,
+      "p50Ms": 3000,
+      "p95Ms": 4000,
+      "p99Ms": null,
+      "minMs": 3000,
+      "maxMs": 4000,
+      "resolutionMs": 1000,
+      "settleBlocks": {
+        "p50": 3,
+        "p95": 4,
+        "max": 4
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      }
+    },
+    "unichain-netted": {
+      "n": 1,
+      "p50Ms": 3000,
+      "p95Ms": 3000,
+      "p99Ms": null,
+      "minMs": 3000,
+      "maxMs": 3000,
+      "resolutionMs": 1000,
+      "settleBlocks": {
+        "p50": 3,
+        "p95": 3,
+        "max": 3
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      }
+    }
+  },
+  "byPhase": [
+    {
+      "n": 2,
+      "p50Ms": 2000,
+      "p95Ms": 2600,
+      "p99Ms": null,
+      "minMs": 2000,
+      "maxMs": 2600,
+      "resolutionMs": 200,
+      "settleBlocks": {
+        "p50": 10,
+        "p95": 13,
+        "max": 13
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "A",
+      "chain": "base"
+    },
+    {
+      "n": 2,
+      "p50Ms": 3000,
+      "p95Ms": 3000,
+      "p99Ms": null,
+      "minMs": 3000,
+      "maxMs": 3000,
+      "resolutionMs": 1000,
+      "settleBlocks": {
+        "p50": 3,
+        "p95": 3,
+        "max": 3
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "A",
+      "chain": "unichain"
+    },
+    {
+      "n": 1,
+      "p50Ms": 2600,
+      "p95Ms": 2600,
+      "p99Ms": null,
+      "minMs": 2600,
+      "maxMs": 2600,
+      "resolutionMs": 200,
+      "settleBlocks": {
+        "p50": 13,
+        "p95": 13,
+        "max": 13
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "B",
+      "chain": "base"
+    },
+    {
+      "n": 1,
+      "p50Ms": 3000,
+      "p95Ms": 3000,
+      "p99Ms": null,
+      "minMs": 3000,
+      "maxMs": 3000,
+      "resolutionMs": 1000,
+      "settleBlocks": {
+        "p50": 3,
+        "p95": 3,
+        "max": 3
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "B",
+      "chain": "unichain"
+    },
+    {
+      "n": 2,
+      "p50Ms": 2000,
+      "p95Ms": 2000,
+      "p99Ms": null,
+      "minMs": 2000,
+      "maxMs": 2000,
+      "resolutionMs": 200,
+      "settleBlocks": {
+        "p50": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "C",
+      "chain": "base"
+    },
+    {
+      "n": 2,
+      "p50Ms": 4000,
+      "p95Ms": 4000,
+      "p99Ms": null,
+      "minMs": 4000,
+      "maxMs": 4000,
+      "resolutionMs": 1000,
+      "settleBlocks": {
+        "p50": 4,
+        "p95": 4,
+        "max": 4
+      },
+      "seenToClearBlocks": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "phase": "C",
+      "chain": "unichain"
+    }
+  ],
+  "pairs": {
+    "sent": 1,
+    "bothFilled": 1,
+    "sameLasnaBlock": 1,
+    "sameBatch": 1
+  },
+  "bursts": [
+    {
+      "group": "pilot-C-0",
+      "sent": 4,
+      "filled": 4,
+      "batches": 2,
+      "crossChainBatches": 0
+    }
+  ],
+  "lasna": {
+    "seenToClearBlocks": {
+      "p50": 1,
+      "p95": 1,
+      "max": 1
+    }
+  },
+  "client": {
+    "n": 10,
+    "p50Ms": 3147,
+    "p95Ms": 7251,
+    "pollMs": 500
+  },
+  "moves": {
+    "gETH": {
+      "n": 0,
+      "p50Ms": null
+    },
+    "USDC": {
+      "n": 0,
+      "p50Ms": null
+    }
+  },
+  "lreact": {
+    "startWei": "9183207500000000000",
+    "endWei": "8509210300000000000",
+    "spentWei": "673997200000000000",
+    "orders": 10,
+    "perOrder": 0.06739972,
+    "pilot": null
+  },
+  "examples": {
+    "base-solo": [
+      {
+        "orderId": "5",
+        "originTx": "0xd948a24a1835bf30e275690705859f6c8cc5a9ccaf4ca6a90e11d0afa87537b9",
+        "lasnaTx": "0xec9ec3a22cccc27e4c36b328af13cd318e47faf3db5ef26a0a81937b1d2e84f3",
+        "settleTx": "0x51c6bd1cc23a84f51b6d52dde15ac53ba9443e52465581e6dfe1f055e978a11c",
+        "latencyMs": 2000
+      },
+      {
+        "orderId": "7",
+        "originTx": "0xa90c5c7c2c64420662daeb8c08184afb900f059796a37daaa30c580008611bcf",
+        "lasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+        "settleTx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+        "latencyMs": 2000
+      },
+      {
+        "orderId": "8",
+        "originTx": "0x97d46929364a4f281c861b56b3d888c14e6d92d6a868660e774e6d3371bb4f06",
+        "lasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+        "settleTx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+        "latencyMs": 2000
+      }
+    ],
+    "base-netted": [
+      {
+        "orderId": "6",
+        "originTx": "0x615bef44a28f401416e95b497410d75350d0dde94aa767476adf7a8ce70d2928",
+        "lasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+        "settleTx": "0xb1baa314fcfb61f15d401ea9f7faa61fb21db7e2e3b49048d55efb287bb96e77",
+        "latencyMs": 2600
+      }
+    ],
+    "unichain-solo": [
+      {
+        "orderId": "5",
+        "originTx": "0x5c67825fd4bc6a58901cc61ad40dcbc24b3de76fd555762d39a9f66062118b90",
+        "lasnaTx": "0xaa74e05cec9070e771a6e5aa4c8d32b0b0e819130e7ecfd6eb8ff4f0245c9d01",
+        "settleTx": "0x27b172f7e24b4f71f2f5f1b3e77c664857dcf1c6de969a423424d1a8e0b9e72f",
+        "latencyMs": 3000
+      },
+      {
+        "orderId": "6",
+        "originTx": "0xd0ef196b0168a32d556edde9619b4d2a7fb445baa016faacb48ddc800fbe0816",
+        "lasnaTx": "0xa97a9a2e194e4638f1a3e7d1b9b8257e444bb4a970a8691f8ab7ce2294f6317d",
+        "settleTx": "0xc4b171128c9677d527066bb71d9386f411f32fb07cb9c9bd6979f6f4450493f0",
+        "latencyMs": 3000
+      },
+      {
+        "orderId": "8",
+        "originTx": "0x3e22a1455cf13d6ec4e29f3d46cf3b4d94efe083f1c5ebf9593e87a984f768d5",
+        "lasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+        "settleTx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c",
+        "latencyMs": 4000
+      }
+    ],
+    "unichain-netted": [
+      {
+        "orderId": "7",
+        "originTx": "0x37b3c2e954d1cb205ffad2c64345d97441bf951399f27a40da213c4404c0f9ae",
+        "lasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+        "settleTx": "0xb10cbe14c9322b33a83cdbdb1b53353c284e80709ee605ade6d5db8cef6b0f69",
+        "latencyMs": 3000
+      }
+    ]
+  },
+  "samples": [
+    {
+      "key": "pilot-A-0",
+      "phase": "A",
+      "chain": "base",
+      "side": "buy",
+      "path": "base-solo",
+      "orderId": "4",
+      "amountIn": "200000",
+      "amountOut": "121161649777252",
+      "originTx": "0xdad4a9eea1597c95e185dd2023d8681fa80f62cd79d387259ca45931f3be4b7d",
+      "originBlock": 66809192,
+      "originTsMs": 1796283707200,
+      "seenLasnaBlock": 9838181,
+      "seenLasnaTx": "0x108976a9415a27ad597063dc730b74b1c736637ef822fbe8544ca9559167f3bf",
+      "batchId": 7,
+      "clearLasnaBlock": 9838182,
+      "clearLasnaTx": "0x6ca83a68b001492ac581896f43c010a659e5c372744b43388af7a48a8d4f76d7",
+      "crossChain": false,
+      "priceX96": "130780923930831200617",
+      "settleId": 8,
+      "settleTx": "0xf8c4aebdbba18fddca33dac11107580ad59235e56cc78eb7e6f6b06e3815a62a",
+      "settleBlock": 66809205,
+      "settleTsMs": 1796283709800,
+      "settleBlocksAfterOrigin": 13,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 2600,
+      "resolutionMs": 200,
+      "clientMs": 3147
+    },
+    {
+      "key": "pilot-A-1",
+      "phase": "A",
+      "chain": "unichain",
+      "side": "buy",
+      "path": "unichain-solo",
+      "orderId": "5",
+      "amountIn": "200000",
+      "amountOut": "118822283247514",
+      "originTx": "0x5c67825fd4bc6a58901cc61ad40dcbc24b3de76fd555762d39a9f66062118b90",
+      "originBlock": 69431283,
+      "originTsMs": 1796283711000,
+      "seenLasnaBlock": 9838184,
+      "seenLasnaTx": "0x23bb655c924ba5b5a12872bb3d839cfa73e8fd58bac147dde62828615ce4ed30",
+      "batchId": 8,
+      "clearLasnaBlock": 9838185,
+      "clearLasnaTx": "0xaa74e05cec9070e771a6e5aa4c8d32b0b0e819130e7ecfd6eb8ff4f0245c9d01",
+      "crossChain": false,
+      "priceX96": "133355731515824997802",
+      "settleId": 9,
+      "settleTx": "0x27b172f7e24b4f71f2f5f1b3e77c664857dcf1c6de969a423424d1a8e0b9e72f",
+      "settleBlock": 69431286,
+      "settleTsMs": 1796283714000,
+      "settleBlocksAfterOrigin": 3,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 3000,
+      "resolutionMs": 1000,
+      "clientMs": 6696
+    },
+    {
+      "key": "pilot-A-2",
+      "phase": "A",
+      "chain": "base",
+      "side": "sell",
+      "path": "base-solo",
+      "orderId": "5",
+      "amountIn": "120000000000000",
+      "amountOut": "200764",
+      "originTx": "0xd948a24a1835bf30e275690705859f6c8cc5a9ccaf4ca6a90e11d0afa87537b9",
+      "originBlock": 66809222,
+      "originTsMs": 1796283713200,
+      "seenLasnaBlock": 9838186,
+      "seenLasnaTx": "0x8e8e9f1faaaca20579815eeb121f497f9c8525de7e8861e9f5174e2a29e7ea2f",
+      "batchId": 9,
+      "clearLasnaBlock": 9838187,
+      "clearLasnaTx": "0xec9ec3a22cccc27e4c36b328af13cd318e47faf3db5ef26a0a81937b1d2e84f3",
+      "crossChain": false,
+      "priceX96": "132551849089351526104",
+      "settleId": 10,
+      "settleTx": "0x51c6bd1cc23a84f51b6d52dde15ac53ba9443e52465581e6dfe1f055e978a11c",
+      "settleBlock": 66809232,
+      "settleTsMs": 1796283715200,
+      "settleBlocksAfterOrigin": 10,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 2000,
+      "resolutionMs": 200,
+      "clientMs": 2372
+    },
+    {
+      "key": "pilot-A-3",
+      "phase": "A",
+      "chain": "unichain",
+      "side": "sell",
+      "path": "unichain-solo",
+      "orderId": "6",
+      "amountIn": "120000000000000",
+      "amountOut": "196899",
+      "originTx": "0xd0ef196b0168a32d556edde9619b4d2a7fb445baa016faacb48ddc800fbe0816",
+      "originBlock": 69431289,
+      "originTsMs": 1796283717000,
+      "seenLasnaBlock": 9838190,
+      "seenLasnaTx": "0xe5c50954bc9b41161c5aa97d71803e80ca61a0489581a95bf1afba5a624a1638",
+      "batchId": 10,
+      "clearLasnaBlock": 9838191,
+      "clearLasnaTx": "0xa97a9a2e194e4638f1a3e7d1b9b8257e444bb4a970a8691f8ab7ce2294f6317d",
+      "crossChain": false,
+      "priceX96": "129999966599092846500",
+      "settleId": 11,
+      "settleTx": "0xc4b171128c9677d527066bb71d9386f411f32fb07cb9c9bd6979f6f4450493f0",
+      "settleBlock": 69431292,
+      "settleTsMs": 1796283720000,
+      "settleBlocksAfterOrigin": 3,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 3000,
+      "resolutionMs": 1000,
+      "clientMs": 6203
+    },
+    {
+      "key": "pilot-B-0-b",
+      "phase": "B",
+      "group": "pilot-B-0",
+      "chain": "base",
+      "side": "buy",
+      "path": "base-netted",
+      "orderId": "6",
+      "amountIn": "200000",
+      "amountOut": "122315873977680",
+      "originTx": "0x615bef44a28f401416e95b497410d75350d0dde94aa767476adf7a8ce70d2928",
+      "originBlock": 66809256,
+      "originTsMs": 1796283720000,
+      "seenLasnaBlock": 9838193,
+      "seenLasnaTx": "0x36cff1ea6144733b931178de2bc2d8e02ed621a746ff407954cdd037c002860b",
+      "batchId": 11,
+      "clearLasnaBlock": 9838194,
+      "clearLasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+      "crossChain": true,
+      "priceX96": "129546819947051999813",
+      "settleId": 12,
+      "settleTx": "0xb1baa314fcfb61f15d401ea9f7faa61fb21db7e2e3b49048d55efb287bb96e77",
+      "settleBlock": 66809269,
+      "settleTsMs": 1796283722600,
+      "settleBlocksAfterOrigin": 13,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 2600,
+      "resolutionMs": 200,
+      "clientMs": 3036
+    },
+    {
+      "key": "pilot-B-0-u",
+      "phase": "B",
+      "group": "pilot-B-0",
+      "chain": "unichain",
+      "side": "sell",
+      "path": "unichain-netted",
+      "orderId": "7",
+      "amountIn": "120000000000000",
+      "amountOut": "196213",
+      "originTx": "0x37b3c2e954d1cb205ffad2c64345d97441bf951399f27a40da213c4404c0f9ae",
+      "originBlock": 69431292,
+      "originTsMs": 1796283720000,
+      "seenLasnaBlock": 9838193,
+      "seenLasnaTx": "0x79f4fcea9c8a8f917a2fbc35381918d156dee90219c86bbe13af0d8ffc6bb237",
+      "batchId": 11,
+      "clearLasnaBlock": 9838194,
+      "clearLasnaTx": "0x4332051a3d2cb86f2ebfe12b0d684fa525e24fee242fe2388456776057b01402",
+      "crossChain": true,
+      "priceX96": "129546819947051999813",
+      "settleId": 13,
+      "settleTx": "0xb10cbe14c9322b33a83cdbdb1b53353c284e80709ee605ade6d5db8cef6b0f69",
+      "settleBlock": 69431295,
+      "settleTsMs": 1796283723000,
+      "settleBlocksAfterOrigin": 3,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 3000,
+      "resolutionMs": 1000,
+      "clientMs": 6262
+    },
+    {
+      "key": "pilot-C-0-b0",
+      "phase": "C",
+      "group": "pilot-C-0",
+      "chain": "base",
+      "side": "buy",
+      "path": "base-solo",
+      "orderId": "7",
+      "amountIn": "200000",
+      "amountOut": "122270734741444",
+      "originTx": "0xa90c5c7c2c64420662daeb8c08184afb900f059796a37daaa30c580008611bcf",
+      "originBlock": 66809276,
+      "originTsMs": 1796283724000,
+      "seenLasnaBlock": 9838196,
+      "seenLasnaTx": "0x799575959a0f1a063103c9471f51315fb49aceae389aa0689e70697c0644e83c",
+      "batchId": 12,
+      "clearLasnaBlock": 9838197,
+      "clearLasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+      "crossChain": false,
+      "priceX96": "129594645328338318515",
+      "settleId": 14,
+      "settleTx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+      "settleBlock": 66809286,
+      "settleTsMs": 1796283726000,
+      "settleBlocksAfterOrigin": 10,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 2000,
+      "resolutionMs": 200,
+      "clientMs": 2555
+    },
+    {
+      "key": "pilot-C-0-b1",
+      "phase": "C",
+      "group": "pilot-C-0",
+      "chain": "base",
+      "side": "sell",
+      "path": "base-solo",
+      "orderId": "8",
+      "amountIn": "120000000000000",
+      "amountOut": "196285",
+      "originTx": "0x97d46929364a4f281c861b56b3d888c14e6d92d6a868660e774e6d3371bb4f06",
+      "originBlock": 66809276,
+      "originTsMs": 1796283724000,
+      "seenLasnaBlock": 9838196,
+      "seenLasnaTx": "0x122969e75bfa3a09187aceacc562d924ba6aae072bc173a52368453ccb456966",
+      "batchId": 12,
+      "clearLasnaBlock": 9838197,
+      "clearLasnaTx": "0x411eff500b177a204436398cbbfdd432b374f82cb5cf5eec96a5dd1a6d129e0d",
+      "crossChain": false,
+      "priceX96": "129594645328338318515",
+      "settleId": 14,
+      "settleTx": "0x47916d29046af91510972155ea01168501eb7fffd3c7683a07cc205d2ae45f25",
+      "settleBlock": 66809286,
+      "settleTsMs": 1796283726000,
+      "settleBlocksAfterOrigin": 10,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 2000,
+      "resolutionMs": 200,
+      "clientMs": 2557
+    },
+    {
+      "key": "pilot-C-0-u0",
+      "phase": "C",
+      "group": "pilot-C-0",
+      "chain": "unichain",
+      "side": "sell",
+      "path": "unichain-solo",
+      "orderId": "8",
+      "amountIn": "120000000000000",
+      "amountOut": "196356",
+      "originTx": "0x3e22a1455cf13d6ec4e29f3d46cf3b4d94efe083f1c5ebf9593e87a984f768d5",
+      "originBlock": 69431296,
+      "originTsMs": 1796283724000,
+      "seenLasnaBlock": 9838197,
+      "seenLasnaTx": "0x385eb90081ce75d1b9e118b3932f72b94450a28da17ea04a5b6d8867ae71b631",
+      "batchId": 13,
+      "clearLasnaBlock": 9838198,
+      "clearLasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+      "crossChain": false,
+      "priceX96": "129641567123389099967",
+      "settleId": 15,
+      "settleTx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c",
+      "settleBlock": 69431300,
+      "settleTsMs": 1796283728000,
+      "settleBlocksAfterOrigin": 4,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 4000,
+      "resolutionMs": 1000,
+      "clientMs": 7224
+    },
+    {
+      "key": "pilot-C-0-u1",
+      "phase": "C",
+      "group": "pilot-C-0",
+      "chain": "unichain",
+      "side": "buy",
+      "path": "unichain-solo",
+      "orderId": "9",
+      "amountIn": "200000",
+      "amountOut": "122226480707159",
+      "originTx": "0x0caac6ef9ebc4f600562baa9ce6e28725cd33646974b567ea9662c4dec3c7d35",
+      "originBlock": 69431296,
+      "originTsMs": 1796283724000,
+      "seenLasnaBlock": 9838197,
+      "seenLasnaTx": "0xc267fdc19d2c1d19fa4279f8a2e43049f99b68190b613aa9c1e37b3e43d69a59",
+      "batchId": 13,
+      "clearLasnaBlock": 9838198,
+      "clearLasnaTx": "0x53896884a6ce147184790969f472737593c8635735140dd3fd97f03bd9946503",
+      "crossChain": false,
+      "priceX96": "129641567123389099967",
+      "settleId": 15,
+      "settleTx": "0x9f8b0dab7ce81d4717fc9968a5f75a4adadcbdf21e4106a418ba7ced93dba73c",
+      "settleBlock": 69431300,
+      "settleTsMs": 1796283728000,
+      "settleBlocksAfterOrigin": 4,
+      "seenToClearBlocks": 1,
+      "skips": 0,
+      "latencyMs": 4000,
+      "resolutionMs": 1000,
+      "clientMs": 7251
+    }
+  ],
+  "others": [],
+  "method": "Every sample is one live order on the testnet deployment: a market swap through the Universal Router into the Gemel hook on Base Sepolia or Unichain Sepolia, recorded by the clearing contract on Reactive Lasna (OrderSeen), cleared in a batch (BatchCleared) and paid by a settlement on its own chain. Latency is the settle block's timestamp minus the origin block's timestamp, both on the order's own chain: Base blocks carry timestampMs (200 ms blocks), Unichain blocks whole seconds (1 s resolution). Lasna timestamps never enter a number; the Reactive legs are counted in Lasna blocks. Only complete fills are samples: refunded, reclaimed, stuck, pending and incompletely traced orders, and swaps that never placed an order, are counted and listed separately. The path comes from the batch that paid the order, not from how it was sent: netted means the same clearing also paid the other chain. Percentiles are nearest rank; p99 is given from 100 samples up. Client time is the local clock from handing the signed swap to the RPC until polling the hook (every 500 ms) saw it paid, so it includes the RPC round trips and up to one polling interval.",
+  "context": {
+    "keeper": {
+      "ms": 784,
+      "source": "Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper on Base Sepolia"
+    },
+    "legacyBlockSec": 7,
+    "text": "A keeper that polls one chain and acts on it is faster on raw latency. Gemel does not claim to beat it: what it measures is the full loop across two chains, where orders placed on Base and on Unichain clear in one batch at one price and are paid on their own chains, with no off-chain process. On legacy Reactive, with blocks about 7 s apart, every batch interval would add at least 6 s to the loop measured here."
+  }
+}
