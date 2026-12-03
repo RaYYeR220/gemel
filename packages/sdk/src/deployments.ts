@@ -32,7 +32,7 @@ const ChainSchema = z.object({
 });
 
 export const DeploymentSchema = z.object({
-  lasna: z.object({ rc: addr, engine: addr, operations: addr.optional(), deployBlock: uint }),
+  lasna: z.object({ rc: addr, engine: addr, operations: addr.optional(), lpOps: addr.optional(), deployBlock: uint }),
   chains: z.object({ base: ChainSchema, unichain: ChainSchema }),
 });
 

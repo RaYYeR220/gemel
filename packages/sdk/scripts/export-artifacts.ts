@@ -28,17 +28,21 @@ function artifactPath(name: string): string {
   return join(dir, files[0]);
 }
 
-mkdirSync(outDir, { recursive: true });
-for (const c of CONTRACTS) {
-  const path = artifactPath(c.name);
-  const abi = JSON.parse(readFileSync(path, 'utf8')).abi;
-  writeFileSync(join(outDir, `${c.file}.ts`), `${header}export const ${c.export} = ${JSON.stringify(abi, null, 2)} as const;\n`);
+// `--deployments-only` refreshes the deployment records without a Foundry build.
+const deploymentsOnly = process.argv.includes('--deployments-only');
+if (!deploymentsOnly) {
+  mkdirSync(outDir, { recursive: true });
+  for (const c of CONTRACTS) {
+    const path = artifactPath(c.name);
+    const abi = JSON.parse(readFileSync(path, 'utf8')).abi;
+    writeFileSync(join(outDir, `${c.file}.ts`), `${header}export const ${c.export} = ${JSON.stringify(abi, null, 2)} as const;\n`);
+  }
+  const barrel =
+    header +
+    CONTRACTS.map((c) => `export { ${c.export} } from './${c.file}.ts';`).join('\n') +
+    "\nexport * from './handwritten.ts';\n";
+  writeFileSync(join(outDir, 'index.ts'), barrel);
 }
-const barrel =
-  header +
-  CONTRACTS.map((c) => `export { ${c.export} } from './${c.file}.ts';`).join('\n') +
-  "\nexport * from './handwritten.ts';\n";
-writeFileSync(join(outDir, 'index.ts'), barrel);
 
 // Deployment records. Missing files give undefined entries; loaders raise GemelNotDeployed at use time.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,7 +60,7 @@ function instanceRecord(dir: string) {
   const uni = readJson(join(dir, '1301.json'));
   if (!lasna || !base || !uni) return undefined;
   return {
-    lasna: { rc: lasna.rc, engine: lasna.engine, operations: lasna.operations, deployBlock: lasna.deployBlock },
+    lasna: { rc: lasna.rc, engine: lasna.engine, operations: lasna.operations, lpOps: lasna.lpOps, deployBlock: lasna.deployBlock },
     chains: { base: chainEntry(base, 84532), unichain: chainEntry(uni, 1301) },
   };
 }
@@ -80,4 +84,4 @@ writeFileSync(
   join(sdk, 'src', 'deployments.generated.ts'),
   `${header}// Raw records; deployments.ts validates them. An undefined entry means that deployment does not exist yet.\nexport const deployments: { main?: unknown; ab7?: unknown; control?: unknown } = ${serialized ?? '{}'};\n`,
 );
-console.log('exported abis and deployments');
+console.log(deploymentsOnly ? 'exported deployments' : 'exported abis and deployments');

@@ -27,7 +27,7 @@ export interface ChainDeployment {
 
 export interface Deployment {
   instance: Instance;
-  lasna: { rc: Address; engine: Address; operations?: Address; deployBlock: bigint };
+  lasna: { rc: Address; engine: Address; operations?: Address; lpOps?: Address; deployBlock: bigint };
   chains: Record<ChainKey, ChainDeployment>;
 }
 

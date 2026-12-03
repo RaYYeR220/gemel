@@ -1,0 +1,241 @@
+import {
+  createPublicClient,
+  createWalletClient,
+  encodeFunctionData,
+  http,
+  toHex,
+  type Address,
+  type Hex,
+  type LocalAccount,
+  type PublicClient,
+  type Transport,
+  type WalletClient,
+} from 'viem';
+import { erc20Abi } from '../abi/index.ts';
+import { CHAINS, sendRpcUrl } from '../chains.ts';
+import { loadDeployment } from '../deployments.ts';
+import type { ChainKey, SwapRoute } from '../results.ts';
+import type { Deployment } from '../types.ts';
+import { approvalsNeeded } from './approvals.ts';
+import { depositCall, faucetCall, reclaimCall, requestWithdrawCall, type Call } from './lp.ts';
+import { SWAP_ROUTE, routerAddress } from './route.ts';
+import {
+  ROUTER_TTL_SEC,
+  SWAP_GAS_LIMIT,
+  SwapReverted,
+  blockTimeMs,
+  orderPlacedIn,
+  swapCall,
+  validateSwap,
+  type PlacedOrder,
+  type RawBlockTime,
+  type SwapParams,
+} from './swap.ts';
+
+export * from './hookData.ts';
+export * from './route.ts';
+export * from './swap.ts';
+export * from './lp.ts';
+export * from './approvals.ts';
+
+export class TxReverted extends Error {
+  constructor(public readonly chain: ChainKey, public readonly txHash: Hex) {
+    super(`transaction on ${chain} reverted: ${txHash}`);
+    this.name = 'TxReverted';
+  }
+}
+
+export interface WriterOptions {
+  /** Signs locally; keys never leave the process. */
+  account: LocalAccount;
+  /** Defaults to the committed `main` deployment. */
+  deployment?: Deployment;
+  /** Per chain: reads default to the chain's read RPC, sends to `sendRpcUrl(chain)`. */
+  transports?: Partial<Record<ChainKey, { read?: Transport; send?: Transport }>>;
+  route?: Partial<Record<ChainKey, SwapRoute>>;
+  /** Clock in ms. */
+  now?: () => number;
+}
+
+export interface GemelWriter {
+  address: Address;
+  /** Signs a swap at `nonce` without sending it. Size and deadline are checked before any RPC call. */
+  signSwap(p: SwapParams, nonce: number): Promise<Hex>;
+  /** Sends a signed swap and waits for the hook to take it. */
+  sendSigned(chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder>;
+  swap(p: SwapParams): Promise<PlacedOrder>;
+  /** Sends whatever approvals the chain's swap route still lacks for USDC and gETH; returns their hashes. */
+  ensureApprovals(chain: ChainKey): Promise<Hex[]>;
+  deposit(chain: ChainKey, baseAmount: bigint, quoteAmount: bigint): Promise<Hex>;
+  requestWithdraw(chain: ChainKey, shares: bigint, minBase: bigint, minQuote: bigint): Promise<Hex>;
+  reclaim(chain: ChainKey, orderId: bigint): Promise<Hex>;
+  faucet(chain: ChainKey): Promise<Hex>;
+}
+
+const POLL_MS: Record<ChainKey, number> = { base: 200, unichain: 500 };
+const RECEIPT_TIMEOUT_MS = 120_000;
+/** How long a fresh approval may take to show on the read endpoint. */
+const VISIBLE_TIMEOUT_MS = 30_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The raw block, which keeps Base's `timestampMs`. A balanced endpoint can hand out a receipt from one node and
+ * answer the block query from another that has not reached it yet (null), so this retries for a while.
+ */
+async function rawBlock(chain: ChainKey, client: PublicClient, n: bigint): Promise<RawBlockTime> {
+  const t0 = Date.now();
+  for (;;) {
+    const block = (await client.request({ method: 'eth_getBlockByNumber', params: [toHex(n), false] })) as unknown as RawBlockTime | null;
+    if (block) return block;
+    if (Date.now() - t0 > VISIBLE_TIMEOUT_MS) throw new Error(`${chain}: block ${n} not served after ${VISIBLE_TIMEOUT_MS} ms`);
+    await sleep(POLL_MS[chain]);
+  }
+}
+
+/** The write half of the client: swaps, approvals and liquidity on either chain, signed by `account`. */
+export function createWriter(opts: WriterOptions): GemelWriter {
+  const { account } = opts;
+  const now = opts.now ?? Date.now;
+  const nowSec = () => Math.floor(now() / 1000);
+  let deployment = opts.deployment;
+  const dep = () => (deployment ??= loadDeployment('main'));
+  const routeOf = (chain: ChainKey) => opts.route?.[chain] ?? SWAP_ROUTE[chain];
+
+  const cache = new Map<ChainKey, { read: PublicClient; send: PublicClient; wallet: WalletClient }>();
+  const clients = (chain: ChainKey) => {
+    let c = cache.get(chain);
+    if (!c) {
+      const t = opts.transports?.[chain];
+      const readT = t?.read ?? http(CHAINS[chain].rpcUrls.default.http[0]);
+      const sendT = t?.send ?? http(sendRpcUrl(chain));
+      c = {
+        read: createPublicClient({ chain: CHAINS[chain], transport: readT, pollingInterval: POLL_MS[chain] }) as PublicClient,
+        send: createPublicClient({ chain: CHAINS[chain], transport: sendT, pollingInterval: POLL_MS[chain] }) as PublicClient,
+        wallet: createWalletClient({ account, chain: CHAINS[chain], transport: sendT }),
+      };
+      cache.set(chain, c);
+    }
+    return c;
+  };
+
+  const confirm = async (chain: ChainKey, hash: Hex) => {
+    const r = await clients(chain).send.waitForTransactionReceipt({ hash, pollingInterval: POLL_MS[chain], timeout: RECEIPT_TIMEOUT_MS });
+    if (r.status !== 'success') throw new TxReverted(chain, hash);
+    return r;
+  };
+
+  const sendCall = async (chain: ChainKey, call: Call): Promise<Hex> => {
+    const hash = await clients(chain).wallet.sendTransaction({ account, chain: CHAINS[chain], to: call.to, data: call.data });
+    await confirm(chain, hash);
+    return hash;
+  };
+
+  /** Waits until `isSet` holds on both endpoints, which balance across nodes that can trail by a block or two. */
+  const untilVisible = async (chain: ChainKey, isSet: (c: PublicClient) => Promise<boolean>) => {
+    const { read, send } = clients(chain);
+    const t0 = Date.now();
+    while (!((await isSet(read)) && (await isSet(send)))) {
+      if (Date.now() - t0 > VISIBLE_TIMEOUT_MS) throw new Error(`${chain}: approval not visible after ${VISIBLE_TIMEOUT_MS} ms`);
+      await sleep(POLL_MS[chain] * 2);
+    }
+  };
+
+  const signSwap = async (p: SwapParams, nonce: number): Promise<Hex> => {
+    const t = nowSec();
+    validateSwap(p, t);
+    const call = swapCall(p, { deployment: dep(), trader: account.address, route: routeOf(p.chain), routerDeadline: t + ROUTER_TTL_SEC });
+    const { send } = clients(p.chain);
+    const [block, tip] = await Promise.all([send.getBlock({ blockTag: 'latest' }), send.estimateMaxPriorityFeePerGas()]);
+    // Twice the base fee keeps a pre-signed swap valid through a few blocks of fee rises.
+    const maxFeePerGas = (block.baseFeePerGas ?? 0n) * 2n + tip;
+    return account.signTransaction({
+      type: 'eip1559',
+      chainId: CHAINS[p.chain].id,
+      to: call.to,
+      data: call.data,
+      value: 0n,
+      nonce,
+      gas: SWAP_GAS_LIMIT,
+      maxFeePerGas,
+      maxPriorityFeePerGas: tip,
+    });
+  };
+
+  const sendSigned = async (chain: ChainKey, raw: Hex, sentAtMs?: number): Promise<PlacedOrder> => {
+    const { send } = clients(chain);
+    const sent = sentAtMs ?? now();
+    const txHash = await send.sendRawTransaction({ serializedTransaction: raw });
+    const receipt = await send.waitForTransactionReceipt({ hash: txHash, pollingInterval: POLL_MS[chain], timeout: RECEIPT_TIMEOUT_MS });
+    if (receipt.status !== 'success') throw new SwapReverted(chain, txHash);
+    const placed = orderPlacedIn(dep().chains[chain].hook, receipt.logs);
+    if (!placed) throw new Error(`${chain}: ${txHash} placed no order`);
+    const t = blockTimeMs(await rawBlock(chain, send, receipt.blockNumber));
+    return {
+      chain,
+      orderId: placed.args.orderId,
+      txHash,
+      blockNumber: receipt.blockNumber,
+      originTsMs: t.ms,
+      resolutionMs: t.resolutionMs,
+      sentAtMs: sent,
+    };
+  };
+
+  return {
+    address: account.address,
+    signSwap,
+    sendSigned,
+
+    async swap(p) {
+      validateSwap(p, nowSec());
+      const nonce = await clients(p.chain).send.getTransactionCount({ address: account.address, blockTag: 'pending' });
+      const raw = await signSwap(p, nonce);
+      return sendSigned(p.chain, raw);
+    },
+
+    async ensureApprovals(chain) {
+      const c = dep().chains[chain];
+      const route = routeOf(chain);
+      const needs = await approvalsNeeded(clients(chain).read, {
+        owner: account.address,
+        route,
+        router: routerAddress(route, chain),
+        tokens: [c.usdc, c.gEth],
+        nowSec: nowSec(),
+      });
+      const hashes: Hex[] = [];
+      for (const need of needs) {
+        hashes.push(await sendCall(chain, need));
+        await untilVisible(chain, need.isSet);
+      }
+      return hashes;
+    },
+
+    async deposit(chain, baseAmount, quoteAmount) {
+      const c = dep().chains[chain];
+      const call = depositCall(c, baseAmount, quoteAmount);
+      for (const [token, amount] of [[c.gEth, baseAmount], [c.usdc, quoteAmount]] as const) {
+        if (amount === 0n) continue;
+        const isSet = async (pc: PublicClient) =>
+          (await pc.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [account.address, c.hook] })) >= amount;
+        if (await isSet(clients(chain).read)) continue;
+        await sendCall(chain, { to: token, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [c.hook, amount] }) });
+        await untilVisible(chain, isSet);
+      }
+      return sendCall(chain, call);
+    },
+
+    async requestWithdraw(chain, shares, minBase, minQuote) {
+      return sendCall(chain, requestWithdrawCall(dep().chains[chain], shares, minBase, minQuote));
+    },
+
+    async reclaim(chain, orderId) {
+      return sendCall(chain, reclaimCall(dep().chains[chain], orderId));
+    },
+
+    async faucet(chain) {
+      return sendCall(chain, faucetCall(dep().chains[chain]));
+    },
+  };
+}

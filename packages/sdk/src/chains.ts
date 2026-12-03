@@ -4,8 +4,10 @@ import type { ChainKey } from './results.ts';
 const env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {};
 
 /** Every RPC can be overridden with GEMEL_RPC_<NAME>. */
-export const rpcUrl = (name: 'BASE' | 'UNICHAIN' | 'LASNA' | 'BASE_MAINNET' | 'UNICHAIN_MAINNET', fallback: string): string =>
-  env[`GEMEL_RPC_${name}`] || fallback;
+export const rpcUrl = (
+  name: 'BASE' | 'BASE_SEND' | 'UNICHAIN' | 'LASNA' | 'BASE_MAINNET' | 'UNICHAIN_MAINNET',
+  fallback: string,
+): string => env[`GEMEL_RPC_${name}`] || fallback;
 
 export const RPC_DEFAULTS = {
   base: 'https://base-sepolia-rpc.publicnode.com',
@@ -15,6 +17,13 @@ export const RPC_DEFAULTS = {
   baseMainnet: 'https://base-rpc.publicnode.com',
   unichainMainnet: 'https://mainnet.unichain.org',
 } as const;
+
+/**
+ * Where transactions go: Base Sepolia's own endpoint (fast to accept, but its 200-block log cap rules it out for
+ * reads), Unichain Sepolia's public RPC. Reads use `CHAINS[chain]`.
+ */
+export const sendRpcUrl = (chain: ChainKey): string =>
+  chain === 'base' ? rpcUrl('BASE_SEND', RPC_DEFAULTS.baseSend) : rpcUrl('UNICHAIN', RPC_DEFAULTS.unichain);
 
 /** eth_getLogs spans to use per public endpoint (each is below the measured cap). */
 export const LOG_RANGE: Record<ChainKey | 'lasna', number> = { base: 2000, unichain: 1000, lasna: 10000 };

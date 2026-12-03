@@ -199,4 +199,61 @@ export const OmniAbResult = z.object({
   live: LiveAb.nullable(),
 });
 export type OmniAbResult = z.infer<typeof OmniAbResult>;
+
+export const SwapRoute = z.enum(['universal-router', 'pool-swap-test']);
+export type SwapRoute = z.infer<typeof SwapRoute>;
+
+const Addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+const UintStr = z.string().regex(/^\d+$/);
+
+/** One live swap into a Gemel pool through a router, with the exact calldata it sent. */
+export const SwapRouteChain = z.object({
+  chain: ChainKey,
+  chainId: z.number().int(),
+  route: SwapRoute,
+  router: Addr,
+  hook: Addr,
+  trader: Addr,
+  params: z.object({
+    poolKey: z.object({ currency0: Addr, currency1: Addr, fee: z.number().int(), tickSpacing: z.number().int(), hooks: Addr }),
+    zeroForOne: z.boolean(),
+    amountIn: UintStr,
+    minOut: UintStr,
+    /** The order's own deadline inside the hook data (0 = market order). */
+    hookDeadline: z.number().int().nonnegative(),
+    recipient: Addr,
+    /** The router's transaction deadline, unix seconds. */
+    routerDeadline: z.number().int().positive(),
+    /** Whether the router plan ends with a TAKE_ALL of the output currency. */
+    takeAll: z.boolean(),
+  }),
+  calldata: Hex,
+  /** Every plan tried, in order, each simulated with eth_call before anything was sent. */
+  attempts: z.array(z.object({ route: SwapRoute, takeAll: z.boolean(), ok: z.boolean(), error: z.string().optional() })),
+  approvals: z.array(z.object({ what: z.string(), txHash: Hex })),
+  txHash: Hex,
+  blockNumber: z.number().int(),
+  gasUsed: z.number().int(),
+  orderId: z.number().int().positive(),
+  orderRecipient: Addr,
+  fill: z
+    .object({
+      status: z.enum(['filled', 'refunded']),
+      settleTxHash: Hex,
+      settleBlock: z.number().int(),
+      /** Paid to the recipient in the settle transaction, raw units of the output (or refunded input). */
+      amountOut: UintStr,
+    })
+    .nullable(),
+});
+export type SwapRouteChain = z.infer<typeof SwapRouteChain>;
+
+export const SwapRouteResult = z.object({
+  schema: z.literal('gemel.swaproute/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  inputs: z.record(z.unknown()),
+  chains: z.object({ base: SwapRouteChain, unichain: SwapRouteChain }),
+});
+export type SwapRouteResult = z.infer<typeof SwapRouteResult>;
 export { Sha };
