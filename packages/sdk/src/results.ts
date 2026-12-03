@@ -256,4 +256,165 @@ export const SwapRouteResult = z.object({
   chains: z.object({ base: SwapRouteChain, unichain: SwapRouteChain }),
 });
 export type SwapRouteResult = z.infer<typeof SwapRouteResult>;
+/** Where a fill went: its own chain, and whether its batch also paid the other chain (netted across both). */
+export const LatencyPath = z.enum(['base-solo', 'base-netted', 'unichain-solo', 'unichain-netted']);
+export type LatencyPath = z.infer<typeof LatencyPath>;
+export const LatencyPhase = z.enum(['A', 'B', 'C', 'D']);
+export type LatencyPhase = z.infer<typeof LatencyPhase>;
+
+const Ms = z.number().nullable();
+const BlockStats = z.object({ p50: z.number().nullable(), p95: z.number().nullable(), max: z.number().nullable() });
+
+/** Fill latency over a set of samples; percentiles are nearest rank, `p99Ms` only from 100 samples up. */
+export const LatencyStats = z.object({
+  n: z.number().int().nonnegative(),
+  p50Ms: Ms,
+  p95Ms: Ms,
+  p99Ms: Ms,
+  minMs: Ms,
+  maxMs: Ms,
+  /** Resolution of the block times the samples come from: 200 on Base, 1000 on Unichain. */
+  resolutionMs: z.union([z.literal(200), z.literal(1000)]),
+  /** Origin-chain blocks from the order's block to the block that paid it. */
+  settleBlocks: BlockStats,
+  /** Lasna blocks from `OrderSeen` to the `BatchCleared` that sent the fill. */
+  seenToClearBlocks: BlockStats,
+});
+export type LatencyStats = z.infer<typeof LatencyStats>;
+
+/** One complete fill: every leg found, latency from origin and settle block times on the order's own chain. */
+export const LatencySample = z.object({
+  key: z.string(),
+  phase: LatencyPhase,
+  group: z.string().optional(),
+  chain: ChainKey,
+  side: Side,
+  path: LatencyPath,
+  orderId: UintStr,
+  amountIn: UintStr,
+  amountOut: UintStr,
+  originTx: Hex,
+  originBlock: z.number().int(),
+  originTsMs: z.number().int(),
+  seenLasnaBlock: z.number().int(),
+  seenLasnaTx: Hex,
+  batchId: z.number().int(),
+  clearLasnaBlock: z.number().int(),
+  clearLasnaTx: Hex,
+  crossChain: z.boolean(),
+  priceX96: UintStr,
+  settleId: z.number().int(),
+  settleTx: Hex,
+  settleBlock: z.number().int(),
+  settleTsMs: z.number().int(),
+  settleBlocksAfterOrigin: z.number().int(),
+  seenToClearBlocks: z.number().int(),
+  skips: z.number().int().nonnegative(),
+  latencyMs: z.number().int().nonnegative(),
+  resolutionMs: z.union([z.literal(200), z.literal(1000)]),
+  /** Local clock: the fill first seen by polling the hook, minus the moment the signed swap was handed to the RPC. */
+  clientMs: z.number().int().nullable(),
+});
+export type LatencySample = z.infer<typeof LatencySample>;
+
+/** An order that is not a sample: refunded, reclaimed, stuck, still pending, incompletely traced or never placed. */
+export const LatencyOther = z.object({
+  key: z.string(),
+  phase: LatencyPhase,
+  group: z.string().optional(),
+  chain: ChainKey,
+  side: Side,
+  outcome: z.enum(['filled', 'refunded', 'reclaimed', 'stuck', 'pending', 'reverted', 'send-failed', 'sign-failed']),
+  incomplete: z.boolean(),
+  orderId: UintStr.nullable(),
+  originTx: Hex.nullable(),
+  settleTx: Hex.nullable(),
+  /** For a refund: settle block time minus origin block time. */
+  refundLatencyMs: z.number().int().nullable(),
+  error: z.string().optional(),
+});
+export type LatencyOther = z.infer<typeof LatencyOther>;
+
+export const LatencyExample = z.object({
+  orderId: UintStr,
+  originTx: Hex,
+  /** The Lasna transaction that cleared the batch and sent the settlement. */
+  lasnaTx: Hex,
+  settleTx: Hex,
+  latencyMs: z.number().int(),
+});
+export type LatencyExample = z.infer<typeof LatencyExample>;
+
+const PathRecord = <T extends z.ZodTypeAny>(t: T) =>
+  z.object({ 'base-solo': t, 'base-netted': t, 'unichain-solo': t, 'unichain-netted': t });
+
+export const LatencyResult = z.object({
+  schema: z.literal('gemel.latency/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  inputs: z.record(z.unknown()),
+  instance: z.enum(['main', 'ab7']),
+  batchBlocks: z.number().int().positive(),
+  /** First origin block time to last settle block time, unix seconds. */
+  window: z.object({ fromSec: z.number().int(), toSec: z.number().int() }),
+  /** Complete fills: the latency samples. */
+  n: z.number().int().nonnegative(),
+  /** Orders handed to the RPC (placed or not). */
+  sent: z.number().int().nonnegative(),
+  outcomes: z.object({
+    filled: z.number().int().nonnegative(),
+    refunded: z.number().int().nonnegative(),
+    reclaimed: z.number().int().nonnegative(),
+    stuck: z.number().int().nonnegative(),
+    pending: z.number().int().nonnegative(),
+  }),
+  /** Orders with a leg no endpoint served (counted in `outcomes`, never sampled). */
+  incomplete: z.number().int().nonnegative(),
+  /** Swaps that reverted, were refused by the RPC, or could not be signed: no order was placed. */
+  notPlaced: z.object({ reverted: z.number().int().nonnegative(), sendFailed: z.number().int().nonnegative(), signFailed: z.number().int().nonnegative() }),
+  paths: PathRecord(LatencyStats),
+  byPhase: z.array(LatencyStats.extend({ phase: LatencyPhase, chain: ChainKey })),
+  /** Cross-chain pairs sent so both origin blocks seal together. */
+  pairs: z.object({
+    sent: z.number().int().nonnegative(),
+    bothFilled: z.number().int().nonnegative(),
+    sameLasnaBlock: z.number().int().nonnegative(),
+    sameBatch: z.number().int().nonnegative(),
+  }),
+  bursts: z.array(
+    z.object({
+      group: z.string(),
+      sent: z.number().int().nonnegative(),
+      filled: z.number().int().nonnegative(),
+      batches: z.number().int().nonnegative(),
+      crossChainBatches: z.number().int().nonnegative(),
+    }),
+  ),
+  lasna: z.object({ seenToClearBlocks: BlockStats }),
+  client: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms, p95Ms: Ms, pollMs: z.number().int().positive() }),
+  moves: z.object({
+    gETH: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms }),
+    USDC: z.object({ n: z.number().int().nonnegative(), p50Ms: Ms }),
+  }),
+  /** lREACT the clearing contract spent on the run: its balance before, after (once idle), and per order sent. */
+  lreact: z.object({
+    startWei: UintStr,
+    endWei: UintStr,
+    spentWei: UintStr,
+    orders: z.number().int().nonnegative(),
+    perOrder: z.number().nonnegative().nullable(),
+    pilot: z.object({ orders: z.number().int().nonnegative(), spentWei: UintStr, perOrder: z.number().nonnegative().nullable() }).nullable(),
+  }),
+  examples: PathRecord(z.array(LatencyExample)),
+  samples: z.array(LatencySample),
+  others: z.array(LatencyOther),
+  method: z.string(),
+  /** Reference points the measured numbers are read against; quoted, not measured here. */
+  context: z.object({
+    keeper: z.object({ ms: z.number(), source: z.string() }),
+    legacyBlockSec: z.number(),
+    text: z.string(),
+  }),
+});
+export type LatencyResult = z.infer<typeof LatencyResult>;
 export { Sha };
