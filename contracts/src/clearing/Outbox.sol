@@ -126,6 +126,9 @@ library Outbox {
     /// @notice Closes settlement `id` on its acknowledgement. If `unseen` of its items were skipped by its chain
     ///         and their skips have not been handled yet, it still counts as open until `skipSeen` has seen them
     ///         all: their fills are undone only then, and no LP may leave in between.
+    /// @dev There is no other way out: should a skip never be handled and its trader never reclaim the order, the
+    ///      settlement counts as open for good, and LP exits and deposits wait (trading goes on, the LP hold coming
+    ///      back now and then). Reactive delivers every log of a transaction, so this takes a lost reaction.
     function closeSettle(Data storage o, uint64 id, uint256 unseen) internal {
         if (unseen == 0) {
             close(o, SETTLE, id);

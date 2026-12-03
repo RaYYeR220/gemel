@@ -104,6 +104,32 @@ export const gemelHookAbi = [
   },
   {
     "type": "function",
+    "name": "MIN_DEPOSIT_BASE",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MIN_DEPOSIT_QUOTE",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MIN_SELL_IN",
     "inputs": [],
     "outputs": [
@@ -2535,6 +2561,11 @@ export const gemelHookAbi = [
   },
   {
     "type": "error",
+    "name": "DepositTooSmall",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "EnforcedPause",
     "inputs": []
   },
@@ -2682,6 +2713,11 @@ export const gemelHookAbi = [
   {
     "type": "error",
     "name": "TransferFailed",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "UnpayableRecipient",
     "inputs": []
   },
   {

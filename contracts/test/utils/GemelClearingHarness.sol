@@ -19,6 +19,7 @@ contract GemelClearingHarness is GemelClearing {
         _ledger.reserveQuote = rq;
         _ledger.custody[0] = [base0, quote0];
         _ledger.custody[1] = [base1, quote1];
+        _ops.seeded = 3;
     }
 
     /// @notice Takes the oldest open order into Settling, outside any settlement.
@@ -74,6 +75,12 @@ contract GemelClearingHarness is GemelClearing {
     /// @notice Sets what the pool owes of asset `a` beyond its reserve, as an undone fill would leave it.
     function setReserveDebt(Asset a, uint128 value) external {
         _ledger.reserveDebt[uint8(a)] = value;
+    }
+
+    /// @notice Moves `n` of `from`'s LP shares to `to`, as if `to` had deposited them.
+    function moveShares(address from, address to, uint256 n) external {
+        _ledger.shares[from] -= n;
+        _ledger.shares[to] += n;
     }
 
     /// @notice Settlements not yet closed, Stuck ones included.

@@ -1,5 +1,5 @@
 import { encodeFunctionData, type Address, type Hex } from 'viem';
-import { gemelHookAbi, gemelTokenAbi } from '../abi/index.ts';
+import { gemelHookAbi } from '../abi/index.ts';
 import type { ChainDeployment } from '../types.ts';
 
 const UINT128_MAX = 2n ** 128n - 1n;
@@ -55,7 +55,3 @@ export function reclaimCall(chain: ChainDeployment, orderId: bigint): Call {
   return { to: chain.hook, data: encodeFunctionData({ abi: gemelHookAbi, functionName: 'reclaim', args: [orderId] }) };
 }
 
-/** 0.01 test gETH, once an hour per address. */
-export function faucetCall(chain: ChainDeployment): Call {
-  return { to: chain.gEth, data: encodeFunctionData({ abi: gemelTokenAbi, functionName: 'faucet' }) };
-}

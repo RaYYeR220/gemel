@@ -6,7 +6,9 @@
   "scripts": {
     "test": "vitest run",
     "fetch:data": "tsx src/fetch/index.ts && tsx src/realGap.ts",
-    "replay": "tsx src/replay/run.ts"
+    "replay": "tsx src/replay/run.ts",
+    "bench:latency": "tsx src/latency/cli.ts",
+    "verify:onchain": "tsx src/verify-onchain.ts"
   },
   "dependencies": { "@gemel/sdk": "workspace:*", "viem": "^2.21.0", "zod": "^3.23.8" },
   "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.6.0", "vitest": "^2.1.0", "@types/node": "^22.0.0" }

@@ -187,6 +187,5 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
     deposit: (chain, b, q) => w('deposit').deposit(chain, b, q),
     requestWithdraw: (chain, s, mb, mq) => w('requestWithdraw').requestWithdraw(chain, s, mb, mq),
     reclaim: (chain, orderId) => w('reclaim').reclaim(chain, orderId),
-    faucet: (chain) => w('faucet').faucet(chain),
   };
 }

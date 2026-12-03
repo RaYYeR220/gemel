@@ -18,7 +18,7 @@ import { DEFAULT_SLIPPAGE_BPS, minOutFromQuote, quoteFromState } from '../quote.
 import type { ChainKey, SwapRoute } from '../results.ts';
 import type { Deployment } from '../types.ts';
 import { approvalsNeeded } from './approvals.ts';
-import { depositCall, faucetCall, reclaimCall, requestWithdrawCall, type Call } from './lp.ts';
+import { depositCall, reclaimCall, requestWithdrawCall, type Call } from './lp.ts';
 import { SWAP_ROUTE, routerAddress } from './route.ts';
 import {
   ROUTER_TTL_SEC,
@@ -78,7 +78,6 @@ export interface GemelWriter {
   deposit(chain: ChainKey, baseAmount: bigint, quoteAmount: bigint): Promise<Hex>;
   requestWithdraw(chain: ChainKey, shares: bigint, minBase: bigint, minQuote: bigint): Promise<Hex>;
   reclaim(chain: ChainKey, orderId: bigint): Promise<Hex>;
-  faucet(chain: ChainKey): Promise<Hex>;
 }
 
 const POLL_MS: Record<ChainKey, number> = { base: 200, unichain: 500 };
@@ -254,10 +253,6 @@ export function createWriter(opts: WriterOptions): GemelWriter {
 
     async reclaim(chain, orderId) {
       return sendCall(chain, reclaimCall(dep().chains[chain], orderId));
-    },
-
-    async faucet(chain) {
-      return sendCall(chain, faucetCall(dep().chains[chain]));
     },
   };
 }

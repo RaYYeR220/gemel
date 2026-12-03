@@ -21,7 +21,7 @@ import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/Pool
 import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
-import {Asset, Fill, MoveFailure, SkipReason} from "../GemelTypes.sol";
+import {Asset, Fill, MIN_LP_BASE, MIN_LP_QUOTE, MoveFailure, SkipReason} from "../GemelTypes.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {GemelToken} from "../token/GemelToken.sol";
 
@@ -121,6 +121,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         contract's bounded queue.
     uint256 public constant MIN_BUY_IN = 0.1e6;
     uint256 public constant MIN_SELL_IN = 1e14;
+    /// @notice Smallest nonzero leg of an LP deposit: 0.001 gETH and 1 USDC. Each deposit is work for the
+    ///         clearing contract, and a dust one would only be refunded.
+    uint256 public constant MIN_DEPOSIT_BASE = MIN_LP_BASE;
+    uint256 public constant MIN_DEPOSIT_QUOTE = MIN_LP_QUOTE;
     /// @notice `reclaim` opens at `max(placedAt + RECLAIM_DELAY, deadline) + RECLAIM_GRACE`. The clearing
     ///         contract stops filling an order well before that, so a reclaim never races a fill.
     uint256 public constant RECLAIM_DELAY = 300;
@@ -184,6 +188,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     error NotPending();
     error TooEarly();
     error ZeroDeposit();
+    error DepositTooSmall();
+    error UnpayableRecipient();
     error ZeroShares();
     error TooManyFills();
     error OutOfGasForItem();
@@ -302,6 +308,12 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         and the clearing contract on Reactive mints the shares once the deposit has matured.
     function deposit(uint128 baseAmount, uint128 quoteAmount) external whenNotPaused {
         if (baseAmount == 0 && quoteAmount == 0) revert ZeroDeposit();
+        if ((baseAmount != 0 && baseAmount < MIN_DEPOSIT_BASE) || (quoteAmount != 0 && quoteAmount < MIN_DEPOSIT_QUOTE))
+        {
+            revert DepositTooSmall();
+        }
+        // LP payouts go to the depositor; USDC would refuse to pay a blacklisted one.
+        if (_blacklisted(msg.sender)) revert UnpayableRecipient();
         uint64 depositId = nextDepositId++;
         if (baseAmount > 0) IERC20(address(gEth)).safeTransferFrom(msg.sender, address(this), baseAmount);
         if (quoteAmount > 0) usdc.safeTransferFrom(msg.sender, address(this), quoteAmount);
@@ -313,6 +325,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         Shares live on Reactive, so this only records the request; the payout arrives as `LpPaid`.
     function requestWithdraw(uint128 shares, uint128 minBase, uint128 minQuote) external {
         if (shares == 0) revert ZeroShares();
+        // The payout goes to the requester; USDC would refuse to pay a blacklisted one.
+        if (_blacklisted(msg.sender)) revert UnpayableRecipient();
         uint64 withdrawId = nextWithdrawId++;
         emit WithdrawRequested(withdrawId, msg.sender, shares, minBase, minQuote);
     }
@@ -714,8 +728,28 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         if (recipient == address(0) || recipient == address(this) || recipient == address(poolManager)) {
             revert BadRecipient();
         }
+        // The recipient takes both the fill and any refund. One the tokens cannot be paid to (a token contract, or
+        // an address USDC blacklists, as Circle's FiatToken does its own) would make a fill fail after its input
+        // had paid others in the batch, so it is refused here. One blacklisted after placement is not caught.
+        if (recipient == address(usdc) || recipient == address(gEth) || _blacklisted(recipient)) {
+            revert UnpayableRecipient();
+        }
         if (deadline != 0 && (deadline <= block.timestamp || deadline > block.timestamp + LIMIT_MAX_TTL)) {
             revert BadDeadline();
+        }
+    }
+
+    /// @dev Whether USDC reports `who` blacklisted. A token without `isBlacklisted`, or an answer too short to read,
+    ///      counts as no.
+    function _blacklisted(address who) internal view returns (bool blacklisted) {
+        address token = address(usdc);
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            // isBlacklisted(address)
+            mstore(ptr, shl(224, 0xfe575a87))
+            mstore(add(ptr, 4), who)
+            let ok := staticcall(gas(), token, ptr, 0x24, 0x00, 0x20)
+            blacklisted := and(and(ok, gt(returndatasize(), 31)), iszero(iszero(mload(0x00))))
         }
     }
 

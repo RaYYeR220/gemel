@@ -3,40 +3,40 @@
 export const deployments: { main?: unknown; ab7?: unknown; control?: unknown } = {
   "main": {
     "lasna": {
-      "rc": "0xE948D7ecB9C50aA21EA8964900A0DE02187235Fc",
-      "engine": "0x1AdF11e04E5208c0db40651b14a79Fc1b663f647",
-      "operations": "0x0a24eabF593A684310F66e7950A678E45cdE32e8",
-      "lpOps": "0x26bD11784A3E97b50576C075aeF6ecEfD3d20D34",
-      "deployBlock": 9836212
+      "rc": "0xe0009D871A554a3B170250BD05209E4dA2aB1089",
+      "engine": "0xdddC63D0dAe349F99d95d123085b279142d32a9A",
+      "operations": "0x9606f89E3D2147Ea26114856A629105bd38D233f",
+      "lpOps": "0x25234FAc9f0057c21E963eab77E05e33aa589E81",
+      "deployBlock": 9839462
     },
     "chains": {
       "base": {
         "chainId": 84532,
-        "hook": "0x3b70B5B7bda6B6F7f1A16449F3f9D91e69e46888",
-        "gEth": "0x8d703D0c2e1da547EE325Dd6E01507c093993f94",
+        "hook": "0xf99E6D4348E0029550Ad48De4A625A33cAf06888",
+        "gEth": "0xD31d8a6775359359B06d1E17cA3a603F671Ae11F",
         "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
         "poolKey": {
           "currency0": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-          "currency1": "0x8d703D0c2e1da547EE325Dd6E01507c093993f94",
+          "currency1": "0xD31d8a6775359359B06d1E17cA3a603F671Ae11F",
           "fee": 0,
           "tickSpacing": 1,
-          "hooks": "0x3b70B5B7bda6B6F7f1A16449F3f9D91e69e46888"
+          "hooks": "0xf99E6D4348E0029550Ad48De4A625A33cAf06888"
         },
-        "deployBlock": 66798625
+        "deployBlock": 66816169
       },
       "unichain": {
         "chainId": 1301,
-        "hook": "0x3Bb130d4F864fdb5d74CD94127De4016A6cca888",
-        "gEth": "0xc70aBFA3ce917F8D82780Ac1cb6a30E603f2C815",
+        "hook": "0xB2679f9C9E63043024e69B3CE914ba0CDf772888",
+        "gEth": "0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b",
         "usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
         "poolKey": {
           "currency0": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
-          "currency1": "0xc70aBFA3ce917F8D82780Ac1cb6a30E603f2C815",
+          "currency1": "0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b",
           "fee": 0,
           "tickSpacing": 1,
-          "hooks": "0x3Bb130d4F864fdb5d74CD94127De4016A6cca888"
+          "hooks": "0xB2679f9C9E63043024e69B3CE914ba0CDf772888"
         },
-        "deployBlock": 69429187
+        "deployBlock": 69432699
       }
     }
   }

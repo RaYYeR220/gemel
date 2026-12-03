@@ -13,32 +13,6 @@ export const gemelTokenAbi = [
   },
   {
     "type": "function",
-    "name": "FAUCET_AMOUNT",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "FAUCET_COOLDOWN",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "OWNER_MINT_CAP",
     "inputs": [],
     "outputs": [
@@ -150,13 +124,6 @@ export const gemelTokenAbi = [
   },
   {
     "type": "function",
-    "name": "faucet",
-    "inputs": [],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
     "name": "hook",
     "inputs": [],
     "outputs": [
@@ -164,25 +131,6 @@ export const gemelTokenAbi = [
         "name": "",
         "type": "address",
         "internalType": "address"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "lastFaucetAt",
-    "inputs": [
-      {
-        "name": "account",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "timestamp",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -539,17 +487,6 @@ export const gemelTokenAbi = [
         "name": "spender",
         "type": "address",
         "internalType": "address"
-      }
-    ]
-  },
-  {
-    "type": "error",
-    "name": "FaucetCooldown",
-    "inputs": [
-      {
-        "name": "availableAt",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ]
   },

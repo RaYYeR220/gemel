@@ -4,6 +4,7 @@ pragma solidity ^0.8.29;
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 
+import {MIN_LP_BASE, MIN_LP_QUOTE} from "../GemelTypes.sol";
 import {IGemelClearing} from "../interfaces/IGemelClearing.sol";
 import {IGemelHook} from "../interfaces/IGemelHook.sol";
 import {ClearingState} from "./ClearingState.sol";
@@ -32,33 +33,53 @@ library LpOps {
     uint64 private constant WAITING = Operations.WAITING;
     uint256 private constant MATURITY_BLOCKS = Operations.MATURITY_BLOCKS;
     uint256 private constant MINIMUM_LIQUIDITY = Operations.MINIMUM_LIQUIDITY;
+    /// @notice Smallest exit, as the hook's smallest deposit: one leg of at least 0.001 gETH or 1 USDC. A smaller
+    ///         one is refused unless it redeems all of the LP's shares.
+    uint256 internal constant MIN_EXIT_BASE = MIN_LP_BASE;
+    uint256 internal constant MIN_EXIT_QUOTE = MIN_LP_QUOTE;
     uint64 private constant CALLBACK_GAS_LIMIT = Operations.CALLBACK_GAS_LIMIT;
     uint256 private constant LP_SCAN = Operations.LP_SCAN;
     uint8 private constant MOVE_NONE = Operations.MOVE_NONE;
 
+    /// @notice Longest the order flow keeps yielding for one LP hold: a settlement's whole resend budget.
+    uint256 internal constant HOLD_BLOCKS = Outbox.ACK_TIMEOUT_BLOCKS * (1 + Outbox.MAX_RESENDS);
+
     ISystemContract private constant SYSTEM = ISystemContract(payable(0x8888888888888888888888888888888888888888));
 
     /// @notice Whether the order flow should keep yielding so the open settlements drain: an LP exit or a matured
-    ///         deposit waits for them, and trading would keep opening new ones. A hold ends `holdBlocks` after it
-    ///         began, so a Stuck settlement cannot halt trading; another can begin only once nothing waits.
+    ///         deposit waits for them, and trading would keep opening new ones. A hold ends `HOLD_BLOCKS` after it
+    ///         began, or earlier once nothing waits; either way another can begin only after as long again without
+    ///         one. So no stream of LP events can hold trading back more than one window in two, a Stuck settlement
+    ///         cannot halt it, and one answered late cannot leave the LP step waiting for good.
     // A Reactive block number fits 32 bits for well over a century.
     // forge-lint: disable-next-item(unsafe-typecast)
-    function holdForLp(Operations.Data storage s, Outbox.Data storage o, uint256 holdBlocks) external returns (bool) {
-        if (o.settlesOpen() == 0 || !_waitsOnSettlements(s)) {
-            if (s.lpHoldUntil != 0) s.lpHoldUntil = 0;
+    function holdForLp(Operations.Data storage s, Ledger.Data storage l, Outbox.Data storage o)
+        external
+        returns (bool)
+    {
+        uint32 until = s.lpHoldUntil;
+        if (o.settlesOpen() == 0 || !_waitsOnSettlements(s, l)) {
+            // A hold that ends early still starts the cooldown, so the LP side never holds more than one window in
+            // two, however it is fed.
+            if (until != 0 && block.number <= until) s.lpHoldUntil = uint32(block.number - 1);
             return false;
         }
-        uint32 until = s.lpHoldUntil;
-        if (until == 0) {
-            s.lpHoldUntil = uint32(block.number + holdBlocks);
+        if (until == 0 || block.number > until + HOLD_BLOCKS) {
+            s.lpHoldUntil = uint32(block.number + HOLD_BLOCKS);
             return true;
         }
         return block.number <= until;
     }
 
-    /// @dev Whether an LP exit or a matured deposit waits for the open settlements to close.
-    function _waitsOnSettlements(Operations.Data storage s) private view returns (bool) {
-        if (s.exitHead != s.exitTail) return true;
+    /// @dev Whether an LP step waits for the open settlements to close: the oldest withdraw request, if its LP still
+    ///      has the shares and the pool owes no reserve debt (otherwise draining would not let it go), or a matured
+    ///      deposit.
+    function _waitsOnSettlements(Operations.Data storage s, Ledger.Data storage l) private view returns (bool) {
+        uint32 head = s.exitHead;
+        if (head != s.exitTail) {
+            Operations.Exit storage x = s.exits[head];
+            if (l.shares[x.lp] >= x.shares && !l.indebted()) return true;
+        }
         uint32 pos = s.depositHead;
         if (pos == s.depositTail) return false;
         return block.number >= uint256(s.deposits[s.depositQueue[pos / 3][pos % 3]].arrivalBlock) + MATURITY_BLOCKS;
@@ -73,7 +94,16 @@ library LpOps {
         ClearingState.Lane[2] storage lanes,
         address owner
     ) external returns (bool) {
-        return _mature(s, l, o, lanes, owner) || _nextExit(s, l, o) || _payLp(s, l, o, lanes);
+        // Deposits and withdraw requests take turns going first, so a stream of one cannot starve the other.
+        bool exitFirst = s.exitFirst;
+        bool ran = exitFirst
+            ? _nextExit(s, l, o) || _mature(s, l, o, lanes, owner)
+            : _mature(s, l, o, lanes, owner) || _nextExit(s, l, o);
+        if (ran) {
+            s.exitFirst = !exitFirst;
+            return true;
+        }
+        return _payLp(s, l, o, lanes);
     }
 
     // ---------------------------------------------------------------- LP events
@@ -97,9 +127,13 @@ library LpOps {
         s.depositTail = pos + 1;
     }
 
-    /// @notice A withdraw request. It is valued at once if no settlement is open, the pool owes no reserve debt
-    ///         and none is waiting ahead of it; otherwise it waits its turn, so no fill it is valued with can be
-    ///         undone after the LP has left, and no LP leaves a pool in debt. A replay is ignored.
+    /// @notice A withdraw request. One from an LP without the shares it names is refused at once (reason 1) and
+    ///         never waits or holds trading back. That includes a request sent before the LP's own deposit has
+    ///         matured: a frontend should wait for `SharesMinted`. Otherwise it is valued at once if no settlement is
+    ///         open, the pool owes no reserve debt and none is waiting ahead of it; else it waits its turn, so no
+    ///         fill it is valued with can be undone after the LP has left, and no LP leaves a pool in debt. Such a
+    ///         waiting request may hold trading back for one window (see `holdForLp`), even one that is then refused
+    ///         for its minimums. A replay is ignored.
     function onWithdrawRequested(
         Operations.Data storage s,
         Ledger.Data storage l,
@@ -113,6 +147,9 @@ library LpOps {
     ) external {
         uint256 key = _key(chain, withdrawId);
         if (s.withdrawals[key] != 0) return;
+        if (shares == 0 || l.shares[lp] < shares) return _reject(s, key, chain, withdrawId, 1);
+        // One waiting request per LP, so one LP cannot line up a stream of them ahead of everyone else's.
+        if (s.exitWaiting[lp]) return _reject(s, key, chain, withdrawId, 4);
         uint32 tail = s.exitTail;
         if (tail == s.exitHead && o.settlesOpen() == 0 && !l.indebted()) {
             _exit(s, l, chain, withdrawId, lp, shares, minBase, minQuote);
@@ -120,6 +157,7 @@ library LpOps {
         }
         s.exits[tail] = Operations.Exit(lp, chain, withdrawId, shares, minBase, minQuote);
         s.exitTail = tail + 1;
+        s.exitWaiting[lp] = true;
         s.withdrawals[key] = WAITING;
     }
 
@@ -175,6 +213,10 @@ library LpOps {
         (address lp, uint8 chain, uint128 b, uint128 q) = (d.lp, d.chain, d.baseAmount, d.quoteAmount);
         (uint256 minted, uint256 usedB, uint256 usedQ) = _shares(l, b, q);
         if (minted != 0) {
+            // casting to 'uint8' is safe because a chain index is 0 or 1
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint8 bit = uint8(1 << chain);
+            if (s.seeded & bit == 0) s.seeded |= bit;
             l.shares[lp] += minted;
             l.addReserves(int256(usedB), int256(usedQ));
             l.credit(chain, Ledger.BASE, usedB);
@@ -222,16 +264,19 @@ library LpOps {
     /// @dev Values the oldest waiting withdraw request, once no settlement is open and no reserve debt is owed.
     function _nextExit(Operations.Data storage s, Ledger.Data storage l, Outbox.Data storage o) private returns (bool) {
         uint32 pos = s.exitHead;
-        if (pos == s.exitTail || o.settlesOpen() != 0 || l.indebted()) return false;
+        if (pos == s.exitTail) return false;
         Operations.Exit memory x = s.exits[pos];
+        // One its LP no longer has the shares for is refused at once (by `_exit`), whatever else is open.
+        if (l.shares[x.lp] >= x.shares && (o.settlesOpen() != 0 || l.indebted())) return false;
+        delete s.exitWaiting[x.lp];
         delete s.exits[pos];
         s.exitHead = pos + 1;
         _exit(s, l, x.chain, x.withdrawId, x.lp, x.shares, x.minBase, x.minQuote);
         return true;
     }
 
-    /// @dev Values a withdraw request at the current reserves and pays it, or rejects it: reason 1 when the LP holds
-    ///      too few shares, reason 2 when its part is below its minimums (the shares are never taken).
+    /// @dev Values a withdraw request at the current reserves and pays it, or rejects it (see `_reject`; the shares
+    ///      are never taken).
     // casting to 'uint128' is safe because each amount is a part of a 128-bit reserve
     // forge-lint: disable-next-item(unsafe-typecast)
     function _exit(
@@ -246,24 +291,30 @@ library LpOps {
     ) private {
         uint256 key = _key(chain, withdrawId);
         uint256 held = l.shares[lp];
-        if (shares == 0 || held < shares) {
-            s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 1);
-            return;
-        }
+        if (shares == 0 || held < shares) return _reject(s, key, chain, withdrawId, 1);
         uint256 total = l.totalShares;
         uint256 baseAmount = FullMath.mulDiv(l.reserveBase, shares, total);
         uint256 quoteAmount = FullMath.mulDiv(l.reserveQuote, shares, total);
         if (baseAmount < minBase || quoteAmount < minQuote || baseAmount + quoteAmount == 0) {
-            s.withdrawals[key] = REJECTED;
-            emit IGemelClearing.WithdrawRejected(chain, withdrawId, 2);
-            return;
+            return _reject(s, key, chain, withdrawId, 2);
+        }
+        // A dust exit costs the pool a payout and its acknowledgement for next to nothing: only a whole balance may.
+        if (shares != held && baseAmount < MIN_EXIT_BASE && quoteAmount < MIN_EXIT_QUOTE) {
+            return _reject(s, key, chain, withdrawId, 3);
         }
         l.shares[lp] = held - shares;
         l.totalShares = total - shares;
         emit IGemelClearing.SharesBurned(lp, shares);
         l.addReserves(-int256(baseAmount), -int256(quoteAmount));
         s.withdrawals[key] = _payOut(s, l, lp, chain, baseAmount, quoteAmount);
+    }
+
+    /// @dev Refuses withdraw request `key`: reason 1 too few shares, 2 below its minimums, 3 dust (both legs under
+    ///      the smallest exit and not the LP's whole balance), 4 another request of the LP's still waits. Nothing is
+    ///      taken.
+    function _reject(Operations.Data storage s, uint256 key, uint8 chain, uint64 withdrawId, uint8 reason) private {
+        s.withdrawals[key] = REJECTED;
+        emit IGemelClearing.WithdrawRejected(chain, withdrawId, reason);
     }
 
     /// @dev Pays an LP `baseAmount` and `quoteAmount` from what `chain` holds, the rest from what the other chain

@@ -7,6 +7,7 @@ export {
   batchFeed,
   batchFeedFrom,
   batchIsFinal,
+  batchView,
   callbackRequestsIn,
   recentBatches,
   type BatchFeed,

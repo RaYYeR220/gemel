@@ -76,7 +76,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///         while orders wait for inventory, so without this the move they wait for would never be sent.
     uint8 public constant MAX_ORDER_STREAK = 4;
     /// @notice Longest the order flow keeps yielding for one LP hold: a settlement's whole resend budget.
-    uint256 public constant LP_HOLD_BLOCKS = ACK_TIMEOUT_BLOCKS * (1 + MAX_RESENDS);
+    uint256 public constant LP_HOLD_BLOCKS = LpOps.HOLD_BLOCKS;
     /// @notice Highest proportional part of the CCTP `maxFee`: 1%.
     uint16 public constant MAX_BRIDGE_FEE_BPS = 100;
 
@@ -143,7 +143,13 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///         while the pool is in debt or a reserve is empty, those deposits mint no shares, repay the debt first
     ///         and leave the rest in the reserve. The pool prices from its reserves alone, so the owner must deposit
     ///         the debt plus whatever puts the reserves back at the market ratio before unpausing; at any other
-    ///         ratio, trading would move the difference from the LPs to arbitrageurs.
+    ///         ratio, trading would move the difference from the LPs to arbitrageurs. Like every deposit, that gift
+    ///         matures only once no settlement is open: a Stuck one must be sent again (`retryStuck`) or its orders
+    ///         reclaimed first. The owner's own `setPaused(true)` on a pool the debt paused turns that pause into
+    ///         the owner's, which an undone fill repaying the debt no longer lifts.
+    ///         A reserve taken to exactly 0 without any debt leaves the pool unpaused but unable to clear (a zero
+    ///         reserve prices nothing): orders wait or rest until their own limits refund them, and the owner's
+    ///         gift restores it as above.
     function setPaused(bool p) external onlyOwner {
         if (!p) {
             if (_ledger.indebted()) revert ReserveInDebt();
@@ -473,7 +479,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
             return;
         }
         // While an LP step waits for the open settlements, the order flow keeps yielding until they drain.
-        uint8 next = LpOps.holdForLp(_ops, _outbox, LP_HOLD_BLOCKS) ? MAX_ORDER_STREAK : 0;
+        uint8 next = LpOps.holdForLp(_ops, _ledger, _outbox) ? MAX_ORDER_STREAK : 0;
         if (streak != next) _outbox.orderStreak = next;
         try this.workStep() {}
         catch (bytes memory reason) {

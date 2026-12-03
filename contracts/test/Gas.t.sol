@@ -211,14 +211,20 @@ contract GasTest is LoopHarness {
 
     /// @dev Every LP and inventory job a tick can take, run through the whole loop and metered: the very first
     ///      deposit maturing (square root, locked minimum), a later one at another ratio with its excess queued, the
-    ///      payout of that excess, a teleport and a CCTP move planned, the teleport landed, the CCTP mint absorbed, and
-    ///      a withdrawal on the other chain paid after both moves repay what it owes.
+    ///      payout of that excess, a CCTP move and a teleport planned for trades the thin chain could not pay, the CCTP
+    ///      mint absorbed, the teleport landed, and a withdrawal paid from both chains.
     function test_worstCaseReaction_under750k_heaviestOpsJob() public {
         _metering = true;
         _deposit(0, lp, 80e18, 200_000e6);
         _pump();
         address lp2 = makeAddr("lp2");
         _deposit(1, lp2, 10e18, 30_000e6);
+        _pump();
+        // Unichain holds a ninth of the pool. A sell there that its USDC cannot pay brings USDC over CCTP; a buy
+        // there that its gETH cannot pay brings gETH by teleport.
+        _sell(1, 15e18, 0, 0);
+        _pump();
+        _buy(1, 60_000e6, 0, 0);
         _pump();
         // casting to 'uint128' is safe because the shares are those of an 80 gETH deposit
         // forge-lint: disable-next-line(unsafe-typecast)

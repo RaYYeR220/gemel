@@ -18,6 +18,7 @@ import {
   gemelClearingAbi,
   loadDeployment,
   minOutFromQuote,
+  parseDeployment,
   quoteFromState,
   swapCall,
   validateSwap,
@@ -88,7 +89,9 @@ describe('hook data', () => {
 
 describe('route', () => {
   it('routeCalldata_matchesSpikeTx', () => {
-    const deployment = loadDeployment('main');
+    // The spike swapped into the first testnet deployment; its record travels with the captured read fixtures.
+    const deployment = parseDeployment('main', JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/live/status.json', import.meta.url)), 'utf8')).deployment);
+    expect(getAddress(deployment.chains.base.hook)).toBe(getAddress(spike.chains.base.hook));
     for (const chain of ['base', 'unichain'] as const) {
       const s = spike.chains[chain];
       const p = s.params;

@@ -8,7 +8,10 @@ import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {Asset, Fill} from "../../src/GemelTypes.sol";
 import {IGemelClearing} from "../../src/interfaces/IGemelClearing.sol";
 import {IGemelHook} from "../../src/interfaces/IGemelHook.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+
 import {Book} from "../../src/clearing/Book.sol";
+import {Operations} from "../../src/clearing/Operations.sol";
 import {GemelClearing} from "../../src/clearing/GemelClearing.sol";
 import {Outbox} from "../../src/clearing/Outbox.sol";
 import {GemelHook} from "../../src/hook/GemelHook.sol";
@@ -55,7 +58,7 @@ contract LoopMeter {
 ///            the clearing contract's address injected and what the gas limit leaves the receiver on Lasna's
 ///            callback path, (limit - 176k) * 63/64; `_failNextDelivery` loses one instead;
 ///         4. CCTP burns `CCTP_BLOCKS` blocks old are minted on the other chain by its messenger, net of a 1.3 bps
-///            fee.
+///            fee (or, with `_cctpFeeAtMax`, of the burn's whole `maxFee`, as Circle's forwarder keeps live).
 ///         `_pump` runs rounds until nothing is left to happen.
 ///
 ///         Along the way it keeps what a test needs to judge the run: every order placed and the price of every
@@ -103,11 +106,52 @@ abstract contract LoopHarness is GemelFixture {
         uint256 logIndex;
     }
 
-    /// @notice A CCTP burn on its way to the other chain.
+    /// @notice A CCTP burn on its way to the other chain, and the `maxFee` it offered.
     struct Mint {
         uint8 to;
         uint256 amount;
+        uint256 maxFee;
         uint256 dueBlock;
+    }
+
+    /// @notice A deposit as the clearing contract recorded it.
+    struct Dep {
+        uint8 chain;
+        uint64 id;
+        address lp;
+        uint128 baseAmount;
+        uint128 quoteAmount;
+    }
+
+    /// @notice The books as a reaction found them: enough to say what it may do to the reserves.
+    struct Before {
+        int256 netB;
+        int256 netQ;
+        uint256 rb;
+        uint256 rq;
+        uint256 total;
+        bool indebted;
+        uint256 bps;
+        uint256 flat;
+        Operations.Move mb;
+        Operations.Move mq;
+        // the outbox entry an inventory acknowledgement answers is there, for its chain
+        bool ack;
+        // the order an OrderReclaimed or FillSkipped names: whether it stands as a fill (Settling, or Done with a
+        // settlement, and not a refund), its state, and the amount that fill pays (possibly 0)
+        bool standing;
+        uint8 state;
+        uint256 fill;
+        // the deposit a tick may mature, as its queue position plus one
+        uint256 dep;
+    }
+
+    /// @notice What a reaction is expected to do to the reserves, net of debt, summed over its flows.
+    struct Expect {
+        int256 b;
+        int256 q;
+        bool shrinks;
+        bool clearing;
     }
 
     /// @notice An order as its hook placed it.
@@ -183,7 +227,6 @@ abstract contract LoopHarness is GemelFixture {
     uint256 internal gEthInTransit;
     mapping(uint64 id => bool) internal _burnSeen;
     mapping(uint64 id => bool) internal _mintSeen;
-    uint256 internal gEthFaucet;
     uint256 internal usdcFunded;
     uint256 internal usdcInFlight;
     uint256 internal cctpFees;
@@ -203,9 +246,28 @@ abstract contract LoopHarness is GemelFixture {
     uint256 internal kViolations;
     uint256 internal limitViolations;
     uint256 internal priceMismatches;
-    /// @dev Whether the reaction being checked booked an LP or inventory flow on a tick: a USDC move's fee set aside
-    ///      when it was planned, or a queued withdrawal valued (its shares burned).
-    bool internal _inventoryFlow;
+    /// @dev Reactions whose change to the reserves (net of debt) was not exactly what their flows add up to.
+    uint256 internal reserveDeltaViolations;
+    /// @dev Deposits in the order the clearing contract recorded them; one matures per tick, oldest first.
+    Dep[] internal _deps;
+    uint256 internal _depHead;
+    mapping(uint256 key => bool) internal _depSeen;
+    /// @dev Lowest total of LP shares seen after any reaction.
+    uint256 internal minTotalShares = type(uint256).max;
+    /// @dev Sends lost and payouts refused, per callback (`_callbackKey`).
+    mapping(bytes32 key => uint256) internal lostSends;
+    mapping(bytes32 key => uint256) internal refusals;
+    /// @dev CCTP keeps the burn's whole `maxFee`, as Circle's forwarder does live, instead of 1.3 bps.
+    bool internal _cctpFeeAtMax;
+    /// @dev The last `settle` delivered: its items, gas limit, receiver budget and the gas the delivery took.
+    uint256 internal lastSettleItems;
+    uint256 internal lastSettleLimit;
+    uint256 internal lastSettleBudget;
+    uint256 internal lastSettleGas;
+    uint256 internal _lastItems;
+    /// @dev Fills sent that pay nothing: a market order cleared at a price its input buys none of (a pool emptied
+    ///      to dust). Counted, not judged.
+    uint256 internal zeroFills;
 
     bool internal _metering;
     GasRow[] internal gasRows;
@@ -266,12 +328,6 @@ abstract contract LoopHarness is GemelFixture {
         if (isBuy) {
             usdcFunded += amountIn;
             _fund(chain, trader, 0, amountIn);
-        } else if (amountIn <= chain.gEth.FAUCET_AMOUNT()) {
-            // A sell this small is paid from the faucet, as a tester would.
-            vm.prank(trader);
-            chain.gEth.faucet();
-            gEthFaucet += chain.gEth.FAUCET_AMOUNT();
-            _fund(chain, trader, 0, 0);
         } else {
             _fund(chain, trader, amountIn, 0);
         }
@@ -424,7 +480,7 @@ abstract contract LoopHarness is GemelFixture {
     ///      the reserves, and k may shrink only on an LP or inventory flow or an undone fill.
     function _react(IReactive.LogRecord memory l) internal {
         _collect();
-        (uint256 rb0, uint256 rq0) = rc.reserves();
+        Before memory pre = _before(l);
         if (_metering) {
             vm.etch(SYSTEM, _meterCode);
             vm.cool(address(rc));
@@ -436,10 +492,11 @@ abstract contract LoopHarness is GemelFixture {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         if (_metering) vm.etch(SYSTEM, _mockCode);
         ++reactions;
-        _inventoryFlow = false;
-        (string memory label, uint256 callbacks) = _scanRc(logs, l);
+        Expect memory e;
+        (string memory label, uint256 callbacks) = _scanRc(logs, l, pre, e);
         if (_metering) gasRows.push(GasRow(label, used, callbacks));
-        _checkBooks(rb0, rq0, l);
+        _expectOrigin(l, pre, e);
+        _checkBooks(l, pre, e);
     }
 
     /// @dev Reads what one reaction emitted: batches, failures, moves, and (metered) the callbacks it requested,
@@ -455,7 +512,7 @@ abstract contract LoopHarness is GemelFixture {
         uint256 callbacks;
     }
 
-    function _scanRc(Vm.Log[] memory logs, IReactive.LogRecord memory l)
+    function _scanRc(Vm.Log[] memory logs, IReactive.LogRecord memory l, Before memory pre, Expect memory e)
         internal
         returns (string memory label, uint256 callbacks)
     {
@@ -468,7 +525,7 @@ abstract contract LoopHarness is GemelFixture {
                 _requeue(g.data);
                 ++seen.callbacks;
             } else if (g.emitter == address(rc)) {
-                _noteRcEvent(g, seen);
+                _noteRcEvent(g, seen, pre, e);
             }
         }
         callbacks = seen.callbacks;
@@ -484,11 +541,17 @@ abstract contract LoopHarness is GemelFixture {
         sys.requestCallbackV_1_0(ISystemContract.CallbackConfiguration_V_1_0(chainId, recipient, gasLimit, payload));
     }
 
-    function _noteRcEvent(Vm.Log memory g, Seen memory seen) internal {
+    function _noteRcEvent(Vm.Log memory g, Seen memory seen, Before memory pre, Expect memory e) internal {
         bytes32 t = g.topics[0];
         if (t == IGemelClearing.BatchCleared.selector) {
             seen.cleared = true;
             _noteBatch(uint64(uint256(g.topics[1])), g.data);
+            // A clearing moves the reserves by exactly the batch's trade against the curve.
+            (,,, int256 ammB, int256 ammQ,,) =
+                abi.decode(g.data, (uint256, uint128, uint128, int256, int256, uint16, uint16));
+            e.b += ammB;
+            e.q += ammQ;
+            e.clearing = true;
         } else if (t == IGemelClearing.ClearFailed.selector) {
             ++clearFailures;
         } else if (t == IGemelClearing.OpsFailed.selector) {
@@ -508,11 +571,17 @@ abstract contract LoopHarness is GemelFixture {
             uint8 asset = uint8(uint256(g.topics[1]));
             movesSeen.push(MoveSeen(asset, from, to, amount, id));
             seen.moveAsset = int8(asset);
-            // A USDC move sets its whole CCTP `maxFee` aside off the reserve on the tick that plans it.
-            if (asset == uint8(Asset.Quote) && seen.onTick) _inventoryFlow = true;
+            // A USDC move sets its whole CCTP `maxFee` aside off the reserve when it is planned.
+            if (asset == uint8(Asset.Quote)) {
+                e.q -= int256(_maxFeeOf(pre, amount));
+                e.shrinks = true;
+            }
         } else if (t == IGemelClearing.SharesBurned.selector) {
-            // A withdrawal waiting for no settlement to be open is valued on a tick.
-            if (seen.onTick) _inventoryFlow = true;
+            // A withdrawal is paid its shares' part of each reserve, rounded down, valued as the reaction found them.
+            uint256 shares = abi.decode(g.data, (uint256));
+            e.b -= int256(FullMath.mulDiv(pre.rb, shares, pre.total));
+            e.q -= int256(FullMath.mulDiv(pre.rq, shares, pre.total));
+            e.shrinks = true;
         } else if (t == IGemelClearing.SharesMinted.selector) {
             seen.minted = true;
         }
@@ -565,17 +634,181 @@ abstract contract LoopHarness is GemelFixture {
         return "other";
     }
 
-    /// @dev The books after a reaction: per asset, inventory less deficits plus what is in flight equals the reserve
-    ///      less its debt;
-    ///      and k shrinks only on a withdrawal, a CCTP fee (set aside on the tick that plans a USDC move, settled at
-    ///      its landing), an undone fill, or a queued payout giving back what an undone fill needs.
-    function _checkBooks(uint256 rb0, uint256 rq0, IReactive.LogRecord memory l) internal {
+    /// @dev The books after a reaction. Per asset, inventory less deficits plus what is in flight equals the reserve
+    ///      less its debt. The reserves (net of debt) moved by exactly what the reaction's flows add up to. And k
+    ///      shrank only if one of those flows takes from the pool (a USDC move's fee set aside, a withdrawal, an
+    ///      undone fill), never on a clearing.
+    function _checkBooks(IReactive.LogRecord memory l, Before memory pre, Expect memory e) internal {
         (uint256 rb, uint256 rq) = rc.reserves();
         if (!_booksBalance(rb, rq)) {
-            if (booksViolations == 0) _logBooksBreak(l, rb0, rq0, rb, rq);
+            if (booksViolations == 0) _logBooksBreak(l, pre.rb, pre.rq, rb, rq);
             ++booksViolations;
         }
-        if (rb * rq < rb0 * rq0 && !_inventoryFlow && !_mayShrinkK(l)) ++kViolations;
+        (int256 netB, int256 netQ) = _net();
+        if (netB - pre.netB != e.b || netQ - pre.netQ != e.q) {
+            if (reserveDeltaViolations == 0) _logDeltaBreak(l, netB - pre.netB, netQ - pre.netQ, e);
+            ++reserveDeltaViolations;
+        }
+        if (rb * rq < pre.rb * pre.rq && (e.clearing || !e.shrinks)) ++kViolations;
+        uint256 total = rc.totalShares();
+        if (total < minTotalShares) minTotalShares = total;
+    }
+
+    function _logDeltaBreak(IReactive.LogRecord memory l, int256 db, int256 dq, Expect memory e) internal {
+        emit log_named_string(
+            "reserves moved off their flows on", l.contractAddress == CRON ? "a Cron1 tick" : _eventLabel(l.topic0)
+        );
+        emit log_named_int("  gETH moved", db);
+        emit log_named_int("  gETH expected", e.b);
+        emit log_named_int("  USDC moved", dq);
+        emit log_named_int("  USDC expected", e.q);
+        emit log_named_uint("  at block", vm.getBlockNumber());
+    }
+
+    /// @dev Each reserve less its debt, signed.
+    function _net() internal view returns (int256 b, int256 q) {
+        (uint256 rb, uint256 rq) = rc.reserves();
+        (uint256 debtB, uint256 debtQ) = rc.reserveDebt();
+        return (int256(rb) - int256(debtB), int256(rq) - int256(debtQ));
+    }
+
+    /// @dev The books as reaction `l` finds them, read before it runs.
+    function _before(IReactive.LogRecord memory l) internal view returns (Before memory pre) {
+        (pre.netB, pre.netQ) = _net();
+        (pre.rb, pre.rq) = rc.reserves();
+        pre.total = rc.totalShares();
+        (uint256 debtB, uint256 debtQ) = rc.reserveDebt();
+        pre.indebted = !(pre.rb != 0 && pre.rq != 0) && debtB + debtQ != 0;
+        (uint16 bps, uint32 flat) = rc.bridgeFee();
+        (pre.bps, pre.flat) = (bps, flat);
+        if (l.contractAddress == CRON) {
+            if (_depHead < _deps.length) pre.dep = _depHead + 1;
+            return pre;
+        }
+        bytes32 t = bytes32(l.topic0);
+        uint8 c = l.chainId == BASE_CHAIN_ID ? 0 : 1;
+        uint64 id = uint64(l.topic1);
+        if (t == IGemelHook.UsdcAbsorbed.selector) {
+            pre.mq = rc.moveOf(Asset.Quote);
+            pre.ack = _entryFor(Outbox.ABSORB, id, c);
+        } else if (t == IGemelHook.BridgeFailed.selector) {
+            pre.mq = rc.moveOf(Asset.Quote);
+            pre.ack = _entryFor(Outbox.BRIDGE_OUT, id, c);
+        } else if (t == IGemelHook.TeleportedIn.selector) {
+            pre.mb = rc.moveOf(Asset.Base);
+            pre.ack = _entryFor(Outbox.TELEPORT_IN, id, c);
+        } else if (t == IGemelHook.OrderReclaimed.selector || t == IGemelHook.FillSkipped.selector) {
+            Book.Rec memory r = rc.orderOf(c, id);
+            pre.state = r.state;
+            pre.standing =
+                (r.state == Book.SETTLING || (r.state == Book.DONE && r.settleId != 0)) && r.flags & Book.REFUND == 0;
+            pre.fill = r.minOut;
+        }
+    }
+
+    function _entryFor(uint8 kind, uint64 id, uint8 c) internal view returns (bool) {
+        Outbox.Entry memory en = rc.outboxOf(kind, id);
+        return en.kind != 0 && en.chain == c;
+    }
+
+    function _maxFeeOf(Before memory pre, uint256 amount) internal pure returns (uint256 fee) {
+        fee = amount * pre.bps / 10_000 + pre.flat;
+        if (fee > type(uint64).max) fee = type(uint64).max;
+    }
+
+    /// @dev What the reaction to a hook log, or a tick's deposit, adds to the reserves (net of debt):
+    ///      - USDC absorbed: the landing of the USDC move headed there gives back what of its set-aside fee CCTP did
+    ///        not keep (absorbed + maxFee - sent); any other USDC arriving is the pool's whole;
+    ///      - a refused CCTP burn gives its set-aside fee back (or, landed already, the USDC that landed);
+    ///      - gETH landing for a move no longer waited for is found inventory;
+    ///      - an undone fill gives back its output and takes back its input;
+    ///      - a matured deposit adds what the pool takes for its shares (all of it if it is the first), the owner's
+    ///        whole deposit into a pool in debt, and nothing when it is refunded.
+    function _expectOrigin(IReactive.LogRecord memory l, Before memory pre, Expect memory e) internal {
+        if (l.contractAddress == CRON) {
+            if (pre.dep != 0) _expectDeposit(pre, e);
+            return;
+        }
+        bytes32 t = bytes32(l.topic0);
+        uint8 c = l.chainId == BASE_CHAIN_ID ? 0 : 1;
+        uint64 id = uint64(l.topic1);
+        if (t == IGemelHook.LiquidityDeposited.selector) {
+            _noteDeposit(c, id, l);
+        } else if (t == IGemelHook.UsdcAbsorbed.selector && pre.ack) {
+            uint256 amount = abi.decode(l.data, (uint128));
+            Operations.Move memory m = pre.mq;
+            uint256 held = _maxFeeOf(pre, m.amount);
+            if (
+                m.phase != Operations.MOVE_NONE && m.to == c && m.flags & Operations.ABSORBED == 0
+                    && (m.id == id || m.flags & Operations.MINTED != 0) && amount + held >= m.amount
+            ) {
+                e.q += int256(amount + held) - int256(uint256(m.amount));
+            } else {
+                e.q += int256(amount);
+            }
+        } else if (t == IGemelHook.BridgeFailed.selector && pre.ack) {
+            Operations.Move memory m = pre.mq;
+            if (m.id == id && m.phase == Operations.MOVE_SENT) {
+                e.q += int256(m.flags & Operations.ABSORBED != 0 ? uint256(m.amount) : _maxFeeOf(pre, m.amount));
+            }
+        } else if (t == IGemelHook.TeleportedIn.selector && pre.ack) {
+            if (!(pre.mb.id == id && pre.mb.phase == Operations.MOVE_LANDING)) {
+                e.b += int256(uint256(abi.decode(l.data, (uint128))));
+            }
+        } else if (
+            (t == IGemelHook.OrderReclaimed.selector || t == IGemelHook.FillSkipped.selector) && pre.standing
+                && rc.orderOf(c, id).state != pre.state
+        ) {
+            // The fill was undone (the order left Settling or Done for Reversed or the queue): whatever it paid, even
+            // nothing, comes back and its input goes.
+            OrderInfo storage o = orders[_orderIndex(c, id)];
+            int256 back = int256(pre.fill);
+            int256 input = int256(uint256(o.amountIn));
+            if (o.isBuy) (e.b, e.q) = (e.b + back, e.q - input);
+            else (e.b, e.q) = (e.b - input, e.q + back);
+            e.shrinks = true;
+        }
+    }
+
+    /// @dev Records a deposit the clearing contract has just taken in, once.
+    function _noteDeposit(uint8 c, uint64 id, IReactive.LogRecord memory l) internal {
+        uint256 key = _orderKey(c, id);
+        if (_depSeen[key] || rc.depositOf(c, id).state != Operations.DEPOSIT_PENDING) return;
+        _depSeen[key] = true;
+        (uint128 b, uint128 q) = abi.decode(l.data, (uint128, uint128));
+        _deps.push(Dep(c, id, address(uint160(l.topic2)), b, q));
+    }
+
+    /// @dev The oldest deposit, if this tick matured it.
+    function _expectDeposit(Before memory pre, Expect memory e) internal {
+        Dep storage d = _deps[pre.dep - 1];
+        if (rc.depositOf(d.chain, d.id).state != Operations.DEPOSIT_MATURED) return;
+        ++_depHead;
+        (uint256 b, uint256 q) = (d.baseAmount, d.quoteAmount);
+        if ((pre.rb != 0 && pre.rq != 0) || (pre.total == 0 && !pre.indebted)) {
+            if (pre.total == 0) {
+                if (_isqrt(b * q) <= 1000) return;
+                (e.b, e.q) = (e.b + int256(b), e.q + int256(q));
+                return;
+            }
+            uint256 minted = FullMath.mulDiv(b, pre.total, pre.rb);
+            uint256 byQuote = FullMath.mulDiv(q, pre.total, pre.rq);
+            if (byQuote < minted) minted = byQuote;
+            if (minted == 0) return;
+            e.b += int256(FullMath.mulDivRoundingUp(minted, pre.rb, pre.total));
+            e.q += int256(FullMath.mulDivRoundingUp(minted, pre.rq, pre.total));
+        } else if (d.lp == rc.owner()) {
+            (e.b, e.q) = (e.b + int256(b), e.q + int256(q));
+        }
+    }
+
+    function _isqrt(uint256 x) internal pure returns (uint256 lo) {
+        uint256 hi = 1 << 128;
+        while (lo < hi) {
+            uint256 mid = (lo + hi + 1) / 2;
+            if (mid * mid <= x) lo = mid;
+            else hi = mid - 1;
+        }
     }
 
     /// @dev Logs the first reaction after which the books stop balancing, and the books as it left them.
@@ -614,14 +847,6 @@ abstract contract LoopHarness is GemelFixture {
         return true;
     }
 
-    function _mayShrinkK(IReactive.LogRecord memory l) internal pure returns (bool) {
-        if (l.contractAddress == CRON) return false;
-        bytes32 t = bytes32(l.topic0);
-        return t == IGemelHook.WithdrawRequested.selector || t == IGemelHook.UsdcAbsorbed.selector
-            || t == IGemelHook.UsdcBridgedOut.selector || t == IGemelHook.OrderReclaimed.selector
-            || t == IGemelHook.FillSkipped.selector;
-    }
-
     // ---------------------------------------------------------------- callbacks and CCTP
 
     /// @dev Delivers every callback the clearing contract has requested, in the order it asked.
@@ -650,8 +875,13 @@ abstract contract LoopHarness is GemelFixture {
         // casting to 'uint64' is safe because the budget is below the 64-bit gas limit it comes from
         // forge-lint: disable-next-line(unsafe-typecast)
         bool ok = ch[c].proxy.deliver(address(hook), cfg.payload, address(rc), uint64(budget));
+        uint256 used = vm.lastFrameGas().gasTotalUsed;
         ++deliveries;
         if (!ok) ++deliveryFailures;
+        if (bytes4(cfg.payload) == IGemelHook.settle.selector) {
+            (lastSettleItems, lastSettleLimit, lastSettleBudget, lastSettleGas) =
+            (_lastItems, cfg.gasLimit, budget, used);
+        }
         _collect();
     }
 
@@ -668,6 +898,8 @@ abstract contract LoopHarness is GemelFixture {
                     c, settleId, batchId, priceX96, fills.length, vm.getBlockNumber(), vm.getBlockTimestamp(), lost
                 )
             );
+            _lastItems = fills.length;
+            if (lost) ++lostSends[_callbackKey(selector, settleId)];
             if (batchId != 0) {
                 // A resend is rebuilt from the outbox, which keeps a price above 128 bits capped: display only, as
                 // each item pays the amount stored with its order.
@@ -676,9 +908,10 @@ abstract contract LoopHarness is GemelFixture {
                 batchChains[batchId] |= uint8(1 << c);
             }
             if (settleRequests[settleId]++ == 0) _checkLimits(c, fills);
-        } else if (selector != IGemelHook.payLp.selector) {
+        } else {
             (, uint64 id) = abi.decode(args, (address, uint64));
-            if (id > maxMoveId) maxMoveId = id;
+            if (selector != IGemelHook.payLp.selector && id > maxMoveId) maxMoveId = id;
+            if (lost) ++lostSends[_callbackKey(selector, id)];
         }
     }
 
@@ -688,6 +921,7 @@ abstract contract LoopHarness is GemelFixture {
         uint256 nowTs = vm.getBlockTimestamp();
         for (uint256 i; i < fills.length; ++i) {
             if (fills[i].refund) continue;
+            if (fills[i].amountOut == 0) ++zeroFills;
             uint256 pos = _orderAt[_orderKey(c, fills[i].orderId)];
             if (pos == 0) {
                 ++limitViolations;
@@ -705,7 +939,7 @@ abstract contract LoopHarness is GemelFixture {
         uint256 nowBlock = vm.getBlockNumber();
         while (_mintHead < _mints.length && _mints[_mintHead].dueBlock <= nowBlock) {
             Mint memory m = _mints[_mintHead++];
-            uint256 fee = m.amount * CCTP_FEE_PER_100K / 100_000;
+            uint256 fee = _cctpFeeAtMax ? m.maxFee : m.amount * CCTP_FEE_PER_100K / 100_000;
             usdcInFlight -= m.amount;
             cctpFees += fee;
             ++cctpMints;
@@ -738,6 +972,9 @@ abstract contract LoopHarness is GemelFixture {
 
     function _fromHook(uint8 c, Vm.Log memory g, uint256 index) internal {
         bytes32 t = g.topics[0];
+        if (t == IGemelHook.LpPayFailed.selector) {
+            ++refusals[_callbackKey(IGemelHook.payLp.selector, uint64(uint256(g.topics[1])))];
+        }
         if (t == IGemelHook.OrderPlaced.selector) {
             _noteOrder(c, g);
         } else if (t == IGemelHook.TeleportedOut.selector) {
@@ -759,7 +996,8 @@ abstract contract LoopHarness is GemelFixture {
     function _fromMessenger(uint8 c, Vm.Log memory g, uint256 index) internal {
         bytes32 t = g.topics[0];
         if (t == MockTokenMessenger.DepositForBurn.selector) {
-            (uint256 amount, bytes32 recipient, uint32 domain) = abi.decode(g.data, (uint256, bytes32, uint32));
+            (uint256 amount, bytes32 recipient, uint32 domain,,, uint256 maxFee) =
+                abi.decode(g.data, (uint256, bytes32, uint32, bytes32, bytes32, uint256));
             uint8 to = 1 - c;
             if (
                 recipient != bytes32(uint256(uint160(address(ch[to].hook))))
@@ -769,7 +1007,7 @@ abstract contract LoopHarness is GemelFixture {
                 return;
             }
             usdcInFlight += amount;
-            _mints.push(Mint(to, amount, vm.getBlockNumber() + CCTP_BLOCKS));
+            _mints.push(Mint(to, amount, maxFee, vm.getBlockNumber() + CCTP_BLOCKS));
         } else if (uint256(t) == MINT_AND_WITHDRAW) {
             _push(c, g, index);
         }
@@ -799,6 +1037,11 @@ abstract contract LoopHarness is GemelFixture {
             abi.decode(g.data, (bool, uint128, uint128, uint40, uint40));
         orders.push(OrderInfo(c, id, recipient, isBuy, amountIn, minOut, deadline, placedAt));
         _orderAt[_orderKey(c, id)] = orders.length;
+    }
+
+    /// @dev A callback by what it calls and its id (settle id, payout op id, move or absorb id).
+    function _callbackKey(bytes4 selector, uint64 id) internal pure returns (bytes32) {
+        return keccak256(abi.encode(selector, id));
     }
 
     function _orderKey(uint8 c, uint64 id) internal pure returns (uint256) {
@@ -856,7 +1099,7 @@ abstract contract LoopHarness is GemelFixture {
     }
 
     function _gEthMinted() internal view returns (uint256) {
-        return ch[0].gEth.ownerMinted() + ch[1].gEth.ownerMinted() + gEthFaucet;
+        return ch[0].gEth.ownerMinted() + ch[1].gEth.ownerMinted();
     }
 
     function _usdcSupply() internal view returns (uint256) {
@@ -878,6 +1121,49 @@ abstract contract LoopHarness is GemelFixture {
         return true;
     }
 
+    /// @dev Whether every settlement sent has been acknowledged (none is live or Stuck).
+    function _noSettleOpen() internal view returns (bool) {
+        uint64 last = rc.lastSettleId();
+        for (uint64 id = 1; id <= last; ++id) {
+            if (rc.outboxOf(Outbox.SETTLE, id).kind != 0) return false;
+        }
+        return true;
+    }
+
+    /// @dev The mirror mid-run, with no settlement open: each hook's custody less what its pending orders are owed,
+    ///      plus what its chain owes, is the clearing contract's inventory there plus what the hook still holds for
+    ///      others: LP payouts not yet paid on that chain, deposits there not yet matured, and a move planned out of
+    ///      that chain whose burn has not happened.
+    function _mirrorExplained() internal view returns (bool) {
+        int256[2][2] memory extra;
+        for (uint64 id = 1;; ++id) {
+            Operations.LpOp memory op = rc.lpPayoutOf(id);
+            if (op.lp == address(0)) break;
+            if (op.state == Operations.LP_PAID) continue;
+            extra[op.chain][0] += int256(uint256(op.baseAmount));
+            extra[op.chain][1] += int256(uint256(op.quoteAmount));
+        }
+        for (uint256 i; i < _deps.length; ++i) {
+            Dep storage d = _deps[i];
+            if (rc.depositOf(d.chain, d.id).state != Operations.DEPOSIT_PENDING) continue;
+            extra[d.chain][0] += int256(uint256(d.baseAmount));
+            extra[d.chain][1] += int256(uint256(d.quoteAmount));
+        }
+        for (uint8 a; a < 2; ++a) {
+            Operations.Move memory m = rc.moveOf(Asset(a));
+            if (m.phase == Operations.MOVE_SENT) extra[m.from][a] += int256(uint256(m.amount));
+        }
+        for (uint8 c; c < 2; ++c) {
+            for (uint8 a; a < 2; ++a) {
+                GemelHook hook = ch[c].hook;
+                int256 free = int256(hook.custody(Asset(a))) - int256(hook.owed(Asset(a)));
+                int256 books = int256(rc.custodyOf(c, Asset(a))) - int256(rc.deficitOf(c, Asset(a)));
+                if (free != books + extra[c][a]) return false;
+            }
+        }
+        return true;
+    }
+
     /// @dev Everything a run must show once it is quiet, as assertions.
     function _assertQuietAndSound() internal {
         assertTrue(_quiet(), "loop not quiet");
@@ -887,6 +1173,7 @@ abstract contract LoopHarness is GemelFixture {
         assertEq(misroutes, 0, "a callback or CCTP burn went astray");
         assertEq(booksViolations, 0, "books stopped balancing");
         assertEq(kViolations, 0, "k shrank outside an LP or inventory flow");
+        assertEq(reserveDeltaViolations, 0, "the reserves moved off what their flows add up to");
         assertEq(limitViolations, 0, "a fill broke its order's limit");
         assertEq(priceMismatches, 0, "a settlement carried another batch's price");
         assertTrue(_mirrorMatches(), "hook custody != clearing contract's mirror");
