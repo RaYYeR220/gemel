@@ -1,31 +1,31 @@
 {
   "schema": "gemel.replay/1",
-  "generatedAt": "2026-12-03T06:25:21.467Z",
-  "gitSha": "840b043d5ff5430c13a87776ec04b414e4257a2f",
+  "generatedAt": "2026-12-03T06:57:57.912Z",
+  "gitSha": "2fc528e10ae7126f3fffe38a662d918c4376e4da",
   "inputs": {
     "tape": "data/tape-20261202T22Z.json",
     "tapeSha256": "00e0fdfaeeb106058c63dd4228520dc186676af687be2023cb41eca25b7d9c38",
     "prices": "data/eth-usd-1s-20261202T22Z.json",
     "pricesSha256": "c023ffd0725b93cd18e9ed8a9e15a9c8bd145a9666b834e4fd267ef7302c90e2",
     "replayInput": "data/replay-input.json",
-    "replayInputSha256": "675e1fa0787556acea69ab3cf06dd29cfa09ef825a794d116a32c6b846288cf2",
+    "replayInputSha256": "df61df426269c96c2cd5f565e46d96e17ab6d4ac3369534a1a266e5e91e7a9f9",
     "ledgers": {
       "first-swap": {
         "path": "results/raw/replay-ledger.json",
-        "sha256": "e8ff0e03d10a5fdc1799d06395e14e694571b58d70f1cd097279839663ec23c5"
+        "sha256": "85b8a6e601ca15077ce37741df4207d857d4f47a062c74f8f39fb4bd9002e7c0"
       },
       "median": {
         "path": "results/raw/replay-ledger-median.json",
-        "sha256": "ea2e96652cf995be254fca6e002db9ea82952c0bf3109aa2781794da8c4f07d5"
+        "sha256": "99a20df4151efc075d812c9227828d39357ed821b38673ba41d31c3e6ca3ef57"
       },
       "median-tenth": {
         "path": "results/raw/replay-ledger-median-tenth.json",
-        "sha256": "858bc4ef69e68ca9cf6f9b2421daab172653eae5d57e9b7196e36cfb0d763cc4"
+        "sha256": "e5a9067a0ef06d5372da59ec4beddba93d818d7e6576c03d478e9fcd7cbbd4bf"
       }
     },
-    "sourcesSha256": "b3f13d924bfe54864dab237f6dd9068daf17200fcf179e35f6bf6d153dbdc861",
-    "gitShaMeaning": "repository HEAD when this file was generated; sourcesSha256 pins the contracts, the replay harness and the scorer that produced it",
-    "definition": "Each tape second is one Reactive block. Gemel: market orders on the real hook and clearing contracts (two-chain in-process loop), one pool spanning both chains, cleared each block at one price, 0.30% fee on the residual. Control: the same exact-input trades on two plain Uniswap v4 pools (0.30%, full range), one per chain, each with half of Gemel's depth, filled in the block the order lands in, and a perfect cross-chain arbitrageur trading the closed-form optimal size once a second. Trader cost: signed against the trader vs the Binance ETHUSDT 1 s close of the placement second; volume-weighted mean, median and p90 over orders. LP P&L vs holding the starting reserves, marked at the last reference price. Gap: time-weighted |ln(P_base/P_uni)| of the control pools."
+    "realGap": "results/real-gap.json",
+    "sourcesSha256": "daae4338aa7b4204ea9e484c8f4780554d66673b267ae76da40af8c94d4cbfe2",
+    "gitShaMeaning": "repository HEAD when this file was generated; sourcesSha256 pins the contracts, the replay harness and the scorer that produced it"
   },
   "window": {
     "fromSec": 1796238000,
@@ -34,8 +34,15 @@
   "scaleDiv": 100,
   "depth": {
     "label": "first-swap",
+    "units": "full-range-equivalent virtual reserves at 1/100 scale",
     "gemelBaseEth": 821.7474666019505,
     "gemelQuoteUsd": 1367313.919156
+  },
+  "control": {
+    "label": "depth-30bps",
+    "split": "depth",
+    "baseShare": 0.853182146,
+    "feePips": 3000
   },
   "n": {
     "replayed": 2413,
@@ -49,6 +56,20 @@
     "gemelInventoryMoves": 0,
     "controlArbs": 0
   },
+  "costVsOwnMidBps": {
+    "gemel": {
+      "n": 2413,
+      "mean": 29.63459751563529,
+      "median": 30.11946545315114,
+      "p90": 30.31106620236379
+    },
+    "control": {
+      "n": 2413,
+      "mean": 30.310330348535707,
+      "median": 30.14642895000419,
+      "p90": 30.398934655137655
+    }
+  },
   "traderCostBps": {
     "gemel": {
       "n": 2413,
@@ -58,9 +79,9 @@
     },
     "control": {
       "n": 2413,
-      "mean": 25.506994776135414,
-      "median": 39.27759577316836,
-      "p90": 80.4142054065009
+      "mean": 25.409709945102286,
+      "median": 41.41874427408765,
+      "p90": 88.07431279363875
     },
     "byChain": {
       "base": {
@@ -72,9 +93,9 @@
         },
         "control": {
           "n": 1625,
-          "mean": 25.570308005107453,
-          "median": 40.66414220419756,
-          "p90": 75.73889472850027
+          "mean": 25.405295422312697,
+          "median": 43.90969336372397,
+          "p90": 88.41618400150941
         }
       },
       "unichain": {
@@ -86,25 +107,11 @@
         },
         "control": {
           "n": 788,
-          "mean": 25.12910907533869,
-          "median": 36.0560962479467,
-          "p90": 100.21434144260245
+          "mean": 25.436058072738714,
+          "median": 35.02966630464455,
+          "p90": 87.22870627829228
         }
       }
-    }
-  },
-  "costVsOwnMidBps": {
-    "gemel": {
-      "n": 2413,
-      "mean": 29.63459751563529,
-      "median": 30.11946545315114,
-      "p90": 30.31106620236379
-    },
-    "control": {
-      "n": 2413,
-      "mean": 30.332572807759973,
-      "median": 30.110310406363805,
-      "p90": 30.212671592311224
     }
   },
   "latencyBlocks": {
@@ -118,24 +125,62 @@
   },
   "lp": {
     "gemelPnlVsHoldBps": 0.11588752726989746,
-    "controlPnlVsHoldBps": 0.11895308013408189,
+    "controlPnlVsHoldBps": 0.11855765481080907,
     "controlArbProfitQuote": 0,
     "controlArbLossBpsOfTvl": 0,
     "gemelArbProfitQuote": 0
   },
   "gap": {
-    "controlTwBps": 19.616563972424508,
-    "controlP95Bps": 29.58473451487042,
-    "controlMaxBps": 31.187968865455648,
+    "controlTwBps": 1.3326564467854984,
+    "controlP95Bps": 3.3281189884952633,
+    "controlMaxBps": 4.736168850743832,
     "gemelBps": 0,
-    "gemelStructural": true
+    "gemelStructural": true,
+    "bySplit": {
+      "even": {
+        "twBps": 19.616563972424508,
+        "p95Bps": 29.58473451487042,
+        "maxBps": 31.187968865455648
+      },
+      "depth": {
+        "twBps": 1.3326564467854984,
+        "p95Bps": 3.3281189884952633,
+        "maxBps": 4.736168850743832
+      }
+    }
   },
-  "sensitivity": [
+  "cow": {
+    "matchedVolumeShare": 0.021205863982377324,
+    "matchedVolumeUsd": 241.8115228512323,
+    "totalVolumeUsd": 11403.04979095332,
+    "lpFeeForgoneUsd": 0.7254345685536968,
+    "lpFeeForgoneBpsOfTvl": 0.0026572042218511757
+  },
+  "scenarios": [
     {
-      "label": "first-swap",
-      "basis": "each source pool's in-range liquidity at its first swap of the window (pinned)",
-      "gemelBaseEth": 821.7474666019505,
-      "gemelQuoteUsd": 1367313.919156,
+      "depth": "first-swap",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "even-30bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 29.63459751563529,
+          "median": 30.11946545315114,
+          "p90": 30.31106620236379
+        },
+        "control": {
+          "n": 2413,
+          "mean": 30.4502270751412,
+          "median": 30.127454332962156,
+          "p90": 30.536035945561316
+        }
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -148,20 +193,6 @@
           "mean": 25.506994776135414,
           "median": 39.27759577316836,
           "p90": 80.4142054065009
-        }
-      },
-      "costVsOwnMidBps": {
-        "gemel": {
-          "n": 2413,
-          "mean": 29.63459751563529,
-          "median": 30.11946545315114,
-          "p90": 30.31106620236379
-        },
-        "control": {
-          "n": 2413,
-          "mean": 30.332572807759973,
-          "median": 30.110310406363805,
-          "p90": 30.212671592311224
         }
       },
       "lp": {
@@ -178,14 +209,222 @@
         "gemelBps": 0,
         "gemelStructural": true
       },
-      "gemelLatencyBlocksMean": 1.0020721094073768,
-      "gemelRefunded": 0
+      "cow": {
+        "matchedVolumeShare": 0.021205863982377324,
+        "matchedVolumeUsd": 241.8115228512323,
+        "totalVolumeUsd": 11403.04979095332,
+        "lpFeeForgoneUsd": 0.7254345685536968,
+        "lpFeeForgoneBpsOfTvl": 0.0026572042218511757
+      },
+      "controlArbs": 0
     },
     {
-      "label": "median",
-      "basis": "each source pool's median in-range liquidity over the window's swaps",
-      "gemelBaseEth": 185.49343344076266,
-      "gemelQuoteUsd": 308646.979786,
+      "depth": "first-swap",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "depth-30bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 29.63459751563529,
+          "median": 30.11946545315114,
+          "p90": 30.31106620236379
+        },
+        "control": {
+          "n": 2413,
+          "mean": 30.310330348535707,
+          "median": 30.14642895000419,
+          "p90": 30.398934655137655
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 24.769091318883998,
+          "median": 38.917696410842865,
+          "p90": 87.83941893810554
+        },
+        "control": {
+          "n": 2413,
+          "mean": 25.409709945102286,
+          "median": 41.41874427408765,
+          "p90": 88.07431279363875
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.11588752726989746,
+        "controlPnlVsHoldBps": 0.11855765481080907,
+        "controlArbProfitQuote": 0,
+        "controlArbLossBpsOfTvl": 0,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 1.3326564467854984,
+        "controlP95Bps": 3.3281189884952633,
+        "controlMaxBps": 4.736168850743832,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021205863982377324,
+        "matchedVolumeUsd": 241.8115228512323,
+        "totalVolumeUsd": 11403.04979095332,
+        "lpFeeForgoneUsd": 0.7254345685536968,
+        "lpFeeForgoneBpsOfTvl": 0.0026572042218511757
+      },
+      "controlArbs": 0
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "even-5bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 5.123516549972125,
+          "median": 5.066632623760281,
+          "p90": 5.256234762197609
+        },
+        "control": {
+          "n": 2413,
+          "mean": 5.4099394570768276,
+          "median": 5.068140706256941,
+          "p90": 5.484623430145774
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 0.29142829215964766,
+          "median": 16.412413644049106,
+          "p90": 62.88086469289424
+        },
+        "control": {
+          "n": 2413,
+          "mean": 1.3805842906318109,
+          "median": 15.132509002506733,
+          "p90": 62.13369415044979
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.013700343304625554,
+        "controlPnlVsHoldBps": 0.01798335293963461,
+        "controlArbProfitQuote": 0.074659,
+        "controlArbLossBpsOfTvl": 0.00027346947415906404,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 6.414990958793533,
+        "controlP95Bps": 10.00250083364303,
+        "controlMaxBps": 14.45475541915012,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021151282850684225,
+        "matchedVolumeUsd": 241.50155266567776,
+        "totalVolumeUsd": 11417.82058187858,
+        "lpFeeForgoneUsd": 0.12075077633283889,
+        "lpFeeForgoneBpsOfTvl": 0.00044229967328842073
+      },
+      "controlArbs": 115
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "depth-5bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 5.123516549972125,
+          "median": 5.066632623760281,
+          "p90": 5.256234762197609
+        },
+        "control": {
+          "n": 2413,
+          "mean": 5.269634413789225,
+          "median": 5.07971965832521,
+          "p90": 5.342862212990519
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 0.29142829215964766,
+          "median": 16.412413644049106,
+          "p90": 62.88086469289424
+        },
+        "control": {
+          "n": 2413,
+          "mean": 0.4019621359755192,
+          "median": 16.36324375073883,
+          "p90": 63.119779810979715
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.013700343304625554,
+        "controlPnlVsHoldBps": 0.014159148553220032,
+        "controlArbProfitQuote": 0,
+        "controlArbLossBpsOfTvl": 0,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 1.335996494772832,
+        "controlP95Bps": 3.336445644447266,
+        "controlMaxBps": 4.748031360909376,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021151282850684225,
+        "matchedVolumeUsd": 241.50155266567776,
+        "totalVolumeUsd": 11417.82058187858,
+        "lpFeeForgoneUsd": 0.12075077633283889,
+        "lpFeeForgoneBpsOfTvl": 0.00044229967328842073
+      },
+      "controlArbs": 0
+    },
+    {
+      "depth": "median",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "even-30bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 30.412485427080945,
+          "median": 30.324458072523708,
+          "p90": 31.1784140058855
+        },
+        "control": {
+          "n": 2413,
+          "mean": 31.842852220922637,
+          "median": 30.32998737379833,
+          "p90": 32.1576007170723
+        }
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -198,20 +437,6 @@
           "mean": 31.07084664157856,
           "median": 22.36910049888019,
           "p90": 61.28525224753313
-        }
-      },
-      "costVsOwnMidBps": {
-        "gemel": {
-          "n": 2413,
-          "mean": 30.412485427080945,
-          "median": 30.324458072523708,
-          "p90": 31.1784140058855
-        },
-        "control": {
-          "n": 2413,
-          "mean": 31.322295562478896,
-          "median": 30.19177114225169,
-          "p90": 30.711264212633704
         }
       },
       "lp": {
@@ -228,14 +453,222 @@
         "gemelBps": 0,
         "gemelStructural": true
       },
-      "gemelLatencyBlocksMean": 1.0020721094073768,
-      "gemelRefunded": 0
+      "cow": {
+        "matchedVolumeShare": 0.021215931116578858,
+        "matchedVolumeUsd": 242.0360935186689,
+        "totalVolumeUsd": 11408.223951553726,
+        "lpFeeForgoneUsd": 0.7261082805560067,
+        "lpFeeForgoneBpsOfTvl": 0.01178246319989378
+      },
+      "controlArbs": 96
     },
     {
-      "label": "median-tenth",
-      "basis": "one tenth of the median level: a thin pool, where price impact dominates",
-      "gemelBaseEth": 18.549343344076263,
-      "gemelQuoteUsd": 30864.697978,
+      "depth": "median",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "depth-30bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 30.412485427080945,
+          "median": 30.324458072523708,
+          "p90": 31.1784140058855
+        },
+        "control": {
+          "n": 2413,
+          "mean": 31.224400772687932,
+          "median": 30.392419551806825,
+          "p90": 31.53899008762373
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 25.75470428359771,
+          "median": 27.117383955664877,
+          "p90": 33.52310701543115
+        },
+        "control": {
+          "n": 2413,
+          "mean": 26.407827552550135,
+          "median": 27.36185577548733,
+          "p90": 35.56098969349098
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.5299974806280235,
+        "controlPnlVsHoldBps": 0.5420961298642614,
+        "controlArbProfitQuote": 0,
+        "controlArbLossBpsOfTvl": 0,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 5.893777989239311,
+        "controlP95Bps": 14.638153544658183,
+        "controlMaxBps": 20.896834856677938,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021215931116578858,
+        "matchedVolumeUsd": 242.0360935186689,
+        "totalVolumeUsd": 11408.223951553726,
+        "lpFeeForgoneUsd": 0.7261082805560067,
+        "lpFeeForgoneBpsOfTvl": 0.01178246319989378
+      },
+      "controlArbs": 0
+    },
+    {
+      "depth": "median",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "even-5bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 5.903586408416887,
+          "median": 5.284586138893932,
+          "p90": 6.123874601575263
+        },
+        "control": {
+          "n": 2413,
+          "mean": 6.8070910763559445,
+          "median": 5.287757730890741,
+          "p90": 7.141882864067918
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 1.2531372936936296,
+          "median": 2.0377459451226265,
+          "p90": 8.557222098612096
+        },
+        "control": {
+          "n": 2413,
+          "mean": 3.4518136211121395,
+          "median": 1.8836174389313953,
+          "p90": 12.716374230376193
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.07740245517794911,
+        "controlPnlVsHoldBps": 0.11039711266696076,
+        "controlArbProfitQuote": 0.470849,
+        "controlArbLossBpsOfTvl": 0.007640404556409508,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 6.6290764162310225,
+        "controlP95Bps": 10.075751632417631,
+        "controlMaxBps": 29.763623983718954,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021161303182820303,
+        "matchedVolumeUsd": 241.7258513738082,
+        "totalVolumeUsd": 11423.013473482679,
+        "lpFeeForgoneUsd": 0.12086292568690411,
+        "lpFeeForgoneBpsOfTvl": 0.0019612267374874023
+      },
+      "controlArbs": 298
+    },
+    {
+      "depth": "median",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "depth-5bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 5.903586408416887,
+          "median": 5.284586138893932,
+          "p90": 6.123874601575263
+        },
+        "control": {
+          "n": 2413,
+          "mean": 6.186170947403871,
+          "median": 5.338076782706036,
+          "p90": 6.500134170627893
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 1.2531372936936296,
+          "median": 2.0377459451226265,
+          "p90": 8.557222098612096
+        },
+        "control": {
+          "n": 2413,
+          "mean": 1.3803549983099244,
+          "median": 2.5357453255292484,
+          "p90": 10.092597393437382
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 0.07740245517794911,
+        "controlPnlVsHoldBps": 0.07972828422303457,
+        "controlArbProfitQuote": 0.001173,
+        "controlArbLossBpsOfTvl": 0.000019034116127828244,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 4.512888863368819,
+        "controlP95Bps": 7.829471835301149,
+        "controlMaxBps": 12.304021190501645,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021161303182820303,
+        "matchedVolumeUsd": 241.7258513738082,
+        "totalVolumeUsd": 11423.013473482679,
+        "lpFeeForgoneUsd": 0.12086292568690411,
+        "lpFeeForgoneBpsOfTvl": 0.0019612267374874023
+      },
+      "controlArbs": 15
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "even-30bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 39.367090548978105,
+          "median": 32.880512897760504,
+          "p90": 41.37187105589679
+        },
+        "control": {
+          "n": 2413,
+          "mean": 47.86682575474891,
+          "median": 32.903422895101954,
+          "p90": 51.276047014654075
+        }
+      },
       "traderCostBps": {
         "gemel": {
           "n": 2413,
@@ -248,20 +681,6 @@
           "mean": 70.6543053733794,
           "median": -37.52592707168656,
           "p90": 753.5926496985148
-        }
-      },
-      "costVsOwnMidBps": {
-        "gemel": {
-          "n": 2413,
-          "mean": 39.367090548978105,
-          "median": 32.880512897760504,
-          "p90": 41.37187105589679
-        },
-        "control": {
-          "n": 2413,
-          "mean": 42.712879686372766,
-          "median": 31.40963219776083,
-          "p90": 36.65738856517464
         }
       },
       "lp": {
@@ -278,8 +697,386 @@
         "gemelBps": 0,
         "gemelStructural": true
       },
-      "gemelLatencyBlocksMean": 1.0020721094073768,
-      "gemelRefunded": 0
+      "cow": {
+        "matchedVolumeShare": 0.021227045152314168,
+        "matchedVolumeUsd": 242.7230399460929,
+        "totalVolumeUsd": 11434.612693591565,
+        "lpFeeForgoneUsd": 0.7281691198382787,
+        "lpFeeForgoneBpsOfTvl": 0.11815904166947902
+      },
+      "controlArbs": 384
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 3000,
+      "gemelSource": "contracts",
+      "control": {
+        "label": "depth-30bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 3000
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 39.367090548978105,
+          "median": 32.880512897760504,
+          "p90": 41.37187105589679
+        },
+        "control": {
+          "n": 2413,
+          "mean": 41.75743081827946,
+          "median": 33.40094350534506,
+          "p90": 45.15531703216546
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 53.32016672243281,
+          "median": -43.98441224579442,
+          "p90": 748.3922310570676
+        },
+        "control": {
+          "n": 2413,
+          "mean": 54.322544178361724,
+          "median": -41.40697737404775,
+          "p90": 747.1730701461099
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 7.476402489529566,
+        "controlPnlVsHoldBps": 7.660180468965698,
+        "controlArbProfitQuote": 0.053112,
+        "controlArbLossBpsOfTvl": 0.00861841411593382,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 26.27753545054694,
+        "controlP95Bps": 60.090180405974486,
+        "controlMaxBps": 106.04922261411691,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021227045152314168,
+        "matchedVolumeUsd": 242.7230399460929,
+        "totalVolumeUsd": 11434.612693591565,
+        "lpFeeForgoneUsd": 0.7281691198382787,
+        "lpFeeForgoneBpsOfTvl": 0.11815904166947902
+      },
+      "controlArbs": 42
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "even-5bps",
+        "split": "even",
+        "baseShare": 0.5,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 14.885478261274105,
+          "median": 7.864839031369586,
+          "p90": 16.351244150227817
+        },
+        "control": {
+          "n": 2413,
+          "mean": 22.884218245754845,
+          "median": 7.850378055584972,
+          "p90": 26.23375820169006
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 28.706294039791306,
+          "median": -69.09689924414542,
+          "p90": 722.5466723674114
+        },
+        "control": {
+          "n": 2413,
+          "mean": 38.60927405223539,
+          "median": -66.1684720637301,
+          "p90": 728.6846056468185
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 2.964388303613373,
+        "controlPnlVsHoldBps": 3.5788855081568247,
+        "controlArbProfitQuote": 7.372565,
+        "controlArbLossBpsOfTvl": 1.196336388501913,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 8.237201315108996,
+        "controlP95Bps": 12.250698057715486,
+        "controlMaxBps": 202.84205569542746,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021166656764386643,
+        "matchedVolumeUsd": 242.343763295742,
+        "totalVolumeUsd": 11449.317008035516,
+        "lpFeeForgoneUsd": 0.121171881647871,
+        "lpFeeForgoneBpsOfTvl": 0.019662401250934398
+      },
+      "controlArbs": 617
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "gemelSource": "modeled",
+      "control": {
+        "label": "depth-5bps",
+        "split": "depth",
+        "baseShare": 0.853182146,
+        "feePips": 500
+      },
+      "costVsOwnMidBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 14.885478261274105,
+          "median": 7.864839031369586,
+          "p90": 16.351244150227817
+        },
+        "control": {
+          "n": 2413,
+          "mean": 16.74544399499189,
+          "median": 8.375831056066652,
+          "p90": 20.211543311466688
+        }
+      },
+      "traderCostBps": {
+        "gemel": {
+          "n": 2413,
+          "mean": 28.706294039791306,
+          "median": -69.09689924414542,
+          "p90": 722.5466723674114
+        },
+        "control": {
+          "n": 2413,
+          "mean": 30.138150898231835,
+          "median": -70.10063443900094,
+          "p90": 726.1447631956663
+        }
+      },
+      "lp": {
+        "gemelPnlVsHoldBps": 2.964388303613373,
+        "controlPnlVsHoldBps": 3.085111408275711,
+        "controlArbProfitQuote": 0.857351,
+        "controlArbLossBpsOfTvl": 0.13912121480475176,
+        "gemelArbProfitQuote": 0
+      },
+      "gap": {
+        "controlTwBps": 6.442456606700611,
+        "controlP95Bps": 10.473557258134532,
+        "controlMaxBps": 108.6072769476074,
+        "gemelBps": 0,
+        "gemelStructural": true
+      },
+      "cow": {
+        "matchedVolumeShare": 0.021166656764386643,
+        "matchedVolumeUsd": 242.343763295742,
+        "totalVolumeUsd": 11449.317008035516,
+        "lpFeeForgoneUsd": 0.121171881647871,
+        "lpFeeForgoneBpsOfTvl": 0.019662401250934398
+      },
+      "controlArbs": 325
     }
-  ]
+  ],
+  "controlWins": [
+    {
+      "depth": "first-swap",
+      "feePips": 3000,
+      "split": "even",
+      "metric": "costVsReference.p90",
+      "gemel": 87.83941893810554,
+      "control": 80.4142054065009
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 3000,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.11588752726989746,
+      "control": 0.11895308013408189
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 3000,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.11588752726989746,
+      "control": 0.11855765481080907
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "split": "even",
+      "metric": "costVsReference.median",
+      "gemel": 16.412413644049106,
+      "control": 15.132509002506733
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "split": "even",
+      "metric": "costVsReference.p90",
+      "gemel": 62.88086469289424,
+      "control": 62.13369415044979
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.013700343304625554,
+      "control": 0.01798335293963461
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "split": "depth",
+      "metric": "costVsReference.median",
+      "gemel": 16.412413644049106,
+      "control": 16.36324375073883
+    },
+    {
+      "depth": "first-swap",
+      "feePips": 500,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.013700343304625554,
+      "control": 0.014159148553220032
+    },
+    {
+      "depth": "median",
+      "feePips": 3000,
+      "split": "even",
+      "metric": "costVsReference.median",
+      "gemel": 27.117383955664877,
+      "control": 22.36910049888019
+    },
+    {
+      "depth": "median",
+      "feePips": 3000,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.5299974806280235,
+      "control": 0.6231539165462057
+    },
+    {
+      "depth": "median",
+      "feePips": 3000,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.5299974806280235,
+      "control": 0.5420961298642614
+    },
+    {
+      "depth": "median",
+      "feePips": 500,
+      "split": "even",
+      "metric": "costVsReference.median",
+      "gemel": 2.0377459451226265,
+      "control": 1.8836174389313953
+    },
+    {
+      "depth": "median",
+      "feePips": 500,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.07740245517794911,
+      "control": 0.11039711266696076
+    },
+    {
+      "depth": "median",
+      "feePips": 500,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 0.07740245517794911,
+      "control": 0.07972828422303457
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 3000,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 7.476402489529566,
+      "control": 9.8234777211964
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 3000,
+      "split": "depth",
+      "metric": "costVsReference.p90",
+      "gemel": 748.3922310570676,
+      "control": 747.1730701461099
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 3000,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 7.476402489529566,
+      "control": 7.660180468965698
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "split": "even",
+      "metric": "costVsOwnMid.median",
+      "gemel": 7.864839031369586,
+      "control": 7.850378055584972
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "split": "even",
+      "metric": "lpPnlVsHold",
+      "gemel": 2.964388303613373,
+      "control": 3.5788855081568247
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "split": "depth",
+      "metric": "costVsReference.median",
+      "gemel": -69.09689924414542,
+      "control": -70.10063443900094
+    },
+    {
+      "depth": "median-tenth",
+      "feePips": 500,
+      "split": "depth",
+      "metric": "lpPnlVsHold",
+      "gemel": 2.964388303613373,
+      "control": 3.085111408275711
+    }
+  ],
+  "claims": {
+    "traderCost": "Same 0.30% fee, replayed on the contracts: against each venue's own price at the start of the second, Gemel cost traders 29.63 bps and two pools split 85/15 like the real ones 30.31 bps (volume-weighted mean, first-swap depth); Gemel was cheaper by 0.68 / 0.81 / 2.39 bps at the 3 depth levels (first-swap, median, median-tenth). The difference comes from netting opposite flow inside a batch (2.1% of Gemel's volume was matched) and, as depth thins, from every order meeting the whole pool instead of its own chain's share of it. The control did better on 9 of the 42 statistics compared at 0.30%, the largest: p90 cost vs reference at first-swap depth, even split: control 80.41 vs Gemel 87.84 bps; median cost vs reference at median depth, even split: control 22.37 vs Gemel 27.12 bps; LP P&L vs hold at median-tenth depth, even split: control 9.823 vs Gemel 7.476 bps; p90 cost vs reference at median-tenth depth, depth split: control 747.17 vs Gemel 748.39 bps. Fee caveat: today's real Base and Unichain WETH/USDC pools charge 0.05%; on fees alone a trader there pays ~24.36 bps less than on Gemel at 0.30% (replayed 0.05% control 5.27 bps; Gemel at 0.05%, MODELED with the exact clearing formula, 5.12 bps).",
+    "lp": "Gemel LPs earned slightly less: 0.116 vs 0.119 bps against holding over the three hours (first-swap depth, 0.30%, 85/15 control). What traders save on netted flow is fee LPs don't collect: 0.73 USDC at replay scale (0.003 bps of the pool). Across depths at 0.30%: Gemel 0.116 / 0.530 / 7.476 vs control 0.119 / 0.542 / 7.660 bps.",
+    "gap": "Gemel quotes one price on both chains by construction. The control pools, arbitraged only against each other, averaged 1.33 / 5.89 / 26.28 bps apart split 85/15 and 19.62 / 39.60 / 42.85 bps split evenly (0.30%; first-swap / median / median-tenth depth); the real Base and Unichain pools (0.05%, real arbitrage) were 0.83 bps apart over the same window. The control's gap comes from this setup (no outside arbitrage, a 0.30% band) and is context, not a measured win.",
+    "arbitrage": "The cross-chain arbitrageur took 0.000 / 0.000 / 0.009 bps of control TVL over the three hours split 85/15, and 0.000 / 0.004 / 0.838 bps split evenly (0.30%; first-swap / median / median-tenth depth). Gemel has no cross-chain gap to take.",
+    "latency": "In the replay's clock (one tape second per Reactive block) a Gemel order fills one block after it is placed (mean 1.002, max 2); a plain pool fills in the same block. This is replay-clock latency, not live latency."
+  },
+  "definitions": {
+    "costVsOwnMid": "Headline trader cost: each fill against its own venue's price at the start of the second it was placed in (Gemel: pool price before that second's batch; control: the chain's pool price before that second's first trade), signed against the trader, bps; volume-weighted mean, median and p90 over the orders Gemel filled.",
+    "costVsReference": "Footnote: the same fills against the Binance ETHUSDT 1 s close of the placement second. Neither venue is arbitraged against the outside market in the replay, so this mostly measures each venue drifting from the reference (plus the USDT/USDC basis), not execution quality.",
+    "depth": "Each source pool's in-range liquidity as full-range-equivalent virtual reserves (x = L·2^96/√P, y = L·√P/2^96), summed and scaled down 100x with the trades. Gemel holds all of it in one pool.",
+    "split": "How a control's depth is divided between its Base and Unichain pools: even (50/50), or depth (in proportion to the real pools' median in-range depth on each chain). Gemel's custody sits half on each chain; one curve prices both, so its split does not move its price.",
+    "feeTiers": "0.30% is Gemel's fee on the residual it trades against its curve; 0.05% is what today's real Base and Unichain WETH/USDC pools charge.",
+    "modeled": "Gemel at 0.05% is MODELED, not replayed on the contracts: the replay's batches cleared again with the exact clearing formula, which reproduces the contracts at 0.30% to the unit.",
+    "lp": "LP P&L: pool value at the end against holding the starting reserves, both at the last reference price of the window; control figures include fees.",
+    "gap": "Time-weighted |ln(P_base/P_uni)| between a control's two pools; Gemel's is zero by construction.",
+    "cow": "Matched volume: per batch, twice the smaller of the buy and sell notional, over all of Gemel's notional. Fee forgone: what a pool charging its fee on every order would have taken on it.",
+    "latency": "Blocks of the replay clock (one tape second per block) from placement to fill; not live latency."
+  }
 }

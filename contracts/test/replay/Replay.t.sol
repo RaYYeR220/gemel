@@ -3,18 +3,20 @@ pragma solidity ^0.8.29;
 
 import {ControlMarket} from "./ControlMarket.sol";
 
-/// @notice A real swap tape replayed through two markets side by side, one tape second per Reactive block:
-///         Gemel, one x·y=k pool spanning Base and Unichain, cleared each block at one price by the real hook and
-///         clearing contracts; and the control, two plain v4 pools, one per chain, each with half of Gemel's depth,
-///         kept in line by a perfect cross-chain arbitrageur once a second.
+/// @notice A real swap tape replayed through Gemel and its controls side by side, one tape second per Reactive
+///         block. Gemel is one x·y=k pool spanning Base and Unichain, cleared each block at one price by the real
+///         hook and clearing contracts. Each control is two plain v4 pools, one per chain, holding Gemel's depth
+///         between them (split evenly or by the real pools' depth, at the real pools' fee tier or Gemel's), kept in
+///         line by a perfect cross-chain arbitrageur once a second.
 ///
 ///         Every second: the tape's orders for that second are placed on their own chains, as Gemel market orders
-///         and as the same exact-input swaps on that chain's control pool; one Reactive block runs; then one
-///         arbitrage round across the control pools. After the tape, blocks run until Gemel's queue is empty.
-///         Seconds in which nothing at all is waiting are passed in one jump, block numbers and clock together.
+///         and as the same exact-input swaps on that chain's pool of every control; one Reactive block runs; then
+///         one arbitrage round in each control. After the tape, blocks run until Gemel's queue is empty. Seconds in
+///         which nothing at all is waiting are passed in one jump, block numbers and clock together.
 ///
-///         The run writes a ledger: every order (both markets' fills, Gemel's fill second), every arbitrage, and the
-///         state of all three venues at every second something changed. `apps/bench/src/replay/score.ts` scores it.
+///         The run writes a ledger: every order (Gemel's fill and fill second, every control's fill and pool price
+///         before it), every arbitrage, and the state of every venue at every second something changed.
+///         `apps/bench/src/replay/score.ts` scores it.
 contract ReplayTest is ControlMarket {
     string internal constant INPUT = "../data/replay-input.json";
     string internal constant RAW_DIR = "../results/raw";
@@ -30,7 +32,8 @@ contract ReplayTest is ControlMarket {
         uint128 amountIn;
     }
 
-    /// @notice One order as both markets filled it. `outcome` is the Gemel hook's status (1 still pending).
+    /// @notice One order as every market filled it. `outcome` is the Gemel hook's status (1 still pending);
+    ///         `controlOut` and `controlPre` hold one entry per control.
     struct OrderRec {
         uint32 i;
         uint8 chain;
@@ -41,25 +44,25 @@ contract ReplayTest is ControlMarket {
         uint64 filledSec;
         uint128 amountIn;
         uint128 gemelOut;
-        uint128 controlOut;
-        uint160 controlPreSqrtPriceX96;
+        uint256[] controlOut;
+        uint256[] controlPre;
     }
 
     struct ArbRec {
         uint64 sec;
+        uint8 control;
         uint8 cheap;
         uint256 baseSize;
         uint256 quoteIn;
         uint256 quoteOut;
     }
 
-    /// @notice All three venues from `sec` on: Gemel's reserves and each control pool's price.
+    /// @notice Every venue from `sec` on: Gemel's reserves and each control's two pool prices (Base, Unichain).
     struct Snap {
         uint64 sec;
         uint256 gemelBase;
         uint256 gemelQuote;
-        uint160 sqrtP0;
-        uint160 sqrtP1;
+        uint256[] sqrtP;
     }
 
     OrderRec[] internal recs;
@@ -75,8 +78,8 @@ contract ReplayTest is ControlMarket {
     uint256 internal gemelSeedQuote;
     uint256[2] internal gemelStart;
     uint256[2] internal gemelEnd;
-    uint256[2] internal ctlEndBase;
-    uint256[2] internal ctlEndQuote;
+    mapping(uint256 control => uint256[2]) internal ctlEndBase;
+    mapping(uint256 control => uint256[2]) internal ctlEndQuote;
     uint256 internal drainSteps;
 
     function setUp() public {
@@ -98,11 +101,12 @@ contract ReplayTest is ControlMarket {
         windowFrom = vm.parseJsonUint(json, ".window.fromSec");
         windowTo = vm.parseJsonUint(json, ".window.toSec");
         scaleDiv = vm.parseJsonUint(json, ".scaleDiv");
+        ControlSpec[] memory specs = _readControls(json, d);
         Trade[] memory trades = _readTrades(json);
         uint256 pilot = vm.envOr("GEMEL_REPLAY_SECONDS", uint256(0));
         if (pilot != 0) trades = _until(trades, windowFrom + pilot);
 
-        _replay(trades, gb, gq);
+        _replay(trades, gb, gq, specs);
 
         vm.createDir(RAW_DIR, true);
         string memory path = pilot != 0
@@ -122,7 +126,8 @@ contract ReplayTest is ControlMarket {
         _assertQuietAndSound();
     }
 
-    /// @dev Six orders on both chains, two of them big enough to open a gap past the control pools' fee band.
+    /// @dev Six orders on both chains, two of them big enough to open a gap past the control pools' fee bands. Two
+    ///      controls: an even split at 0.30% and an 80/20 split at 0.05%.
     function test_replay_tinyTape() public {
         depthLabel = "tiny";
         windowFrom = 1_800_000_000;
@@ -135,26 +140,35 @@ contract ReplayTest is ControlMarket {
         t[3] = Trade(uint64(windowFrom + 3), 3, 1, true, 50e6);
         t[4] = Trade(uint64(windowFrom + 3), 4, 0, true, 20e6);
         t[5] = Trade(uint64(windowFrom + 5), 5, 1, false, 0.3e18);
-        _replay(t, 20e18, 34_000e6);
+        ControlSpec[] memory specs = new ControlSpec[](2);
+        specs[0] = ControlSpec("even-30", 3000, 60, [uint256(10e18), 10e18], [uint256(17_000e6), 17_000e6]);
+        specs[1] = ControlSpec("depth-5", 500, 10, [uint256(16e18), 4e18], [uint256(27_200e6), 6_800e6]);
+        _replay(t, 20e18, 34_000e6, specs);
 
         assertEq(recs.length, 6);
         for (uint256 j; j < recs.length; ++j) {
             OrderRec storage r = recs[j];
             assertEq(r.outcome, STATUS_FILLED, "a Gemel order not filled");
             assertGt(r.gemelOut, 0);
-            assertGt(r.controlOut, 0);
+            assertGt(r.controlOut[0], 0);
+            assertGt(r.controlOut[1], 0);
             assertLe(r.filledSec - r.placedSec, 3, "a Gemel order waited more than 3 blocks");
         }
-        assertGt(arbs.length, 0, "the tape opens a gap past the band");
+        uint256[2] memory perControl;
         for (uint256 j; j < arbs.length; ++j) {
             assertGt(arbs[j].quoteOut, arbs[j].quoteIn);
+            ++perControl[arbs[j].control];
         }
-        // After the arbitrage round the pools sit inside the band: P_rich / P_cheap ≤ 1/γ², i.e. √P_rich·γ ≤ √P_cheap
-        // (one part in a million of slack for the pools' rounding).
-        uint256 p0 = _controlPrice(0);
-        uint256 p1 = _controlPrice(1);
-        (uint256 lo, uint256 hi) = p0 < p1 ? (p0, p1) : (p1, p0);
-        assertLe(hi * (1e6 - CONTROL_FEE) * 1e6, lo * (1e12 + 1e6), "control gap outside the fee band");
+        assertGt(perControl[0], 0, "the tape opens a gap past the 0.30% band");
+        assertGt(perControl[1], 0, "the tape opens a gap past the 0.05% band");
+        // After the arbitrage round each control sits inside its band: P_rich / P_cheap ≤ 1/γ², i.e.
+        // √P_rich·γ ≤ √P_cheap (one part in a million of slack for the pools' rounding).
+        for (uint256 v; v < 2; ++v) {
+            uint256 p0 = _controlPrice(v, 0);
+            uint256 p1 = _controlPrice(v, 1);
+            (uint256 lo, uint256 hi) = p0 < p1 ? (p0, p1) : (p1, p0);
+            assertLe(hi * (1e6 - ctl[v].fee) * 1e6, lo * (1e12 + 1e6), "control gap outside its fee band");
+        }
 
         _assertOrdersSettled();
         _assertQuietAndSound();
@@ -168,15 +182,18 @@ contract ReplayTest is ControlMarket {
         assertTrue(vm.keyExistsJson(json, ".orders[5]"));
         assertFalse(vm.keyExistsJson(json, ".orders[6]"));
         assertEq(vm.parseJsonString(json, ".orders[0].gemel.outcome"), "filled");
-        assertEq(vm.parseJsonUint(json, ".orders[0].control.amountOut"), recs[0].controlOut);
+        assertEq(vm.parseJsonUint(json, ".orders[0].control.amountOut[1]"), recs[0].controlOut[1]);
+        assertEq(vm.parseJsonUint(json, ".controls[1].feePips"), 500);
     }
 
     // ---------------------------------------------------------------- replay
 
-    function _replay(Trade[] memory trades, uint256 gemelBase, uint256 gemelQuote) internal {
+    function _replay(Trade[] memory trades, uint256 gemelBase, uint256 gemelQuote, ControlSpec[] memory specs)
+        internal
+    {
         _seedGemel(gemelBase, gemelQuote);
         (gemelStart[0], gemelStart[1]) = rc.reserves();
-        _deployControl(gemelStart[0] / 2, gemelStart[1] / 2, _sqrtPriceX96Of(gemelStart[0], gemelStart[1]));
+        _deployControls(specs, _sqrtPriceX96Of(gemelStart[0], gemelStart[1]));
         vm.warp(windowFrom);
 
         uint256 n = trades.length;
@@ -204,23 +221,34 @@ contract ReplayTest is ControlMarket {
             bool changed = _resolvePending();
             if (ctlDirty) {
                 ctlDirty = false;
-                (bool traded, uint8 cheap, uint256 size, uint256 qi, uint256 qo) = _controlArb();
-                if (traded) {
-                    arbs.push(ArbRec(uint64(block.timestamp), cheap, size, qi, qo));
-                    changed = true;
-                }
+                if (_arbRound()) changed = true;
             }
             if (changed) _snap();
         }
         _pump();
         (gemelEnd[0], gemelEnd[1]) = rc.reserves();
-        for (uint8 c; c < 2; ++c) {
-            (ctlEndBase[c], ctlEndQuote[c]) = _controlExit(c);
+        for (uint256 v; v < ctl.length; ++v) {
+            for (uint8 c; c < 2; ++c) {
+                (ctlEndBase[v][c], ctlEndQuote[v][c]) = _controlExit(v, c);
+            }
+        }
+    }
+
+    /// @dev One arbitrage round in every control; whether any traded.
+    function _arbRound() internal returns (bool traded) {
+        for (uint256 v; v < ctl.length; ++v) {
+            (bool ok, uint8 cheap, uint256 size, uint256 qi, uint256 qo) = _controlArb(v);
+            if (!ok) continue;
+            // casting to 'uint8' is safe because a replay runs a handful of controls
+            // forge-lint: disable-next-line(unsafe-typecast)
+            arbs.push(ArbRec(uint64(block.timestamp), uint8(v), cheap, size, qi, qo));
+            traded = true;
         }
     }
 
     /// @dev Gemel's pool, half on each chain, funded with `deal` (the replay's depth is past gETH's capped seed
-    ///      mint); then blocks run until the deposits mature into shares.
+    ///      mint); then blocks run until the deposits mature into shares. One curve prices both chains, so how its
+    ///      custody is split does not move its price.
     function _seedGemel(uint256 base, uint256 quote) internal {
         gemelSeedBase = base;
         gemelSeedQuote = quote;
@@ -251,9 +279,9 @@ contract ReplayTest is ControlMarket {
     }
 
     /// @dev The order as a Gemel market order (fresh trader and recipient, no limit, no deadline) and as the same
-    ///      exact-input swap on its chain's control pool.
+    ///      exact-input swap on its chain's pool of every control.
     function _placeTrade(Trade memory tr) internal {
-        OrderRec memory r;
+        OrderRec storage r = recs.push();
         r.i = tr.i;
         r.chain = tr.chain;
         r.isBuy = tr.isBuy;
@@ -261,11 +289,10 @@ contract ReplayTest is ControlMarket {
         r.placedSec = uint64(block.timestamp);
         r.outcome = STATUS_PENDING;
         (r.gemelId,) = _place(tr.chain, tr.isBuy, tr.amountIn, 0, 0);
-        r.controlPreSqrtPriceX96 = _controlPrice(tr.chain);
-        // casting to 'uint128' is safe because an output is below the pool's reserve
-        // forge-lint: disable-next-line(unsafe-typecast)
-        r.controlOut = uint128(_controlSwap(tr.chain, tr.isBuy, tr.amountIn));
-        recs.push(r);
+        for (uint256 v; v < ctl.length; ++v) {
+            r.controlPre.push(_controlPrice(v, tr.chain));
+            r.controlOut.push(_controlSwap(v, tr.chain, tr.isBuy, tr.amountIn));
+        }
         pendingRecs.push(recs.length - 1);
     }
 
@@ -289,11 +316,44 @@ contract ReplayTest is ControlMarket {
     }
 
     function _snap() internal {
-        (uint256 rb, uint256 rq) = rc.reserves();
-        snaps.push(Snap(uint64(block.timestamp), rb, rq, _controlPrice(0), _controlPrice(1)));
+        Snap storage s = snaps.push();
+        s.sec = uint64(block.timestamp);
+        (s.gemelBase, s.gemelQuote) = rc.reserves();
+        for (uint256 v; v < ctl.length; ++v) {
+            s.sqrtP.push(_controlPrice(v, 0));
+            s.sqrtP.push(_controlPrice(v, 1));
+        }
     }
 
     // ---------------------------------------------------------------- input
+
+    /// @dev The controls of depth level `d` (a JSON path), in input order.
+    function _readControls(string memory json, string memory d) internal view returns (ControlSpec[] memory specs) {
+        uint256 n;
+        while (vm.keyExistsJson(json, string.concat(d, ".controls[", vm.toString(n), "]"))) ++n;
+        require(n > 0 && n < 256, "no controls");
+        specs = new ControlSpec[](n);
+        for (uint256 v; v < n; ++v) {
+            specs[v] = _readControl(json, string.concat(d, ".controls[", vm.toString(v), "]"));
+        }
+    }
+
+    function _readControl(string memory json, string memory k) internal pure returns (ControlSpec memory s) {
+        s.label = vm.parseJsonString(json, string.concat(k, ".label"));
+        uint256 fee = vm.parseJsonUint(json, string.concat(k, ".feePips"));
+        uint256 spacing = vm.parseJsonUint(json, string.concat(k, ".tickSpacing"));
+        require(fee < 1e6 && spacing > 0 && spacing < 2 ** 15, "bad control");
+        // casting is safe: both were just checked against their types
+        // forge-lint: disable-start(unsafe-typecast)
+        s.fee = uint24(fee);
+        s.spacing = int24(int256(spacing));
+        // forge-lint: disable-end(unsafe-typecast)
+        for (uint256 c; c < 2; ++c) {
+            string memory r = string.concat(k, ".reserves[", vm.toString(c), "]");
+            s.base[c] = vm.parseJsonUint(json, string.concat(r, ".base"));
+            s.quote[c] = vm.parseJsonUint(json, string.concat(r, ".quote"));
+        }
+    }
 
     function _readTrades(string memory json) internal pure returns (Trade[] memory trades) {
         uint256[] memory t = vm.parseJsonUintArray(json, ".flat.t");
@@ -329,7 +389,11 @@ contract ReplayTest is ControlMarket {
     function _writeLedger(string memory path) internal {
         vm.writeFile(path, "");
         vm.writeLine(path, _header());
-        vm.writeLine(path, '"orders":[');
+        vm.writeLine(path, '"controls":[');
+        for (uint256 v; v < ctl.length; ++v) {
+            vm.writeLine(path, string.concat(_controlJson(v), v + 1 == ctl.length ? "" : ","));
+        }
+        vm.writeLine(path, '],"orders":[');
         uint256 n = recs.length;
         for (uint256 j; j < n; ++j) {
             vm.writeLine(path, string.concat(_orderJson(recs[j]), j + 1 == n ? "" : ","));
@@ -349,7 +413,7 @@ contract ReplayTest is ControlMarket {
 
     function _header() internal view returns (string memory) {
         return string.concat(
-            '{"schema":"gemel.replay-ledger/1","depth":"',
+            '{"schema":"gemel.replay-ledger/2","depth":"',
             depthLabel,
             '","window":{"fromSec":',
             _u(windowFrom),
@@ -357,11 +421,8 @@ contract ReplayTest is ControlMarket {
             _u(windowTo),
             '},"scaleDiv":',
             _u(scaleDiv),
-            ',"feePips":',
-            _u(CONTROL_FEE),
             ",",
             _gemelJson(),
-            _controlJson(),
             _checksJson(),
             '"n":{"orders":',
             _u(recs.length),
@@ -375,7 +436,9 @@ contract ReplayTest is ControlMarket {
 
     function _gemelJson() internal view returns (string memory) {
         return string.concat(
-            '"gemel":{"seed":',
+            '"gemel":{"feePips":',
+            _u(rc.FEE_PIPS()),
+            ',"seed":',
             _pair(gemelSeedBase, gemelSeedQuote),
             ',"start":',
             _pair(gemelStart[0], gemelStart[1]),
@@ -393,23 +456,34 @@ contract ReplayTest is ControlMarket {
         );
     }
 
-    function _controlJson() internal view returns (string memory) {
-        return string.concat(
-            '"control":{"liquidity":["',
-            _u(ctl[0].liquidity),
+    function _controlJson(uint256 v) internal view returns (string memory) {
+        Control storage m = ctl[v];
+        string memory head = string.concat(
+            '{"label":"',
+            m.label,
+            '","feePips":',
+            _u(m.fee),
+            ',"tickSpacing":',
+            _u(uint256(int256(m.spacing))),
+            ',"liquidity":["',
+            _u(m.pools[0].liquidity),
             '","',
-            _u(ctl[1].liquidity),
-            '"],"deposited":[',
-            _pair(ctl[0].depositedBase, ctl[0].depositedQuote),
+            _u(m.pools[1].liquidity),
+            '"]'
+        );
+        return string.concat(
+            head,
+            ',"deposited":[',
+            _pair(m.pools[0].depositedBase, m.pools[0].depositedQuote),
             ",",
-            _pair(ctl[1].depositedBase, ctl[1].depositedQuote),
+            _pair(m.pools[1].depositedBase, m.pools[1].depositedQuote),
             '],"withdrawn":[',
-            _pair(ctlEndBase[0], ctlEndQuote[0]),
+            _pair(ctlEndBase[v][0], ctlEndQuote[v][0]),
             ",",
-            _pair(ctlEndBase[1], ctlEndQuote[1]),
+            _pair(ctlEndBase[v][1], ctlEndQuote[v][1]),
             '],"arbsUnprofitable":',
-            _u(arbsUnprofitable),
-            "},"
+            _u(m.arbsUnprofitable),
+            "}"
         );
     }
 
@@ -469,17 +543,19 @@ contract ReplayTest is ControlMarket {
         return string.concat(
             head,
             gemel,
-            ',"control":{"amountOut":"',
-            _u(r.controlOut),
-            '","preSqrtPriceX96":"',
-            _u(r.controlPreSqrtPriceX96),
-            '"}}'
+            ',"control":{"amountOut":',
+            _list(r.controlOut),
+            ',"preSqrtPriceX96":',
+            _list(r.controlPre),
+            "}}"
         );
     }
 
     function _arbJson(ArbRec storage a) internal view returns (string memory) {
         return string.concat(
-            '{"sec":',
+            '{"control":',
+            _u(a.control),
+            ',"sec":',
             _u(a.sec),
             ',"cheap":',
             _u(a.cheap),
@@ -493,20 +569,30 @@ contract ReplayTest is ControlMarket {
         );
     }
 
-    function _snapJson(Snap storage s) internal view returns (string memory) {
-        return string.concat(
+    /// @dev `controlSqrtPriceX96[v]` is control v's [Base, Unichain] pool prices.
+    function _snapJson(Snap storage s) internal view returns (string memory out) {
+        out = string.concat(
             '{"sec":',
             _u(s.sec),
             ',"gemel":["',
             _u(s.gemelBase),
             '","',
             _u(s.gemelQuote),
-            '"],"controlSqrtPriceX96":["',
-            _u(s.sqrtP0),
-            '","',
-            _u(s.sqrtP1),
-            '"]}'
+            '"],"controlSqrtPriceX96":['
         );
+        for (uint256 j; j < s.sqrtP.length; j += 2) {
+            out = string.concat(out, j == 0 ? '["' : ',["', _u(s.sqrtP[j]), '","', _u(s.sqrtP[j + 1]), '"]');
+        }
+        out = string.concat(out, "]}");
+    }
+
+    /// @dev A JSON array of integer strings.
+    function _list(uint256[] storage xs) internal view returns (string memory out) {
+        out = "[";
+        for (uint256 j; j < xs.length; ++j) {
+            out = string.concat(out, j == 0 ? '"' : ',"', _u(xs[j]), '"');
+        }
+        out = string.concat(out, "]");
     }
 
     function _pair(uint256 base, uint256 quote) internal pure returns (string memory) {

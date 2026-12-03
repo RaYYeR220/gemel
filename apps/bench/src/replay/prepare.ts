@@ -8,6 +8,7 @@ import {
   TapeFile,
   virtualBase,
   virtualQuote,
+  type ReplayControlSpec,
   type ReplayDepth,
   type ReplayOrderIn,
   type TapeSourceKey,
@@ -18,8 +19,13 @@ import {
  * The real tape as the replay takes it: every trade scaled down by SCALE_DIV (prices unchanged), grouped by the
  * second it landed in, with trades below the hook's smallest order dropped and counted. Depth is the three source
  * pools' virtual reserves at their first swap of the window (x = L·2^96/√P, y = L·√P/2^96), summed and scaled the
- * same way; Gemel gets all of it, each control pool half. Two further depth levels, from each pool's median
- * in-range liquidity over the window, show how much the comparison depends on that choice.
+ * same way, and read as full-range-equivalent virtual reserves at 1/100 scale. Gemel gets all of it in one pool.
+ * Two further depth levels, from each pool's median in-range liquidity over the window, show how much the
+ * comparison depends on that choice.
+ *
+ * Every depth level has four controls, each two plain pools (Base, Unichain) sharing Gemel's depth: split evenly or
+ * in proportion to the real pools' depth (Base v3 + v4 against Unichain v4, median in-range liquidity), at Gemel's
+ * 0.30% fee or the real pools' 0.05%.
  */
 
 export const SCALE_DIV = 100;
@@ -29,6 +35,11 @@ export const MAX_DROPPED_SHARE = 0.05;
 /** The hook's smallest orders: 0.1 USDC in, 0.0001 gETH in. */
 export const MIN_BUY_IN = 100_000n;
 export const MIN_SELL_IN = 10n ** 14n;
+/** Control fee tiers: Gemel's own, and the one today's real Base and Unichain WETH/USDC pools charge. */
+export const CONTROL_TIERS = [
+  { feePips: 3000, tickSpacing: 60, tag: '30bps' },
+  { feePips: 500, tickSpacing: 10, tag: '5bps' },
+] as const;
 
 const CHAIN_INDEX = { base: 0, unichain: 1 } as const;
 
@@ -85,32 +96,77 @@ function median(xs: readonly bigint[]): bigint {
   return s[(s.length - 1) >> 1];
 }
 
-/** Virtual reserves of each source pool at its first swap of the window, with liquidity `pick(source)`. */
+/**
+ * Virtual reserves of each source pool at its first swap of the window, with liquidity `pick(source)`: summed and
+ * scaled, and the unscaled virtual base reserve on each chain.
+ */
 function depthOf(
   trades: readonly TapeTrade[],
   div: number,
   pick: (source: TapeSourceKey, first: TapeTrade) => bigint,
-): { base: bigint; quote: bigint } {
+): { base: bigint; quote: bigint; baseByChain: [bigint, bigint] } {
   const first = new Map<TapeSourceKey, TapeTrade>();
   for (const t of trades) if (!first.has(t.source)) first.set(t.source, t);
   let base = 0n;
   let quote = 0n;
+  const baseByChain: [bigint, bigint] = [0n, 0n];
   for (const [source, t] of first) {
     const l = pick(source, t);
     const sqrtP = BigInt(t.sqrtPriceX96);
-    base += virtualBase(l, sqrtP);
+    const x = virtualBase(l, sqrtP);
+    base += x;
     quote += virtualQuote(l, sqrtP);
+    baseByChain[CHAIN_INDEX[t.chain]] += x;
   }
   const d = BigInt(div);
-  return { base: even(base / d), quote: even(quote / d) };
+  return { base: even(base / d), quote: even(quote / d), baseByChain };
 }
 
-function level(label: string, basis: string, r: { base: bigint; quote: bigint }): ReplayDepth {
+/** A share as an exact ratio, to 1e-9. */
+interface Share {
+  num: bigint;
+  den: bigint;
+}
+const SHARE_DEN = 1_000_000_000n;
+
+/** Base/Unichain amounts of `total` at `share` for Base. */
+function splitAmount(total: bigint, share: Share): [bigint, bigint] {
+  const b = (total * share.num) / share.den;
+  return [b, total - b];
+}
+
+function controls(r: { base: bigint; quote: bigint }, depthShare: Share): ReplayControlSpec[] {
+  const splits = [
+    { split: 'even' as const, share: { num: 1n, den: 2n } },
+    { split: 'depth' as const, share: depthShare },
+  ];
+  const out: ReplayControlSpec[] = [];
+  for (const tier of CONTROL_TIERS) {
+    for (const { split, share } of splits) {
+      const [b0, b1] = splitAmount(r.base, share);
+      const [q0, q1] = splitAmount(r.quote, share);
+      out.push({
+        label: `${split}-${tier.tag}`,
+        split,
+        baseShare: Number(share.num) / Number(share.den),
+        feePips: tier.feePips,
+        tickSpacing: tier.tickSpacing,
+        reserves: [
+          { base: b0.toString(), quote: q0.toString() },
+          { base: b1.toString(), quote: q1.toString() },
+        ],
+      });
+    }
+  }
+  return out;
+}
+
+function level(label: string, basis: string, r: { base: bigint; quote: bigint }, depthShare: Share): ReplayDepth {
   return {
     label,
     basis,
     gemelReserves: { base: r.base.toString(), quote: r.quote.toString() },
-    controlReserves: { base: half(r.base).toString(), quote: half(r.quote).toString() },
+    controls: controls(r, depthShare),
   };
 }
 
@@ -140,13 +196,21 @@ export function prepare(tape: TapeFile, prices: PricesFile, inputs: Record<strin
   }
   const firstSwap = depthOf(sorted, scaleDiv, (_, first) => BigInt(first.liquidity));
   const med = depthOf(sorted, scaleDiv, (source) => median(liquidityBySource.get(source)!));
+  // The real pools' depth by chain, from their median in-range liquidity (the first swap of Base v3 is a
+  // transient five times its median, so it would overstate Base).
+  const depthShare: Share = {
+    num: (med.baseByChain[0] * SHARE_DEN) / (med.baseByChain[0] + med.baseByChain[1]),
+    den: SHARE_DEN,
+  };
   const depths: ReplayDepth[] = [
-    level('first-swap', "each source pool's in-range liquidity at its first swap of the window (pinned)", firstSwap),
-    level('median', "each source pool's median in-range liquidity over the window's swaps", med),
-    level('median-tenth', 'one tenth of the median level: a thin pool, where price impact dominates', {
-      base: even(med.base / 10n),
-      quote: even(med.quote / 10n),
-    }),
+    level('first-swap', "each source pool's in-range liquidity at its first swap of the window (pinned)", firstSwap, depthShare),
+    level('median', "each source pool's median in-range liquidity over the window's swaps", med, depthShare),
+    level(
+      'median-tenth',
+      'one tenth of the median level: a thin pool, where price impact dominates',
+      { base: even(med.base / 10n), quote: even(med.quote / 10n) },
+      depthShare,
+    ),
   ];
 
   const seconds: ReplayInput['seconds'] = [];
@@ -165,13 +229,17 @@ export function prepare(tape: TapeFile, prices: PricesFile, inputs: Record<strin
   }
 
   return ReplayInput.parse({
-    schema: 'gemel.replay-input/1',
+    schema: 'gemel.replay-input/2',
     inputs,
     window: tape.window,
     scaleDiv,
     scaleFallback,
     gemelReserves: depths[0].gemelReserves,
-    controlReserves: depths[0].controlReserves,
+    controlReserves: { base: half(firstSwap.base).toString(), quote: half(firstSwap.quote).toString() },
+    depthSplit: {
+      baseShare: Number(depthShare.num) / Number(depthShare.den),
+      basis: "Base v3 + Base v4 against Unichain v4: virtual base reserves at each pool's median in-range liquidity",
+    },
     depths,
     seconds,
     dropped: scaled.dropped,
@@ -210,10 +278,12 @@ export function main(root = repoRoot()): ReplayInput {
     `replay input: ${n} orders in ${input.seconds.length} seconds, scale 1/${input.scaleDiv}` +
       `${input.scaleFallback ? ' (fallback)' : ''}, dropped ${input.dropped.n} (${(input.dropped.volumeShare * 100).toFixed(3)}% of volume)`,
   );
+  console.log(`  depth-proportional split: ${(input.depthSplit.baseShare * 100).toFixed(2)}% Base`);
   for (const d of input.depths) {
     console.log(
       `  depth ${d.label}: Gemel ${(Number(d.gemelReserves.base) / 1e18).toFixed(3)} gETH + ` +
-        `${(Number(d.gemelReserves.quote) / 1e6).toFixed(2)} USDC; each control pool half`,
+        `${(Number(d.gemelReserves.quote) / 1e6).toFixed(2)} USDC (full-range-equivalent, 1/${input.scaleDiv} scale); ` +
+        `controls ${d.controls.map((c) => c.label).join(', ')}`,
     );
   }
   return input;
