@@ -1,14 +1,14 @@
 {
   "chainId": 1301,
-  "hook": "0x5523120e028125FD6739Eef3E01FeB38e0386888",
-  "gEth": "0x08e0c57C41a900CeF7D475c2316d488cA2eee922",
+  "hook": "0x3Bb130d4F864fdb5d74CD94127De4016A6cca888",
+  "gEth": "0xc70aBFA3ce917F8D82780Ac1cb6a30E603f2C815",
   "usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
   "poolKey": {
-    "currency0": "0x08e0c57C41a900CeF7D475c2316d488cA2eee922",
-    "currency1": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+    "currency0": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+    "currency1": "0xc70aBFA3ce917F8D82780Ac1cb6a30E603f2C815",
     "fee": 0,
     "tickSpacing": 1,
-    "hooks": "0x5523120e028125FD6739Eef3E01FeB38e0386888"
+    "hooks": "0x3Bb130d4F864fdb5d74CD94127De4016A6cca888"
   },
-  "deployBlock": 69424457
+  "deployBlock": 69429187
 }
