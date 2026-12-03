@@ -459,4 +459,129 @@ export const LatencyResult = z.object({
   }),
 });
 export type LatencyResult = z.infer<typeof LatencyResult>;
+/** What the Foundry suite ran, from `forge test --json`: suites, tests by outcome, and the fuzz and invariant settings. */
+export const ForgeSummary = z.object({
+  suites: z.number().int().nonnegative(),
+  tests: z.number().int().nonnegative(),
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative().optional(),
+  fuzzRuns: z.number().int().positive(),
+  invariantRuns: z.number().int().positive(),
+  invariantDepth: z.number().int().positive(),
+});
+export type ForgeSummary = z.infer<typeof ForgeSummary>;
+
+/**
+ * One negative control sent to the live pools. `expect: 'revert'`: the transaction landed with status 0 and replaying it
+ * at its block gives `error`. `expect: 'refund'`: the order rested, then its input came back by the clearing
+ * contract's callback. `ok` is true only when exactly that was seen. `skipped` rows carry the reason in `observed`.
+ */
+export const SafetyControl = z.object({
+  name: z.string(),
+  chain: ChainKey,
+  txHash: Hex.nullable(),
+  expect: z.enum(['revert', 'refund']),
+  /** The custom error the control must produce (revert controls). */
+  error: z.string().optional(),
+  observed: z.string(),
+  ok: z.boolean(),
+  skipped: z.boolean().optional(),
+  block: z.number().int().optional(),
+  link: z.string().optional(),
+  /** Which state the revert reason was replayed at: the transaction's block, or the head when the node had pruned it. */
+  replay: z.enum(['block', 'latest']).optional(),
+  /** Order id, for the controls that place an order. */
+  orderId: z.string().optional(),
+});
+export type SafetyControl = z.infer<typeof SafetyControl>;
+
+export const SafetyResult = z.object({
+  schema: z.literal('gemel.safety/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  inputs: z.record(z.unknown()),
+  forge: ForgeSummary,
+  live: z.array(SafetyControl),
+  scoreboard: z.object({
+    orders: z.number().int().nonnegative(),
+    filled: z.number().int().nonnegative(),
+    refunded: z.number().int().nonnegative(),
+    reclaimed: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+    stuckOrders: z.number().int().nonnegative(),
+    stuckCallbacks: z.number().int().nonnegative(),
+    clearFailed: z.number().int().nonnegative(),
+    batches: z.number().int().nonnegative(),
+  }),
+});
+export type SafetyResult = z.infer<typeof SafetyResult>;
+
+/** One inventory move the clearing contract made, joined from its plan on Lasna to its burn and landing on the chains. */
+export const MoveRecord = z.object({
+  kind: z.enum(['gETH', 'USDC']),
+  mechanism: z.enum(['teleport', 'cctp-v2-fast-forwarding']),
+  from: ChainKey,
+  to: ChainKey,
+  id: z.string(),
+  /** Smallest units of the asset (wei, or 6-decimal USDC). */
+  amount: z.string(),
+  status: z.enum(['requested', 'out', 'in', 'failed']),
+  outTx: Hex.optional(),
+  inTx: Hex.optional(),
+  /** The Lasna transaction that planned the move (`InventoryMove`) and its block. */
+  lasnaPlanTx: Hex,
+  lasnaPlanBlock: z.string(),
+  /** Batch whose settlement took the receiving chain below the watermark, and its Lasna block. */
+  triggerBatchId: z.string().optional(),
+  triggerBatchBlock: z.string().optional(),
+  /** Block time of that batch's settlement on the receiving chain, ms (the chain's own clock). */
+  triggerTsMs: z.number().optional(),
+  outTsMs: z.number().optional(),
+  inTsMs: z.number().optional(),
+  /** Landing block time minus burn block time (the two chains' clocks). */
+  burnToLandMs: z.number().optional(),
+  /** Landing block time minus the triggering settlement's block time, both on the receiving chain's clock. */
+  triggerToLandMs: z.number().optional(),
+  /** Lasna blocks from the triggering batch to the plan. */
+  planLasnaBlocksAfterBatch: z.number().int().optional(),
+  /** CCTP: what the burn carried minus what the hook absorbed, in USDC smallest units. */
+  feeUsdc: z.string().optional(),
+  absorbedUsdc: z.string().optional(),
+  resolutionMs: z.object({ out: z.number(), in: z.number() }).optional(),
+});
+export type MoveRecord = z.infer<typeof MoveRecord>;
+
+export const MovesResult = z.object({
+  schema: z.literal('gemel.moves/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  inputs: z.record(z.unknown()),
+  instance: z.enum(['main', 'ab7']),
+  /** The policy as read from the clearing contract before the drain, and the drain sized from it. */
+  policy: z.object({
+    watermarkPct: z.number(),
+    before: z.record(z.unknown()),
+    plan: z.record(z.unknown()),
+  }),
+  /** The orders that moved custody: netted Unichain buys and Base sells. */
+  orders: z.array(
+    z.object({
+      key: z.string(),
+      chain: ChainKey,
+      side: Side,
+      orderId: z.string().optional(),
+      amountIn: z.string(),
+      outcome: z.string(),
+      originTx: Hex.optional(),
+      settleTx: Hex.optional(),
+      batchId: z.string().optional(),
+    }),
+  ),
+  moves: z.array(MoveRecord),
+  /** Why a kind did not move, when it did not. */
+  notes: z.array(z.string()),
+  spent: z.object({ lreactWei: z.string(), usdcDeployerUnichain: z.string(), gEthBenchBase: z.string() }),
+});
+export type MovesResult = z.infer<typeof MovesResult>;
 export { Sha };
