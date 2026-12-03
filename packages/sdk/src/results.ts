@@ -598,6 +598,87 @@ export const MovesResult = z.object({
   spent: z.object({ lreactWei: z.string(), usdcDeployerUnichain: z.string(), gEthBenchBase: z.string() }).strict(),
 }).strict();
 export type MovesResult = z.infer<typeof MovesResult>;
+const LpPayout = z
+  .object({
+    opId: z.string(),
+    chain: ChainKey,
+    /** Raw units: gETH wei and 6-decimal USDC. */
+    baseAmount: z.string(),
+    quoteAmount: z.string(),
+    queuedLasnaTx: Hex,
+    queuedLasnaBlock: z.string(),
+    payTx: Hex.optional(),
+    payBlock: z.string().optional(),
+    /** Block time on the paying chain's own clock, ms. */
+    payTsMs: z.number().optional(),
+    resolutionMs: z.number().optional(),
+    status: z.enum(['paid', 'unpaid']),
+  })
+  .strict();
+
+/** One liquidity round trip on the live pool: deposit on one chain, shares minted on Lasna, withdrawal requested on another. */
+export const LpResult = z
+  .object({
+    schema: z.literal('gemel.lp/1'),
+    generatedAt: z.string(),
+    gitSha: z.string(),
+    inputs: z.record(z.unknown()),
+    instance: z.enum(['main', 'ab7']),
+    deposit: z
+      .object({
+        chain: ChainKey,
+        tx: Hex,
+        block: z.string(),
+        tsMs: z.number(),
+        resolutionMs: z.number(),
+        depositId: z.string(),
+        baseAmount: z.string(),
+        quoteAmount: z.string(),
+        /** The clearing contract's mid price (raw quote per raw base, x 2^96) the gETH leg was sized at. */
+        midPriceX96: z.string(),
+      })
+      .strict(),
+    mint: z
+      .object({
+        shares: z.string(),
+        lasnaTx: Hex,
+        lasnaBlock: z.string(),
+        /** Local clock from handing the deposit to the RPC until polling saw the shares. */
+        clientMsFromDepositSent: z.number(),
+        pollMs: z.number(),
+      })
+      .strict(),
+    withdrawal: z
+      .object({
+        chain: ChainKey,
+        requestTx: Hex,
+        block: z.string(),
+        tsMs: z.number(),
+        resolutionMs: z.number(),
+        withdrawId: z.string(),
+        shares: z.string(),
+        minBase: z.string(),
+        minQuote: z.string(),
+        /** `SharesBurned` on Lasna: the request was valued and its shares burned. */
+        burnLasnaTx: Hex,
+        burnLasnaBlock: z.string(),
+        /** Reason code of a `WithdrawRejected`, when the request was refused. */
+        rejectedReason: z.number().int().optional(),
+      })
+      .strict(),
+    payouts: z.array(LpPayout),
+    /** Which path paid: everything on the requested chain, or the requested chain first and the rest from the other. */
+    path: z.enum(['requested-chain-only', 'split-across-chains', 'other-chain-only', 'none']),
+    /** Request block time to the first and last payout, each on its own chain's block clock. */
+    msRequestToFirstPayout: z.number().nullable(),
+    msRequestToLastPayout: z.number().nullable(),
+    refusals: z.array(z.string()),
+    notes: z.array(z.string()),
+    units: z.record(z.string()),
+    spent: z.object({ lreactWei: z.string(), usdcNet: z.string(), gEthNet: z.string() }).strict(),
+  })
+  .strict();
+export type LpResult = z.infer<typeof LpResult>;
 export { Sha };
 
 // ---------------------------------------------------------------- replay of the real tape
