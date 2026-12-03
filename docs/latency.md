@@ -1,6 +1,6 @@
 # Full-loop latency
 
-Rendered from `results/latency.json` (generated 2026-12-03T11:08:17.609Z, code 56d2bcb) by `apps/bench/src/latency/cli.ts`. Do not edit by hand.
+Rendered from `results/latency.json` (generated 2026-12-03T13:06:13.932Z, code c9b9106) by `apps/bench/src/latency/cli.ts`. Do not edit by hand.
 
 **219 complete fills** out of 220 orders sent on the live testnet deployment (batch every 1 Lasna block), between 2026-12-03T10:27:28Z and 2026-12-03T10:39:49Z.
 

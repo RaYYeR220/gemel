@@ -1,7 +1,7 @@
 {
   "schema": "gemel.latency/1",
-  "generatedAt": "2026-12-03T11:08:17.609Z",
-  "gitSha": "56d2bcbc986681e180ba58540affd6db61edbaa9",
+  "generatedAt": "2026-12-03T13:06:13.932Z",
+  "gitSha": "c9b910606dc91f01caa33c03e65bd7500e3b8f9a",
   "inputs": {
     "gitShaMeaning": "code version that wrote this file",
     "orders": "results/raw/latency-orders.jsonl",
@@ -7200,7 +7200,7 @@
   "context": {
     "keeper": {
       "ms": 784,
-      "source": "Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper, measured by another team with a different method, not on this setup"
+      "source": "a polling keeper, measured by another team with a different method, not on this setup"
     },
     "legacyBlockSec": 7,
     "text": "A keeper that polls one chain and acts on it is faster on raw latency. Gemel does not claim to beat it: what it measures is the full loop across two chains, where orders placed on Base and on Unichain clear in one batch at one price and are paid on their own chains, with no off-chain process. On legacy Reactive, with blocks about 7 s apart, every batch interval would add at least 6 s to the loop measured here."
