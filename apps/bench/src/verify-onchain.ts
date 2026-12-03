@@ -38,6 +38,7 @@ import {
   type BatchView,
   type ChainKey,
   type ControlDeployment,
+  type Deployment,
   type Gemel,
   type Instance,
   type MathOrder,
@@ -461,7 +462,10 @@ const originOf = (u: string) => {
 };
 
 /** The CLI: prints the checks (or JSON) and returns the exit code. */
-export async function main(argv: string[], opts: VerifyOptions & { out?: (s: string) => void } = {}): Promise<number> {
+export async function main(
+  argv: string[],
+  opts: VerifyOptions & { out?: (s: string) => void; /** A record in place of the committed one (replays). */ deployment?: Deployment } = {},
+): Promise<number> {
   const out = opts.out ?? ((s: string) => console.log(s));
   const i = argv.indexOf('--instance');
   const instance = (i >= 0 ? argv[i + 1] : 'main') as Instance;
@@ -477,7 +481,7 @@ export async function main(argv: string[], opts: VerifyOptions & { out?: (s: str
     return 2;
   }
   const t0 = Date.now();
-  const gemel = createGemel({ instance, transports: opts.transports, read: opts.read });
+  const gemel = createGemel({ instance, transports: opts.transports, read: opts.read, ...(opts.deployment ? { deployment: opts.deployment } : {}) });
   const checks = await runChecks(gemel, { ...opts, timeoutMs });
   const ms = Date.now() - t0;
   const rpc = Object.fromEntries(NETS.map((n) => [n, opts.transports?.[n] ? 'custom transport' : originOf(readRpcUrl(n))])) as Record<Net, string>;

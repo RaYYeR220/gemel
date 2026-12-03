@@ -95,6 +95,19 @@ export const gemelClearingAbi = [
   },
   {
     "type": "function",
+    "name": "LP_HOLD_BLOCKS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MARKET_MAX_WAIT",
     "inputs": [],
     "outputs": [
@@ -1225,6 +1238,24 @@ export const gemelClearingAbi = [
   },
   {
     "type": "function",
+    "name": "reserveDebt",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "base",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "quote",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "reserves",
     "inputs": [],
     "outputs": [
@@ -1955,6 +1986,44 @@ export const gemelClearingAbi = [
   },
   {
     "type": "event",
+    "name": "ReserveDebtRecorded",
+    "inputs": [
+      {
+        "name": "asset",
+        "type": "uint8",
+        "indexed": true,
+        "internalType": "uint8"
+      },
+      {
+        "name": "amount",
+        "type": "uint128",
+        "indexed": false,
+        "internalType": "uint128"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "ReserveDebtRepaid",
+    "inputs": [
+      {
+        "name": "asset",
+        "type": "uint8",
+        "indexed": true,
+        "internalType": "uint8"
+      },
+      {
+        "name": "amount",
+        "type": "uint128",
+        "indexed": false,
+        "internalType": "uint128"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "SharesBurned",
     "inputs": [
       {
@@ -2158,6 +2227,16 @@ export const gemelClearingAbi = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ReserveEmpty",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ReserveInDebt",
+    "inputs": []
   },
   {
     "type": "error",
