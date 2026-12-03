@@ -126,3 +126,20 @@ export const proofLp: Block = ({ results: { lp } }) => {
   ];
   return ['| step | chain | transaction | detail |', '|---|---|---|---|', ...rows].join('\n');
 };
+
+/** The architecture footnote for the LP path: the round trip's transactions in order, and request to last payout. */
+export const archLpFootnote: Block = ({ results: { lp } }) => {
+  if (!lp) return null;
+  const d = lp.deposit;
+  const w = lp.withdrawal;
+  const paid = lp.payouts.filter((p) => p.payTx);
+  if (!paid.length) return null;
+  const payouts = paid.map((p) => `on ${NAME[p.chain]} ${txLink(p.chain, p.payTx)}`).join(' and ');
+  const times = paid.map((p) => p.payTsMs).filter((t): t is number => t !== undefined);
+  const took = times.length === paid.length ? `; ${sec(Math.max(...times) - w.tsMs)} from request to payout` : '';
+  return (
+    `LP round trip, deposit on ${NAME[d.chain]} and withdrawal on ${NAME[w.chain]}: deposit ${txLink(d.chain, d.tx)}, ` +
+    `shares minted on Lasna ${txLink('lasna', lp.mint.lasnaTx)}, withdraw request ${txLink(w.chain, w.requestTx)}, ` +
+    `valued on Lasna ${txLink('lasna', w.burnLasnaTx)}, paid ${payouts}${took}.`
+  );
+};

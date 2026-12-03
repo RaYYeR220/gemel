@@ -6,7 +6,7 @@ import { explorerAddress, type ChainKey, type LatencyPath, type LatencyResult, t
 import { LABEL, chainOf, link, sec } from '../latency/render.ts';
 import { PATHS, percentile } from '../latency/summary.ts';
 import { type Results, RESULT_FILES } from './inputs.ts';
-import { archMovesFootnotes, proofLp, proofMoves, proofNegatives, safety } from './proof-blocks.ts';
+import { archLpFootnote, archMovesFootnotes, proofLp, proofMoves, proofNegatives, safety } from './proof-blocks.ts';
 
 export const NOT_MEASURED = '_not measured yet_';
 
@@ -234,4 +234,5 @@ export const BLOCKS: Record<string, Block> = {
   'proof-moves': proofMoves,
   'proof-lp': proofLp,
   'arch-moves-footnotes': archMovesFootnotes,
+  'arch-lp-footnote': archLpFootnote,
 };

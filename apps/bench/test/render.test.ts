@@ -377,4 +377,19 @@ describe('safety, moves and LP blocks', () => {
     expect(out).toContain(sec(lp.payouts[0].payTsMs! - lp.withdrawal.tsMs));
     expect(out).toContain('https://lasna.reactscan.net/tx/' + lp.mint.lasnaTx);
   });
+
+  it('archLpFootnote: the round trip in order, chains from the file, request to last payout', () => {
+    expect(BLOCKS['arch-lp-footnote'](ctx())).toBeNull();
+    const lp = LpResult.parse(read('lp'));
+    const out = BLOCKS['arch-lp-footnote'](ctx({ lp }))!;
+    const hashes = [lp.deposit.tx, lp.mint.lasnaTx, lp.withdrawal.requestTx, lp.withdrawal.burnLasnaTx, ...lp.payouts.map((p) => p.payTx!)];
+    const at = hashes.map((h) => out.indexOf(h));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    const last = Math.max(...lp.payouts.map((p) => p.payTsMs!));
+    expect(out).toContain(`${sec(last - lp.withdrawal.tsMs)} from request to payout`);
+    expect(out.split('\n')).toHaveLength(1);
+    const unpaid = { ...lp, payouts: lp.payouts.map((p) => ({ ...p, payTx: undefined })) };
+    expect(BLOCKS['arch-lp-footnote'](ctx({ lp: unpaid }))).toBeNull();
+  });
 });
