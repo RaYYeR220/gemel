@@ -107,9 +107,13 @@ async function readBook(ctx: ReadContext, chain: ChainKey, orderId: bigint): Pro
   return { rec: rec as BookRec, settledOut: settledOut as bigint };
 }
 
-/** The `OrderPlaced` this hook emitted in `receipt`, if any. */
-export function orderPlacedInReceipt(ctx: ReadContext, chain: ChainKey, receipt: Pick<TransactionReceipt, 'logs'>) {
-  return eventsIn(gemelHookAbi, ctx.deployment.chains[chain].hook, 'OrderPlaced', receipt.logs)[0];
+/**
+ * The `OrderPlaced` this hook emitted in `receipt` for `orderId`, or its first one when no id is given. One
+ * transaction can place several orders (a router batching swaps), so a trace always picks its own by id.
+ */
+export function orderPlacedInReceipt(ctx: ReadContext, chain: ChainKey, receipt: Pick<TransactionReceipt, 'logs'>, orderId?: bigint) {
+  const placed = eventsIn(gemelHookAbi, ctx.deployment.chains[chain].hook, 'OrderPlaced', receipt.logs);
+  return orderId === undefined ? placed[0] : placed.find((l) => l.decoded.args.orderId === orderId);
 }
 
 /** A receipt, asked for again while a lagging endpoint does not serve it yet. */
@@ -127,8 +131,8 @@ export async function receiptOf(ctx: ReadContext, chain: ChainKey | 'lasna', has
 }
 
 async function originFrom(ctx: ReadContext, chain: ChainKey, orderId: bigint, receipt: TransactionReceipt): Promise<Origin> {
-  const placed = orderPlacedInReceipt(ctx, chain, receipt);
-  if (!placed || placed.decoded.args.orderId !== orderId) throw new NotAnOrder(chain, receipt.transactionHash);
+  const placed = orderPlacedInReceipt(ctx, chain, receipt, orderId);
+  if (!placed) throw new NotAnOrder(chain, receipt.transactionHash);
   const t = await fetchBlockTime(ctx.clients[chain], chain, receipt.blockNumber, { sleep: ctx.sleep });
   return {
     tx: receipt.transactionHash,
@@ -152,7 +156,9 @@ async function findSeen(ctx: ReadContext, chain: ChainKey, orderId: bigint, arri
     },
     { maxRange: rangeOf(ctx, 'lasna') },
   );
-  const seen = eventsIn(gemelClearingAbi, ctx.deployment.lasna.rc, 'OrderSeen', logs)[0];
+  const seen = eventsIn(gemelClearingAbi, ctx.deployment.lasna.rc, 'OrderSeen', logs).find(
+    (l) => Number(l.decoded.args.chain) === CHAIN_INDEX[chain] && l.decoded.args.orderId === orderId,
+  );
   if (!seen) return undefined;
   return {
     lasnaBlock: seen.blockNumber!,
@@ -187,7 +193,11 @@ async function findPlacedByTime(ctx: ReadContext, chain: ChainKey, orderId: bigi
   return tx;
 }
 
-/** The first send of settlement `settleId` on Lasna, and what that clearing transaction says about its batch. */
+/**
+ * The first send of settlement `settleId` on Lasna (a resend repeats `CallbackSent` with a higher attempt, from a
+ * transaction that clears nothing), and the batch that clearing transaction cleared, if any. Undefined when the send
+ * itself is not found.
+ */
 async function findBatch(ctx: ReadContext, chain: ChainKey, settleId: bigint, fromBlock: bigint, spanSec: number) {
   const lasna = ctx.clients.lasna;
   const rc = ctx.deployment.lasna.rc;
@@ -196,7 +206,11 @@ async function findBatch(ctx: ReadContext, chain: ChainKey, settleId: bigint, fr
   const toBlock = min(head, fromBlock + BigInt(Math.ceil(spanSec)) + LASNA_MARGIN);
   const first = (logs: Log[]) =>
     eventsIn(gemelClearingAbi, rc, 'CallbackSent', logs).find(
-      (l) => Number(l.decoded.args.chain) === CHAIN_INDEX[chain] && Number(l.decoded.args.attempt) === 1,
+      (l) =>
+        Number(l.decoded.args.kind) === KIND.SETTLE &&
+        l.decoded.args.id === settleId &&
+        Number(l.decoded.args.chain) === CHAIN_INDEX[chain] &&
+        Number(l.decoded.args.attempt) === 1,
     );
   const logs = await scanForward(
     lasna,
@@ -206,7 +220,7 @@ async function findBatch(ctx: ReadContext, chain: ChainKey, settleId: bigint, fr
   const sent = first(logs);
   if (!sent) return undefined;
   const receipt = await receiptOf(ctx, 'lasna', sent.transactionHash!);
-  return batchInReceipt(ctx, receipt);
+  return { batch: batchInReceipt(ctx, receipt) };
 }
 
 /**
@@ -283,7 +297,9 @@ async function isStuck(ctx: ReadContext, chain: ChainKey, orderId: bigint, fromB
     },
     { maxRange: rangeOf(ctx, 'lasna') },
   );
-  return logs.length > 0;
+  return eventsIn(gemelClearingAbi, ctx.deployment.lasna.rc, 'OrderStuck', logs).some(
+    (l) => Number(l.decoded.args.chain) === CHAIN_INDEX[chain] && l.decoded.args.orderId === orderId,
+  );
 }
 
 const OUTCOME: Record<number, Outcome> = {
@@ -303,6 +319,8 @@ const OUTCOME: Record<number, Outcome> = {
  *    order's `FillSkipped` logs before it are its refused attempts;
  * 5. the hook's status is the outcome (an `OrderStuck` turns a Pending one into stuck).
  * Latency is settle block time − origin block time, both on the order's chain. No Lasna timestamp is ever read.
+ * A leg that must exist but is not served even after the lag retries (a public endpoint trailing the chain) leaves
+ * the trace `incomplete`: never a measurement, to be traced again.
  */
 export async function traceOrder(
   ctx: ReadContext,
@@ -315,7 +333,8 @@ export async function traceOrder(
   const { rec, settledOut } = book;
   const recorded = rec.state !== BOOK.NONE;
 
-  const seen = recorded ? await findSeen(ctx, chain, orderId, BigInt(rec.arrivalBlock)) : undefined;
+  // A recorded order's `OrderSeen` is on chain (the record and the log come from one reaction).
+  const seen = recorded ? await untilFound(ctx, () => findSeen(ctx, chain, orderId, BigInt(rec.arrivalBlock))) : undefined;
   let receipt = known?.receipt;
   if (!receipt) {
     const tx = seen?.originTx ?? (await findPlacedByTime(ctx, chain, orderId, hookOrder.placedAt));
@@ -338,11 +357,16 @@ export async function traceOrder(
     : undefined;
   const hookLegs = onHook ?? (await findOnHook(ctx, chain, orderId, paid ? settleId : 0n, origin.block, spanSec));
 
-  const [batch, stuck] = await Promise.all([
-    paid && settleId > 0n && recorded ? findBatch(ctx, chain, settleId, BigInt(rec.arrivalBlock), spanSec) : undefined,
+  // A paid order's settle id was handed out by the clearing that sent it, in the transaction that logged the send.
+  const wantBatch = paid && settleId > 0n && recorded;
+  const [sent, stuck] = await Promise.all([
+    wantBatch ? untilFound(ctx, () => findBatch(ctx, chain, settleId, BigInt(rec.arrivalBlock), spanSec)) : undefined,
     outcome === 'pending' && rec.state === BOOK.REVERSED ? isStuck(ctx, chain, orderId, BigInt(rec.arrivalBlock), spanSec) : false,
   ]);
   if (stuck) outcome = 'stuck';
+  const batch = sent?.batch;
+  const settled = hookLegs.settled;
+  const incomplete = (recorded && !seen) || (paid && (!settled || !recorded || settleId === 0n)) || (wantBatch && !sent);
 
   const trace: OrderTrace = {
     chain,
@@ -357,6 +381,7 @@ export async function traceOrder(
     amountOut: outcome === 'filled' ? settledOut : 0n,
     resolutionMs: origin.resolutionMs,
   };
+  if (incomplete) trace.incomplete = true;
   if (seen) trace.seen = { lasnaBlock: seen.lasnaBlock, lasnaTx: seen.lasnaTx };
   if (batch) {
     trace.batch = {
@@ -367,7 +392,6 @@ export async function traceOrder(
       crossChain: batch.crossChain,
     };
   }
-  const settled = hookLegs.settled;
   if (paid && settled) {
     const t = await fetchBlockTime(ctx.clients[chain], chain, settled.blockNumber!, { sleep: ctx.sleep });
     trace.settle = { settleId, tx: settled.transactionHash!, block: settled.blockNumber!, tsMs: t.tsMs };
@@ -378,7 +402,7 @@ export async function traceOrder(
   return trace;
 }
 
-/** `traceOrder` for the order placed by `originTx`. */
+/** `traceOrder` for the order placed by `originTx` (its first, should the transaction have placed several). */
 export async function latencyOf(ctx: ReadContext, chain: ChainKey, originTx: Hex): Promise<OrderTrace> {
   const receipt = await receiptOf(ctx, chain, originTx);
   const placed = orderPlacedInReceipt(ctx, chain, receipt);
@@ -386,6 +410,13 @@ export async function latencyOf(ctx: ReadContext, chain: ChainKey, originTx: Hex
   return traceOrder(ctx, chain, placed.decoded.args.orderId as bigint, { receipt });
 }
 
+/**
+ * The fill latency a trace contributes as a sample: only a fill whose every leg was found. Refunds, reclaims, stuck,
+ * pending and incomplete traces are counted elsewhere, never as latency samples.
+ */
+export function latencySample(t: OrderTrace): number | undefined {
+  return t.outcome === 'filled' && !t.incomplete ? t.latencyMs : undefined;
+}
 
 /** The per-leg breakdown of a trace: block numbers and transactions of every leg, Reactive legs in blocks. */
 export function legsOf(t: OrderTrace): OrderLegs {

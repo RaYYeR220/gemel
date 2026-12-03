@@ -26,10 +26,24 @@ export class LogRangeError extends Error {
   }
 }
 
-// What public endpoints answer when a range is too wide: "eth_getLogs is limited to a 200 range", "block range
-// greater than 1000 max", "exceed maximum block range: 50000", "getLogs request exceeded max allowed range",
-// "query returned more than 10000 results", "Log response size exceeded".
-const RANGE_LIMIT = /range|more than \d+ (?:results|logs)|response size|too many (?:results|logs|blocks)/i;
+// What endpoints answer when a getLogs range is too wide, by provider: Base ("eth_getLogs is limited to a 200
+// range"; QuickNode writes "10,000"), Unichain ("block range greater than 1000 max"), publicnode ("exceed maximum
+// block range: 50000"), Lasna ("getLogs request exceeded max allowed range"), Infura ("query returned more than 10000
+// results"), Alchemy ("Log response size exceeded"), geth-style nodes ("block range too large", "block range is too
+// wide", "block range limit exceeded"). Anything else, a rate limit included, is not a range problem.
+const RANGE_LIMIT = new RegExp(
+  [
+    String.raw`limited to an? [\d,]+ (?:block )?range`,
+    String.raw`block range greater than [\d,]+ max`,
+    String.raw`exceed(?:s|ed)? (?:the )?maximum block range`,
+    String.raw`exceeded max(?:imum)? allowed range`,
+    String.raw`query returned more than [\d,]+ results`,
+    String.raw`log response size exceeded`,
+    String.raw`block range (?:is )?too (?:large|wide|big)`,
+    String.raw`block range limit exceeded`,
+  ].join('|'),
+  'i',
+);
 
 function errorText(e: unknown, depth = 0): string {
   if (!e || typeof e !== 'object' || depth > 5) return typeof e === 'string' ? e : '';

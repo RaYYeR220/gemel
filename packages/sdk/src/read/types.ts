@@ -34,6 +34,11 @@ export interface OrderTrace {
   refundLatencyMs?: number;
   /** Resolution of the ms figures: 200 on Base, 1000 on Unichain. */
   resolutionMs: 200 | 1000;
+  /**
+   * A leg that must exist was not served (an endpoint trailing the chain): the outcome stands, but the trace is not a
+   * measurement. Trace it again; `latencySample` never takes it.
+   */
+  incomplete?: true;
   /** Local clock when `watchFill` first saw the order leave Pending; set by `watchFill` only. */
   observedAtMs?: number;
 }
@@ -134,6 +139,10 @@ export interface BatchView {
   settles: { chain: ChainKey; settleId: bigint; appliedTx?: Hex }[];
   /** Every order those settlements carried, fills and refunds. */
   orders: OrderTrace[];
+  /** Callback requests in the clearing transaction that did not decode; their orders are missing from `orders`. */
+  undecodedRequests?: number;
+  /** Some settlement's items, its landing or an order's trace was not found: trace the batch again. */
+  incomplete?: true;
 }
 
 export interface MoveTrace {

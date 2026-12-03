@@ -3,8 +3,10 @@ import {
   custom,
   createPublicClient,
   decodeFunctionResult,
+  encodeAbiParameters,
   encodeFunctionResult,
   formatTransactionReceipt,
+  pad,
   hexToBigInt,
   hexToNumber,
   numberToHex,
@@ -20,16 +22,19 @@ import {
   createGemel,
   gemelClearingAbi,
   gemelHookAbi,
+  RESCAN_SEC,
+  callbackRequestsIn,
   getLogsChunked,
+  isRangeLimitError,
+  latencySample,
   legsOf,
   newScoreCache,
   parseDeployment,
-  settleItemsInReceipt,
   tallyHook,
   type GemelOptions,
   type ReadContext,
 } from '../src/index.ts';
-import { loadFixture, replayTransports, toJson, type Call, type RpcFixture } from './rpcFixture.ts';
+import { loadFixture, replayTransports, toJson, type Call, type Net, type RpcFixture, type RpcRecord } from './rpcFixture.ts';
 
 const quiet: GemelOptions['read'] = { sleep: async () => {}, lag: { attempts: 1, delayMs: 0 } };
 
@@ -39,6 +44,40 @@ function replay(f: RpcFixture, calls: Call[] = [], rpc = f.rpc) {
 
 const recorded = (f: RpcFixture, net: 'base' | 'unichain' | 'lasna', method: string) =>
   Object.entries(f.rpc[net]).filter(([k]) => k.startsWith(`${method} `));
+
+const topicOf = (n: bigint | number): Hex => pad(numberToHex(BigInt(n)), { size: 32 });
+const sel = (abi: typeof gemelHookAbi | typeof gemelClearingAbi, name: string): Hex => toEventSelector(getAbiItem({ abi, name } as never) as never);
+type RawLog = { topics: Hex[]; data: Hex; blockNumber: Hex; transactionHash: Hex; logIndex: Hex; blockHash: Hex };
+
+/** The recorded `eth_getLogs` answer whose filter names `topic0`. */
+function logsAnswer(rpc: RpcRecord, net: Net, topic0: Hex): [string, RawLog[]] {
+  const hit = Object.entries(rpc[net]).find(([k]) => k.startsWith('eth_getLogs ') && k.includes(topic0));
+  if (!hit) throw new Error(`no recorded eth_getLogs on ${net} for ${topic0}`);
+  return hit as [string, RawLog[]];
+}
+
+/** Replay where the first `times` answers to requests matching `match` on `net` come back empty, as from a node behind. */
+function lagging(rpc: RpcRecord, net: Net, match: (method: string, params: unknown) => boolean, times: number, calls: Call[] = []) {
+  const t = replayTransports(rpc, calls);
+  let left = times;
+  const behind = custom(
+    {
+      async request(args: { method: string; params?: unknown }) {
+        if (left > 0 && match(args.method, args.params)) {
+          left--;
+          calls.push({ net, method: args.method, params: args.params });
+          return args.method === 'eth_getLogs' ? [] : null;
+        }
+        return t[net]({ retryCount: 0 } as never).request(args as never);
+      },
+    },
+    { retryCount: 0 },
+  );
+  return { ...t, [net]: behind };
+}
+
+const logsFor = (topic0: Hex) => (method: string, params: unknown) =>
+  method === 'eth_getLogs' && JSON.stringify(params).includes(topic0);
 
 describe('chunked logs', () => {
   type Filter = { fromBlock: Hex; toBlock: Hex };
@@ -112,6 +151,25 @@ describe('chunked logs', () => {
       transport: custom({ request: async () => { throw new Error('upstream unavailable'); } }, { retryCount: 0 }),
     });
     await expect(getLogsChunked(broken, { fromBlock: 0n, toBlock: 10n }, { maxRange: 2000n })).rejects.toThrow(/upstream unavailable/);
+  });
+
+  it('isRangeLimitError_knownProvidersOnly', () => {
+    for (const m of [
+      'eth_getLogs is limited to a 200 range',
+      'eth_getLogs is limited to a 10,000 range',
+      'block range greater than 1000 max',
+      'exceed maximum block range: 50000',
+      'getLogs request exceeded max allowed range',
+      'query returned more than 10000 results',
+      'Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range',
+      'block range is too wide',
+    ]) {
+      expect(isRangeLimitError(new Error(m)), m).toBe(true);
+      expect(isRangeLimitError({ shortMessage: 'An unknown RPC error occurred.', details: m }), m).toBe(true);
+    }
+    for (const m of ['rate limit exceeded', 'upstream unavailable', 'execution reverted', 'header not found', 'index out of range']) {
+      expect(isRangeLimitError(new Error(m)), m).toBe(false);
+    }
   });
 });
 
@@ -266,16 +324,139 @@ describe('order joiner', () => {
     expect((await replay(loadFixture('order-base-3')).traceOrder('base', 3n)).batch?.crossChain).toBe(false);
   });
 
-  it('settleItems_decodedFromClearingReceipt', () => {
+  it('callbackRequests_decodedFromClearingReceipt', () => {
     const f = loadFixture('order-base-2');
     const [, raw] = recorded(f, 'lasna', 'eth_getTransactionReceipt')[0] as [string, RpcTransactionReceipt];
-    const items = settleItemsInReceipt(formatTransactionReceipt(raw));
-    expect(items).toEqual(
-      new Map([
+    const receipt = formatTransactionReceipt(raw);
+    expect(callbackRequestsIn(receipt)).toEqual({
+      settles: new Map([
         [3n, [{ orderId: 2n, amountOut: 523_481_817_643_641n, refund: false }]],
         [4n, [{ orderId: 2n, amountOut: 1_146_171n, refund: false }]],
       ]),
+      other: 0,
+      undecoded: 0,
+    });
+    // A system-contract log in a layout this reader does not know is counted, not dropped silently.
+    const system = receipt.logs.find((l) => l.address.toLowerCase() === '0x8888888888888888888888888888888888888888')!;
+    const odd = callbackRequestsIn({ logs: [...receipt.logs, { ...system, data: '0x1234' }] });
+    expect(odd.undecoded).toBe(1);
+    expect(odd.settles.size).toBe(2);
+  });
+
+  it('traceOrder_incompleteWhenSettleNotServed', async () => {
+    const f = loadFixture('order-base-5');
+    // The hook's logs never come back from a node that trails the chain: the outcome stands, the measurement does not.
+    const calls: Call[] = [];
+    const g = createGemel({
+      deployment: parseDeployment('main', f.deployment),
+      transports: lagging(f.rpc, 'base', logsFor(sel(gemelHookAbi, 'SettlementApplied')), 99, calls),
+      read: { sleep: async () => {}, lag: { attempts: 3, delayMs: 0 } },
+    });
+    const t = await g.traceOrder('base', 5n);
+    expect(t.outcome).toBe('filled');
+    expect(t.incomplete).toBe(true);
+    expect(t.settle).toBeUndefined();
+    expect(t.latencyMs).toBeUndefined();
+    expect(latencySample(t)).toBeUndefined();
+    // Scanned from the origin block three times (the lag retries) before giving up, then once more for the skips.
+    const scans = calls.filter(
+      (c) => c.net === 'base' && c.method === 'eth_getLogs' && (c.params as [{ fromBlock: Hex }])[0].fromBlock === numberToHex(t.originBlock),
     );
+    expect(scans.length).toBe(4);
+    // Complete traces are samples; refunds never are.
+    expect(latencySample(await replay(f).traceOrder('base', 5n))).toBe(2200);
+    expect(latencySample(await replay(loadFixture('order-unichain-5-refunded')).traceOrder('unichain', 5n))).toBeUndefined();
+  });
+
+  it('traceOrder_retriesSeenOnLaggingNode', async () => {
+    const f = loadFixture('order-base-5');
+    const calls: Call[] = [];
+    const g = createGemel({
+      deployment: parseDeployment('main', f.deployment),
+      transports: lagging(f.rpc, 'lasna', logsFor(sel(gemelClearingAbi, 'OrderSeen')), 2, calls),
+      read: { sleep: async () => {}, lag: { attempts: 5, delayMs: 0 } },
+    });
+    const t = await g.traceOrder('base', 5n);
+    expect(t.incomplete).toBeUndefined();
+    expect(t.seen?.lasnaBlock).toBe(9_834_223n);
+    expect(calls.filter((c) => c.net === 'lasna' && logsFor(sel(gemelClearingAbi, 'OrderSeen'))(c.method, c.params)).length).toBe(3);
+    expect(toJson(t)).toEqual(f.expected);
+    // A node that never catches up within the retries leaves the trace incomplete instead of guessing.
+    const stale = createGemel({
+      deployment: parseDeployment('main', f.deployment),
+      transports: lagging(f.rpc, 'lasna', logsFor(sel(gemelClearingAbi, 'OrderSeen')), 99),
+      read: { sleep: async () => {}, lag: { attempts: 2, delayMs: 0 } },
+    });
+    const partial = await stale.latencyOf('base', t.originTx);
+    expect(partial.seen).toBeUndefined();
+    expect(partial.incomplete).toBe(true);
+    expect(latencySample(partial)).toBeUndefined();
+  });
+
+  it('traceOrder_twoOrdersInOneBlock', async () => {
+    const f = loadFixture('order-base-5');
+    const rpc = structuredClone(f.rpc);
+    // The origin transaction places order 6 before order 5 (a router batching two swaps).
+    const [rk, receipt] = recorded({ ...f, rpc }, 'base', 'eth_getTransactionReceipt')[0] as [string, { logs: RawLog[] }];
+    const placed5 = receipt.logs.find((l) => l.topics[0] === sel(gemelHookAbi, 'OrderPlaced'))!;
+    const placed6 = { ...placed5, topics: [placed5.topics[0], topicOf(6), placed5.topics[2]], logIndex: '0x0' as Hex };
+    rpc.base[rk] = { ...receipt, logs: [placed6, ...receipt.logs] };
+    // The clearing contract saw both in one block; a node that ignored the topic filter would hand back both.
+    const [sk, seen] = logsAnswer(rpc, 'lasna', sel(gemelClearingAbi, 'OrderSeen'));
+    rpc.lasna[sk] = [{ ...seen[0], topics: [seen[0].topics[0], seen[0].topics[1], topicOf(6)], logIndex: '0x0' }, ...seen];
+    // Settlement 9 also skipped order 9, whose id equals the settle id: the hook query (topic1 in {9, 5}) returns it.
+    const [hk, hookLogs] = logsAnswer(rpc, 'base', sel(gemelHookAbi, 'FillSkipped'));
+    const applied = hookLogs[0];
+    rpc.base[hk] = [{ ...applied, topics: [sel(gemelHookAbi, 'FillSkipped'), topicOf(9), topicOf(9)], data: encodeAbiParameters([{ type: 'uint8' }], [2]) }, ...hookLogs];
+
+    const t = await replay(f, [], rpc).traceOrder('base', 5n);
+    expect(t.orderId).toBe(5n);
+    expect(t.skips).toBe(0);
+    expect(t.amountIn).toBe(100_000n);
+    expect(toJson(t)).toEqual(f.expected);
+  });
+
+  it('traceOrder_ignoresCallbackResends', async () => {
+    const f = loadFixture('order-base-5');
+    const rpc = structuredClone(f.rpc);
+    // Two resends of settlement 9 after the first send, from transactions that clear nothing (and are not recorded).
+    const [ck, sent] = logsAnswer(rpc, 'lasna', sel(gemelClearingAbi, 'CallbackSent'));
+    expect(sent.length).toBe(1);
+    const resend = (attempt: number, blocks: number): RawLog => ({
+      ...sent[0],
+      data: encodeAbiParameters([{ type: 'uint8' }, { type: 'uint8' }], [0, attempt]),
+      blockNumber: numberToHex(hexToBigInt(sent[0].blockNumber) + BigInt(blocks)),
+      transactionHash: `0x${attempt.toString().repeat(64)}` as Hex,
+    });
+    rpc.lasna[ck] = [resend(3, 20), resend(2, 10), ...sent];
+    const calls: Call[] = [];
+    const t = await replay(f, calls, rpc).traceOrder('base', 5n);
+    expect(t.batch?.lasnaTx).toBe('0x94ce963dbead3eb4ddcd0528ce80e9c5d3e07381cf63bb63907d6a806d36d480');
+    expect(t.batch?.batchId).toBe(8n);
+    const receipts = calls.filter((c) => c.net === 'lasna' && c.method === 'eth_getTransactionReceipt');
+    expect(receipts.map((c) => (c.params as Hex[])[0])).toEqual([t.batch!.lasnaTx]);
+    expect(toJson(t)).toEqual(f.expected);
+  });
+
+  it('watchFill_retracesIncomplete', async () => {
+    const f = loadFixture('order-base-5');
+    // The fill shows at once, but the settlement's log takes two more rounds to be served (each trace scans the
+    // hook twice over two windows: eight empty answers).
+    const sleeps: number[] = [];
+    const g = createGemel({
+      deployment: parseDeployment('main', f.deployment),
+      transports: lagging(f.rpc, 'base', logsFor(sel(gemelHookAbi, 'SettlementApplied')), 8),
+      read: { sleep: async (ms) => void sleeps.push(ms), lag: { attempts: 1, delayMs: 0 } },
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 10);
+      })(),
+    });
+    const t = await g.watchFill('base', 5n, { pollMs: 300 });
+    expect(t.incomplete).toBeUndefined();
+    expect(latencySample(t)).toBe(2200);
+    expect(sleeps.filter((ms) => ms === 300).length).toBe(2);
+    expect(toJson({ ...t, observedAtMs: undefined })).toEqual(f.expected);
   });
 
   it('watchFill_waitsThenTraces', async () => {
@@ -360,6 +541,66 @@ describe('pool status and counts', () => {
     tallyHook(t, [...applied, applied[0]]);
     expect(t.filled).toBe(5);
     expect(t.settles.size).toBe(5);
+  });
+});
+
+describe('scoreboard tail', () => {
+  it('scoreboard_rescansTail', async () => {
+    const deployment = parseDeployment('main', loadFixture('status').deployment);
+    const hookDeploy = Number(deployment.chains.base.deployBlock);
+    const rcDeploy = Number(deployment.lasna.deployBlock);
+    type Ev = { block: number; topics: Hex[] };
+    // Each chain: its events, the head `eth_blockNumber` reports and the newest block `eth_getLogs` has reached.
+    const chains: Record<Net, { events: Ev[]; head: number; served: number }> = {
+      base: {
+        events: [
+          { block: hookDeploy + 10, topics: [sel(gemelHookAbi, 'OrderReclaimed'), topicOf(1)] },
+          { block: hookDeploy + 99, topics: [sel(gemelHookAbi, 'OrderReclaimed'), topicOf(2)] },
+        ],
+        head: hookDeploy + 100,
+        served: hookDeploy + 98,
+      },
+      unichain: { events: [], head: Number(deployment.chains.unichain.deployBlock) + 5, served: Number(deployment.chains.unichain.deployBlock) + 5 },
+      lasna: { events: [{ block: rcDeploy + 5, topics: [sel(gemelClearingAbi, 'OrderStuck'), topicOf(0), topicOf(7)] }], head: rcDeploy + 6, served: rcDeploy + 6 },
+    };
+    const transport = (net: Net) =>
+      custom(
+        {
+          async request({ method, params }: { method: string; params?: [{ fromBlock: Hex; toBlock: Hex }] }) {
+            const c = chains[net];
+            if (method === 'eth_blockNumber') return numberToHex(c.head);
+            if (method !== 'eth_getLogs') throw new Error(`unexpected ${method}`);
+            const from = hexToNumber(params![0].fromBlock);
+            const to = Math.min(hexToNumber(params![0].toBlock), c.served);
+            return c.events
+              .filter((e) => e.block >= from && e.block <= to)
+              .map((e) => ({
+                address: net === 'lasna' ? deployment.lasna.rc : deployment.chains[net].hook,
+                topics: e.topics,
+                data: '0x',
+                blockNumber: numberToHex(e.block),
+                blockHash: `0x${'22'.repeat(32)}`,
+                transactionHash: pad(numberToHex(e.block), { size: 32 }),
+                transactionIndex: '0x0',
+                logIndex: '0x0',
+                removed: false,
+              }));
+          },
+        },
+        { retryCount: 0 },
+      );
+    const g = createGemel({ deployment, transports: { base: transport('base'), unichain: transport('unichain'), lasna: transport('lasna') }, read: quiet });
+
+    // The node answering getLogs is two blocks behind the head: the reclaim in block +99 is not served yet.
+    expect((await g.scoreboard()).reclaimed).toBe(1);
+    // It catches up: the next call reaches back over the tail and counts it, once.
+    chains.base.served = chains.base.head = hookDeploy + 101;
+    expect(await g.scoreboard()).toMatchObject({ reclaimed: 2, stuckOrders: 1 });
+    // Asked again with nothing new, nothing is counted twice.
+    chains.base.served = chains.base.head = hookDeploy + 102;
+    chains.lasna.served = chains.lasna.head = rcDeploy + 7;
+    expect(await g.scoreboard()).toMatchObject({ reclaimed: 2, stuckOrders: 1 });
+    expect(RESCAN_SEC).toBeGreaterThan(0);
   });
 });
 

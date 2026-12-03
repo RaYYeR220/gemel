@@ -40,27 +40,48 @@ const CALLBACK_CONFIG = [
   },
 ] as const;
 
+/** The callback requests a clearing transaction made, as its receipt records them. */
+export interface CallbackRequests {
+  /** Each `settle` request's items, by settle id. */
+  settles: Map<bigint, SettleItem[]>;
+  /** Requests of other callbacks (LP payouts, inventory moves). */
+  other: number;
+  /** System-contract logs that did not decode as a callback request at all: a layout this reader does not know. */
+  undecoded: number;
+}
+
 /**
- * The items of every `settle` a clearing transaction requested, by settle id, read from the Reactive system
- * contract's callback-request logs in its receipt (each carries the callback's full payload). A log that is not a
- * `settle` request is passed over.
+ * The callback requests in a clearing transaction, read from the Reactive system contract's callback-request logs
+ * in its receipt (each carries the callback's full payload); `settle` items by settle id. Nothing is dropped
+ * silently: what does not decode is counted in `undecoded`.
  */
-export function settleItemsInReceipt(receipt: Pick<TransactionReceipt, 'logs'>): Map<bigint, SettleItem[]> {
-  const items = new Map<bigint, SettleItem[]>();
+export function callbackRequestsIn(receipt: Pick<TransactionReceipt, 'logs'>): CallbackRequests {
+  const out: CallbackRequests = { settles: new Map(), other: 0, undecoded: 0 };
   for (const l of receipt.logs) {
     if (!sameAddress(l.address, REACTIVE_SYSTEM)) continue;
+    let payload: Hex;
     try {
       const [, config] = decodeAbiParameters(CALLBACK_REQUEST, l.data);
-      const [{ payload }] = decodeAbiParameters(CALLBACK_CONFIG, config);
-      const call = decodeFunctionData({ abi: gemelHookAbi, data: payload });
-      if (call.functionName !== 'settle') continue;
-      const [, settleId, , , fills] = call.args as readonly [Hex, bigint, bigint, bigint, readonly SettleItem[]];
-      items.set(settleId, fills.map((f) => ({ orderId: f.orderId, amountOut: f.amountOut, refund: f.refund })));
+      [{ payload }] = decodeAbiParameters(CALLBACK_CONFIG, config);
     } catch {
-      // Some other request, or a layout this reader does not know.
+      out.undecoded++;
+      continue;
     }
+    let call;
+    try {
+      call = decodeFunctionData({ abi: gemelHookAbi, data: payload });
+    } catch {
+      out.undecoded++;
+      continue;
+    }
+    if (call.functionName !== 'settle') {
+      out.other++;
+      continue;
+    }
+    const [, settleId, , , fills] = call.args as readonly [Hex, bigint, bigint, bigint, readonly SettleItem[]];
+    out.settles.set(settleId, fills.map((f) => ({ orderId: f.orderId, amountOut: f.amountOut, refund: f.refund })));
   }
-  return items;
+  return out;
 }
 
 /**
@@ -93,17 +114,22 @@ export async function batchView(ctx: ReadContext, cleared: Log): Promise<BatchVi
   const sent = eventsIn(gemelClearingAbi, rc, 'CallbackSent', receipt.logs).filter(
     (l) => Number(l.decoded.args.kind) === KIND.SETTLE && Number(l.decoded.args.attempt) === 1,
   );
-  const items = settleItemsInReceipt(receipt);
+  const requests = callbackRequestsIn(receipt);
+  let incomplete = requests.undecoded > 0;
 
   const orders: OrderTrace[] = [];
   const settles: BatchView['settles'] = [];
   for (const s of sent) {
     const chain = chainOfIndex(Number(s.decoded.args.chain));
     const settleId = s.decoded.args.id as bigint;
-    const traces = await Promise.all((items.get(settleId) ?? []).map((it) => traceOrder(ctx, chain, it.orderId)));
+    const items = requests.settles.get(settleId);
+    if (!items) incomplete = true;
+    const traces = await Promise.all((items ?? []).map((it) => traceOrder(ctx, chain, it.orderId)));
     orders.push(...traces);
+    if (traces.some((t) => t.incomplete)) incomplete = true;
     const appliedTx =
       traces.find((t) => t.settle?.settleId === settleId)?.settle?.tx ?? (await findApplied(ctx, chain, settleId, batch.lasnaBlock));
+    if (!appliedTx) incomplete = true;
     settles.push({ chain, settleId, ...(appliedTx ? { appliedTx } : {}) });
   }
 
@@ -121,6 +147,8 @@ export async function batchView(ctx: ReadContext, cleared: Log): Promise<BatchVi
     waiting: Number(a.waiting),
     settles,
     orders,
+    ...(requests.undecoded > 0 ? { undecodedRequests: requests.undecoded } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
   };
 }
 

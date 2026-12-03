@@ -51,7 +51,10 @@ export interface Gemel extends Omit<GemelWriter, 'address'> {
   /** A Base or Unichain block's time in ms, and its resolution. */
   blockTimeMs(chain: ChainKey, block: bigint): Promise<{ tsMs: number; resolutionMs: 200 | 1000 }>;
   traceOrder(chain: ChainKey, orderId: bigint): Promise<OrderTrace>;
-  /** Waits until the order leaves Pending (or `timeoutMs` passes), then traces it. */
+  /**
+   * Waits until the order leaves Pending and its trace is complete (or `timeoutMs` passes), then returns the trace. A
+   * trace still `incomplete` at the timeout is returned as such: not a latency sample (see `latencySample`).
+   */
   watchFill(chain: ChainKey, orderId: bigint, opts?: WatchOptions): Promise<OrderTrace>;
   /** Traces the order placed by `originTx`. */
   latencyOf(chain: ChainKey, originTx: Hex): Promise<OrderTrace>;
@@ -104,6 +107,7 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
     const pollMs = wo.pollMs ?? 500;
     const t0 = now();
     const hook = deployment.chains[chain].hook;
+    let observedAtMs: number | undefined;
     for (;;) {
       const [order, rec] = await Promise.all([
         ctx.clients[chain].readContract({ address: hook, abi: gemelHookAbi, functionName: 'orders', args: [orderId] }),
@@ -117,10 +121,11 @@ export function createGemel(opts: GemelOptions = {}): Gemel {
       // Filled, refunded or reclaimed on its chain, or closed on Reactive while still pending there (stuck).
       const closed = order.status > STATUS.PENDING || (order.status === STATUS.PENDING && rec.state === BOOK.REVERSED);
       if (closed) {
-        const observedAtMs = now();
-        return { ...(await traceOrder(ctx, chain, orderId)), observedAtMs };
-      }
-      if (now() - t0 >= timeoutMs) {
+        observedAtMs ??= now();
+        const trace = { ...(await traceOrder(ctx, chain, orderId)), observedAtMs };
+        // A leg the endpoint does not serve yet: trace again until it does, or until the time is up.
+        if (!trace.incomplete || now() - t0 >= timeoutMs) return trace;
+      } else if (now() - t0 >= timeoutMs) {
         if (order.status === STATUS.NONE) throw new OrderNotFound(chain, orderId);
         return traceOrder(ctx, chain, orderId);
       }
