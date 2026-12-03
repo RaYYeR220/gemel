@@ -2382,6 +2382,58 @@ contract GemelClearingOpsTest is GemelFixture {
         assertLe(rc.SETTLE_GAS_BASE() + rc.SETTLE_GAS_PER_ITEM() * rc.MAX_ITEMS_PER_CALLBACK(), rc.SETTLE_GAS_CAP());
     }
 
+    // ---------------------------------------------------------------- R43: never fill for nothing
+
+    /// @dev The pool's USDC reserve is all but empty (0.001 USDC). A small market sell would get nothing for its
+    ///      gETH: it is not filled but cleared out of the batch, which clears again without it, so a buy in the same
+    ///      batch still fills. The sell waits, and is refunded once it has waited `MARKET_MAX_WAIT`.
+    function test_neverFillForNothing_sellIntoEmptyReserveWaitsThenRefunds() public {
+        rc.seedPool(RB, 1000, HALF_B, 1000, HALF_B, 0);
+        _place(0, 1, false, 1e12, 0, 0);
+        _place(0, 2, true, 1, 0, 0);
+        _tick();
+        Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 1);
+        assertEq(fills[0].orderId, 2);
+        assertFalse(fills[0].refund);
+        assertGt(fills[0].amountOut, 0);
+        assertEq(rc.orderOf(0, 1).state, Book.OPEN);
+        _ack(0, 1);
+        _assertBooksBalance();
+
+        // Alone, the sell still gets nothing: nothing trades, and it waits.
+        _tick();
+        assertEq(_only(_calls(), IGemelHook.settle.selector).length, 0);
+        assertEq(rc.orderOf(0, 1).state, Book.OPEN);
+
+        // Past its wait it is refunded.
+        vm.warp(vm.getBlockTimestamp() + rc.MARKET_MAX_WAIT() + 1);
+        _tick();
+        c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 1);
+        assertEq(fills[0].orderId, 1);
+        assertTrue(fills[0].refund);
+        _assertBooksBalance();
+    }
+
+    /// @dev A normal batch is unaffected: the same sell into a full reserve fills at the pool's price.
+    function test_neverFillForNothing_normalBatchUnaffected() public {
+        rc.seedPool(RB, RQ, HALF_B, HALF_Q, HALF_B, HALF_Q);
+        _place(0, 1, false, 0.1e18, 0, 0);
+        _tick();
+        Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 1);
+        assertFalse(fills[0].refund);
+        assertApproxEqRel(fills[0].amountOut, 200e6, 0.01e18);
+        _assertBooksBalance();
+    }
+
     // ---------------------------------------------------------------- R40 review regressions
 
     /// @dev Review probe A (I-1): one small order every tick, each settlement acknowledged two ticks after it was

@@ -71,7 +71,7 @@ contract ClearingEngine is ClearingState {
     uint8 internal constant WAIT = 0;
     uint8 internal constant FILL = 1;
     uint8 internal constant REFUND = 2;
-    /// @dev Waits because its chain lacks the custody to pay it this batch.
+    /// @dev Waits: its chain lacks the custody to pay it this batch, or the batch would pay it nothing.
     uint8 internal constant DEFER = 3;
 
     address private immutable _self;
@@ -209,13 +209,13 @@ contract ClearingEngine is ClearingState {
 
         p.cleared = true;
         _clear(cands, rb, rq, p);
-        (uint256[4] memory paid, uint256[4] memory paidIn) = _flows(cands);
+        (uint256[4] memory paid, uint256[4] memory paidIn, bool zero) = _flows(cands);
         p.demand = paid;
-        if (_deferShort(cands, paid, paidIn, free, owed)) {
+        if (_deferShort(cands, paid, paidIn, free, owed) || zero) {
             _unfill(cands);
             _clear(cands, rb, rq, p);
-            (paid, paidIn) = _flows(cands);
-            if (_noteShort(paid, paidIn, free, owed)) {
+            (paid, paidIn, zero) = _flows(cands);
+            if (_noteShort(paid, paidIn, free, owed) || zero) {
                 // Still does not fit: everything waits for the inventory to arrive.
                 _unfill(cands);
                 _noTrade(p, rb, rq);
@@ -290,12 +290,23 @@ contract ClearingEngine is ClearingState {
         p.ammQuoteDelta = 0;
     }
 
-    /// @dev Per chain and asset: what the batch's fills pay out there, and what they pay in.
-    function _flows(Cand[] memory cands) internal pure returns (uint256[4] memory paid, uint256[4] memory paidIn) {
+    /// @dev Per chain and asset: what the batch's fills pay out there, and what they pay in. A fill that would pay
+    ///      nothing (the reserve it draws on is all but empty) is no fill: it waits instead, and `zero` says the
+    ///      batch must be cleared again without it.
+    function _flows(Cand[] memory cands)
+        internal
+        pure
+        returns (uint256[4] memory paid, uint256[4] memory paidIn, bool zero)
+    {
         uint256 n = cands.length;
         for (uint256 j; j < n; ++j) {
             Cand memory c = cands[j];
             if (c.fate != FILL) continue;
+            if (c.amountOut == 0) {
+                c.fate = DEFER;
+                zero = true;
+                continue;
+            }
             uint256 row = uint256(c.chain) * 2;
             if (c.isBuy) {
                 paid[row + Ledger.BASE] += c.amountOut;
