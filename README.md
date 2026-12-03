@@ -1,8 +1,12 @@
 # Gemel
 
 <!-- gemel:tagline -->
-One pool on Base and Unichain, one price every second. Orders fill in a median 2.4 s on Base and 3 s on Unichain, measured over 219 live orders.
+One Uniswap v4 pool on Base and Unichain, cleared by one reactive contract. A swap on either chain is batched with the other chain's orders in the next Reactive block, priced once, and paid on its own chain by callback: median 2.4 s on Base, 3 s on Unichain, over 219 testnet orders. No keeper, relayer or server of ours.
 <!-- /gemel:tagline -->
+
+<!-- gemel:why-omni -->
+**Why Reactive Omni:** the batch *is* the Reactive block. On ~1 s blocks an order clears one Lasna block after Reactive sees it. On the ~7 s blocks Reactive ran before Omni ([buildathon page](https://dorahacks.io/hackathon/reactive-omni-buildathon/detail)), every fill would wait ≥ 6 s longer, and, simulated on real 1-second ETH prices, LPs lose 1.79× as much to arbitrage.
+<!-- /gemel:why-omni -->
 
 <!-- gemel:real-gap-max -->
 At 21:45:12 UTC on 2 December 2026, ETH traded at $1,656.34 on Unichain while Base paid $1,654.60: a 10.50 bps gap between two pools of the same pair, the widest second in 3 hours of real mainnet swaps ([the swap behind it](https://basescan.org/tx/0xa03430909270a526cd55c9e16821dbb73d43ea08190d1c8379bfc9b0a4ff50fe)).
@@ -12,20 +16,20 @@ At 21:45:12 UTC on 2 December 2026, ETH traded at $1,656.34 on Unichain while Ba
 Today's real Base and Unichain WETH/USDC pools averaged 0.83 bps apart over 3 hours (2026-12-02 19:00 UTC to 2026-12-02 22:00 UTC).
 <!-- /gemel:real-gap -->
 
-A gap wider than the pools' fees is a free trade for an arbitrageur, paid for by the LPs of the pool it is taken from. Gemel is one pool on both chains, so there is no second price to drift.
+A gap wider than the pools' fees is a free trade for an arbitrageur, paid for by the LPs of the pool it is taken from. Gemel keeps one curve for both chains, so there is no second pool for such a gap to open against.
 
 ## What you get
 
 **Traders**
-- **One price on Base and Unichain, by construction.** Each batch clears the orders of both chains together at one uniform price, and both hooks record that price.
+- **One price for both chains.** One curve on Reactive prices both chains. A batch clears waiting orders from both at one uniform price, and each chain it pays records that price.
 - **Both chains' depth behind every trade.** One x·y=k curve backs the pool on both chains.
-- **No ordering race inside a batch.** Every order in a batch trades at the same price, so being first buys nothing. Priority fees and sandwiches have nothing to win inside it.
+- **No race inside a batch.** Being first in a batch buys nothing, so priority fees win nothing. Someone who joins your batch and sells in the next can still take part of your price impact. Your `minOut` caps it.
 
 **LPs**
 - **Deposit once, on either chain, and back trading on both.** Shares are kept once, on Reactive. Withdraw on either chain.
-- **No second pool for arbitrage to drain.** With one curve there is no cross-chain gap for a bot to close at your expense.
+- **No cross-chain gap to arbitrage.** One curve leaves no second pool to rebalance against. At real depth the replay measured this near zero. Arbitrage against outside markets remains, and fast batches keep it small.
 
-**Inventory that moves itself.** When a chain runs short, the clearing contract moves inventory there: gETH by burn-and-mint teleport, and real Circle USDC over CCTP v2. Circle's Forwarding Service mints on the other side. No keeper or relayer of ours is involved.
+**Inventory that moves itself.** When a chain runs short, the clearing contract moves inventory there: gETH by burn-and-mint teleport, and Circle's testnet USDC over CCTP v2, with Circle's Forwarding Service minting on the other side. No keeper or relayer of ours is involved.
 
 ## The numbers
 
@@ -40,7 +44,13 @@ A gap wider than the pools' fees is a free trade for an arbitrageur, paid for by
 1 Lasna block from seen to cleared.
 <!-- /gemel:latency-headline -->
 
-Each figure runs from the order's block to its settle block, on the order's own chain. Method, tails and every sample: [docs/latency.md](docs/latency.md).
+Each figure runs from the order's block to its settle block, on the order's own chain. What a trader's own client saw:
+
+<!-- gemel:latency-client -->
+Client wall clock, from handing the signed swap to the RPC to seeing the fill (polling every 500 ms over public endpoints): Base p50 3.01 s, p95 7.69 s (n 109); Unichain p50 6.48 s, p95 14.18 s (n 103).
+<!-- /gemel:latency-client -->
+
+Method, tails and every sample: [docs/latency.md](docs/latency.md).
 
 ### Cost to traders and LPs, replayed on real swaps
 
@@ -52,7 +62,7 @@ On fees alone, today's 0.05% Base and Unichain pools are ~24.36 bps cheaper than
 Gemel LPs earned slightly less than the control's: 0.116 vs 0.119 bps vs hold over the 3 hours.
 <!-- /gemel:replay-table -->
 
-The replay runs the deployed contracts' code in Foundry over a tape of real Base and Unichain mainnet WETH/USDC swaps, scaled down. The control is two plain pools with the same total depth. What is real and what is scaled is in [MOCKS.md](MOCKS.md), and the evidence tier of each claim is in [CLAIMS.md](CLAIMS.md).
+The replay runs the contracts at the deployed commit in Foundry over a tape of real Base and Unichain mainnet WETH/USDC swaps, scaled down. The control is two plain pools with the same total depth. What is real and what is scaled is in [MOCKS.md](MOCKS.md), and the evidence tier of each claim is in [CLAIMS.md](CLAIMS.md).
 
 ## How it works
 
@@ -90,33 +100,31 @@ flowchart LR
 
 1. A trader swaps into the Gemel pool on Base Sepolia or Unichain Sepolia. The hook is an async v4 hook: it takes the input as ERC-6909 claims, runs no AMM math and emits `OrderPlaced`.
 2. `GemelClearing` on Reactive Lasna reacts to every `OrderPlaced` from both hooks and queues the order.
-3. On the next Lasna block it clears every waiting order from both chains at one price against one x·y=k curve. The curve takes a 0.30% fee on the part of the batch that trades against it (`FEE_PIPS = 3000`), and every order's `minOut` holds.
+3. On the next Lasna block it clears the waiting orders from both chains at one price against one x·y=k curve. The curve takes a 0.30% fee on the part of the batch that trades against it (`FEE_PIPS = 3000`), and every order's `minOut` holds.
 4. It pays each fill on the order's own chain with a settle callback. The hook pays from custody.
 5. After each batch it checks custody per chain. If a chain is short, it moves inventory there: gETH by teleport, USDC over CCTP v2.
 
-Every arrow ran live on the current deployment, and [docs/architecture.md](docs/architecture.md) links its transactions.
+Every arrow ran live on the current deployment. [docs/architecture.md](docs/architecture.md) links the transactions for each step. The one exception is the clearing contract's reaction to Circle's mint, which `results/moves.json` records as the USDC the hook absorbed rather than as a transaction.
 
 ## Try it
 
 ### In the browser: {{LIVE_URL}}/app
 
-Five buttons send real testnet orders from a server-side demo signer. You need no wallet and no faucet, and every transaction, order id and address links to its explorer.
+Four buttons send real testnet orders from a server-side demo signer. You need no wallet and no faucet, and every transaction, order id and address links to its explorer. A fifth button, the plain-pool control, says the plain pools are not deployed.
 
 | button | what it sends | what you see |
 |---|---|---|
-| **Swap on Base** | one small buy on Base | the order, its Lasna clearing and its settle, each linked, and the batch price on both chains |
+| **Swap on Base** | one small buy on Base | four linked transactions (the order, its Lasna reaction, its Lasna clearing and its settle) and the batch price Base records |
 | **Swap on Unichain** | the same on Unichain | the same loop on Unichain |
-| **Burst across both chains** | orders on both chains, timed to reach Reactive together | orders from both chains cleared together at one price, with how much crossed inside the batch and how much the curve took |
+| **Burst across both chains** | orders on both chains, timed to reach Reactive together | orders from both chains cleared together at one price that both chains record, with how much crossed inside the batch and how much the curve took |
 | **Empty Base's gETH** | a Base buy sized to take Base under its inventory watermark | the fill, then the clearing contract moving gETH from Unichain to Base on its own |
-| **Same swap on the plain pools** | the same swap on two plain v4 pools without a hook | the gap that opens between them, the arbitrage that closes it, and what it cost their LPs |
+| **Same swap on the plain pools** | nothing: the plain pools are not deployed | a note saying so. The replay above is the comparison |
 
-The plain-pool comparison, measured live:
+If the plain pools are deployed and measured, the live comparison appears here:
 
 <!-- gemel:control-slice -->
 _not measured yet_
 <!-- /gemel:control-slice -->
-
-While that reads _not measured yet_, the plain pools are not deployed and the button says so. The replay above is the comparison until then.
 
 ### From a terminal, with no keys
 
@@ -131,7 +139,7 @@ pnpm verify:onchain
 - each hook takes callbacks only from this clearing contract;
 - the latest batch's price re-derives from its orders and the reserves before it;
 - every fill equals the pricing formula at that price;
-- both hooks read the same price;
+- each hook's recorded price matches the clearing contract's for that batch;
 - nothing is owed to Reactive or to a callback proxy.
 
 A check it cannot run is reported as skipped, never passed.
@@ -171,9 +179,7 @@ Inventory that moved between the chains on its own, burn to landing:
 | gETH teleport | Base → Unichain | 0.004988 gETH | [0x9a3bff53…](https://sepolia.basescan.org/tx/0x9a3bff53bfeb54b4699eae43091f5237d6ffc0d049bacd39166ca7e699f36d2d) | [0xb4f72c44…](https://lasna.reactscan.net/tx/0xb4f72c44b45ff724f80381934fdb5690b68bebb256ce25279d4c18cc35e71be8) | [0xef2c5822…](https://sepolia.uniscan.xyz/tx/0xef2c58220151f5efe6155d1b5ffdc36f659b83b7198ac1151c003a1c4e13642a) | 6.60 s | 7.00 s | – |
 | USDC over CCTP v2 | Unichain → Base | 8.579986 USDC | [0x722fdfef…](https://sepolia.uniscan.xyz/tx/0x722fdfef70781758f82339b211d78d61739e5707288cb615a2ce7329e6b4aa81) | [0x35211739…](https://lasna.reactscan.net/tx/0x35211739af4aa7ee8d6cf9fb53c02cf1d88de0d4bf40153c43f9567b2bdcfb3d) | [0x9f9de8c3…](https://sepolia.basescan.org/tx/0x9f9de8c347b39dd4c44a2d5c5078a087ff086a48125a4aa3a5b3483b86056451) | 8.00 s | 10.80 s | 0.071715 USDC |
 
-the triggering batch is the latest batch with an order on the receiving chain cleared before the move was planned; trigger to landing counts from that batch's settlement on the receiving chain, so it is an upper bound on trigger to landing (the crossing may have come in an earlier batch). burn to landing is the directly observed figure.
-
-burn to landing spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (its block-time resolution) and any clock offset between the chains.
+Trigger to landing counts from the last batch that paid the receiving chain before the move was planned, so it is an upper bound. Burn to landing is observed directly across two block clocks (Base 200 ms, Unichain 1 s).
 <!-- /gemel:proof-moves -->
 
 An LP round trip across the chains: deposit on one, every share withdrawn on the other:
@@ -204,7 +210,7 @@ Live controls on the deployed pools, 10 transactions:
 | ✓ | an order below the minimum size is refused by the hook | Base and Unichain |
 | ✓ | an order whose payout address is the USDC token itself is refused | Base and Unichain |
 
-Order scoreboard: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. Counts every order since deployment on both hooks (not only the controls). 2 of 311 orders are neither filled, refunded nor reclaimed: 2 of them were resting limit orders (0 open) at the time of this read, and a resting limit is refunded by the next clearing after its deadline, so it stays in this gap until another order arrives.
+Every order since deployment on both hooks: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. The other 2 were resting limit orders at the time of this read; the first clearing after a limit's deadline refunds it.
 <!-- /gemel:safety -->
 
 Security model, admin powers and review findings: [docs/security.md](docs/security.md).
@@ -218,7 +224,7 @@ Gemel's batch interval is the Reactive block time. A batch closes on the next La
 Here the event is a swap on Base or Unichain. Reactive clears it together with every other order of that block, and the callback pays it on its own chain. A longer block makes two things worse. Each fill waits longer. Each batch also prices against a curve that stood still while the market moved, and arbitrage turns that into LP loss:
 
 <!-- gemel:omni-ab -->
-Batching every 7 s instead of every 1 s raises LP loss to arbitrage 1.79× ($8.66 → $15.52 per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says 2.56×).
+Batching every 7 s instead of every 1 s raises LP loss to arbitrage 1.79× ($8.66 → $15.52 per $1M per day; simulated on real 1-second ETH prices; the closed-form model (Milionis et al. 2023) says 2.56×).
 <!-- /gemel:omni-ab -->
 
 This comparison is modeled on real prices, not measured live. [CLAIMS.md](CLAIMS.md) gives its tier and the command that reproduces it.
@@ -253,19 +259,26 @@ To reproduce the results: `pnpm fetch:data` re-fetches the mainnet tape and the 
 
 Keys are read from the environment only. Export them from your own key store and never commit them.
 
-## Honest limits
+## Limits
 
 - **A polling keeper is faster at raw latency.** Gemel does not claim to beat one. It runs the full loop across two chains at one price, with no off-chain process.
 - **Fills land ~2–4 s after the order.** A plain pool fills in the same block.
-- **Inventory moves take 6–8 s.** That is burn to landing, for a gETH teleport and for a USDC move over CCTP alike (measured above). An order that waits for inventory waits that long.
+- **The swap transaction has no output.** The hook is async: a swap hands over its input and records an order, and the output arrives by callback seconds later. Another contract cannot use the output in the same transaction, and only exact-input swaps are accepted.
 - **An expired limit order is refunded at the next clearing, not on a timer.** Resting orders don't keep Reactive's Cron running, so the refund comes with the first clearing after the deadline, once another order arrives.
-- **Fees.** Gemel's curve charges 0.30% (`FEE_PIPS = 3000`). The real Base and Unichain WETH/USDC pools charge 0.05%, so on fees alone they are cheaper for traders today. The replay numbers above give the size.
-- **LPs earned slightly less than the control in the replay.** Volume that nets inside a batch pays no LP fee: its surplus goes to traders.
+- **If Reactive stalls, inputs are not stuck.** A trader can reclaim an unfilled order's input on the hook 7 minutes after placing it (`RECLAIM_DELAY = 300` plus `RECLAIM_GRACE = 120` seconds in `GemelHook.sol`), or that long after a later limit deadline.
+- **Fees and LP returns.** Gemel charges 0.30%, Uniswap's standard tier (`FEE_PIPS = 3000`), and only on the curve residual: volume that nets inside a batch pays none. The real Base and Unichain WETH/USDC pools charge 0.05%, so on fees alone they are cheaper for traders today. In the replay, Gemel LPs earned slightly less than the control (numbers above).
 - **A sequencer can still delay or censor an order into a later batch.** Batching removes ordering games inside a batch, not across batches.
 - **One pair, x·y=k, whole fills.** gETH/USDC only, no concentrated liquidity, no partial fills: an order fills in full or is refunded.
+- **One owner key per contract, no timelock.** Every admin power is listed in [docs/security.md](docs/security.md#admin-powers).
 - **No external audit.** Our own review and its fixes are in [docs/security.md](docs/security.md).
 - **The batch-interval comparison is a model.** It was not run live as a second deployment with longer batches.
 - **Testnet only.** Reactive Lasna, Base Sepolia and Unichain Sepolia. gETH is our test token. The USDC is Circle's testnet USDC.
+
+<!-- gemel:limits-measured -->
+- **Inventory moves take seconds.** Burn to landing took 6.60 s for a gETH teleport and 8.00 s for a USDC move over CCTP (one move each, [PROOF.md](PROOF.md#inventory-moves)). An order that waits for inventory waits that long.
+- **A small testnet pool.** The curve held 20.99 USDC and 0.012138 gETH, about $42 at its own price, when the inventory-move run started, so demo trades move the price visibly.
+- **Every order costs Reactive gas.** The clearing contract spent ≈0.073 lREACT per order over 219 orders of the latency run. If its balance runs out, nothing new is processed until it is topped up.
+<!-- /gemel:limits-measured -->
 
 What is real and what is a test stand-in: [MOCKS.md](MOCKS.md). What we do not claim: [CLAIMS.md](CLAIMS.md#not-claimed).
 

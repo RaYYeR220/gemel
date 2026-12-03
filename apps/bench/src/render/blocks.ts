@@ -58,7 +58,70 @@ const tagline: Block = ({ results: { latency: l } }) => {
   const b = l && chainMedian(l, 'base');
   const u = l && chainMedian(l, 'unichain');
   if (!b || !u) return null;
-  return `One pool on Base and Unichain, one price every second. Orders fill in a median ${secPlain(b.p50Ms)} s on Base and ${secPlain(u.p50Ms)} s on Unichain, measured over ${b.n + u.n} live orders.`;
+  return (
+    `One Uniswap v4 pool on Base and Unichain, cleared by one reactive contract. A swap on either chain is batched with the other chain's orders in the next Reactive block, priced once, and paid on its own chain by callback: ` +
+    `median ${secPlain(b.p50Ms)} s on Base, ${secPlain(u.p50Ms)} s on Unichain, over ${b.n + u.n} testnet orders. No keeper, relayer or server of ours.`
+  );
+};
+
+/** The organisers' page, the source for the block time Reactive ran before Omni. */
+export const BUILDATHON_PAGE = 'https://dorahacks.io/hackathon/reactive-omni-buildathon/detail';
+const WORD: Record<number, string> = { 1: 'one', 2: 'two', 3: 'three' };
+
+/** Why the product needs Omni: the batch is the block. Block time and seen-to-cleared from the latency run, the legacy
+ *  block time from its context, the LP-loss ratio from the model. */
+const whyOmni: Block = ({ results: { latency: l, omniAb: o } }) => {
+  if (!l || !o) return null;
+  const now = l.lasna.blockSec?.medianSec;
+  const blocks = l.lasna.seenToClearBlocks.p50;
+  const legacy = l.context.legacyBlockSec;
+  if (now === undefined || blocks === null) return null;
+  const n = WORD[blocks] ?? `${blocks}`;
+  return (
+    `**Why Reactive Omni:** the batch *is* the Reactive block. On ~${now} s blocks an order clears ${n} Lasna block${blocks === 1 ? '' : 's'} after Reactive sees it. ` +
+    `On the ~${legacy} s blocks Reactive ran before Omni ([buildathon page](${BUILDATHON_PAGE})), every fill would wait ≥ ${legacy - now} s longer, ` +
+    `and, simulated on real 1-second ETH prices, LPs lose ${o.model.headline.ratio.toFixed(2)}× as much to arbitrage.`
+  );
+};
+
+/** What the trader's own client saw: from handing over the signed swap to seeing the fill, per chain. */
+const latencyClient: Block = ({ results: { latency: l } }) => {
+  const c = l?.client;
+  if (!c) return null;
+  const by = (k: ChainKey) => c.byChain?.[k];
+  const b = by('base');
+  const u = by('unichain');
+  if (!b || !u || b.p50Ms === null || u.p50Ms === null) return null;
+  return (
+    `Client wall clock, from handing the signed swap to the RPC to seeing the fill (polling every ${c.pollMs} ms over public endpoints): ` +
+    `Base p50 ${sec(b.p50Ms)}, p95 ${sec(b.p95Ms)} (n ${b.n}); Unichain p50 ${sec(u.p50Ms)}, p95 ${sec(u.p95Ms)} (n ${u.n}).`
+  );
+};
+
+/** The limits that carry numbers: inventory move times, the pool's size, and what an order costs on Reactive. */
+const limitsMeasured: Block = ({ results: { moves: m, latency: l } }) => {
+  const lines: string[] = [];
+  const done = m?.moves.filter((x) => x.burnToLandMs !== undefined) ?? [];
+  if (done.length) {
+    const kinds = done.map((x) => `${sec(x.burnToLandMs!)} for ${x.kind === 'gETH' ? 'a gETH teleport' : 'a USDC move over CCTP'}`);
+    lines.push(
+      `- **Inventory moves take seconds.** Burn to landing took ${kinds.join(' and ')} (one move each, [PROOF.md](PROOF.md#inventory-moves)). An order that waits for inventory waits that long.`,
+    );
+  }
+  const before = m?.policy.before as { reserves?: { base?: unknown; quote?: unknown }; midPriceX96?: unknown } | undefined;
+  const r = before?.reserves;
+  const mid = before?.midPriceX96;
+  if (r && typeof r.base === 'string' && typeof r.quote === 'string' && typeof mid === 'string') {
+    const quote = Number(BigInt(r.quote)) / 1e6;
+    const baseInQuote = Number((BigInt(r.base) * BigInt(mid)) >> 96n) / 1e6;
+    lines.push(
+      `- **A small testnet pool.** The curve held ${quote.toFixed(2)} USDC and ${(Number(BigInt(r.base)) / 1e18).toFixed(6)} gETH, about $${Math.round(quote + baseInQuote)} at its own price, when the inventory-move run started, so demo trades move the price visibly.`,
+    );
+  }
+  if (l?.lreact && l.lreact.perOrder !== null) {
+    lines.push(`- **Every order costs Reactive gas.** The clearing contract spent ≈${l.lreact.perOrder!.toFixed(3)} lREACT per order over ${l.lreact.orders} orders of the latency run. If its balance runs out, nothing new is processed until it is topped up.`);
+  }
+  return lines.length ? lines.join('\n') : null;
 };
 
 const latencyHeadline: Block = ({ results: { latency: l } }) => {
@@ -155,7 +218,7 @@ const replayTable: Block = ({ results: { replay: r } }) => {
 const omniAb: Block = ({ results: { omniAb: o } }) => {
   if (!o) return null;
   const h = o.model.headline;
-  return `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${usd(h.fromUsdPerDayPer1M)} → $${usd(h.toUsdPerDayPer1M)} per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says ${o.model.ratio7to1.analytic.toFixed(2)}×).`;
+  return `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${usd(h.fromUsdPerDayPer1M)} → $${usd(h.toUsdPerDayPer1M)} per $1M per day; simulated on real 1-second ETH prices; the closed-form model (Milionis et al. 2023) says ${o.model.ratio7to1.analytic.toFixed(2)}×).`;
 };
 
 /** Present-but-unrendered results: named, with their provenance, until their own renderer lands. */
@@ -219,6 +282,9 @@ const proofLoops: Block = ({ results: { latency: l } }) => {
 
 export const BLOCKS: Record<string, Block> = {
   tagline,
+  'why-omni': whyOmni,
+  'latency-client': latencyClient,
+  'limits-measured': limitsMeasured,
   'latency-headline': latencyHeadline,
   'latency-table': latencyTable,
   'real-gap': realGap,

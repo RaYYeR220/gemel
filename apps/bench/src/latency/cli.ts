@@ -239,7 +239,7 @@ const CONTEXT = {
   keeper: {
     ms: 784,
     source:
-      'Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper, measured by another team with a different method, not on this setup',
+      'a polling keeper, measured by another team with a different method, not on this setup',
   },
   legacyBlockSec: 7,
   text: [

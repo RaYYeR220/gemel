@@ -61,7 +61,7 @@ Live controls on the deployed pools, 10 transactions:
 | ✓ | an order below the minimum size is refused by the hook | Base and Unichain |
 | ✓ | an order whose payout address is the USDC token itself is refused | Base and Unichain |
 
-Order scoreboard: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. Counts every order since deployment on both hooks (not only the controls). 2 of 311 orders are neither filled, refunded nor reclaimed: 2 of them were resting limit orders (0 open) at the time of this read, and a resting limit is refunded by the next clearing after its deadline, so it stays in this gap until another order arrives.
+Every order since deployment on both hooks: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. The other 2 were resting limit orders at the time of this read; the first clearing after a limit's deadline refunds it.
 <!-- /gemel:safety -->
 
 ## Admin powers
@@ -99,8 +99,8 @@ These findings come from our own review of `contracts/src` at commit `da17bb1`. 
 | F4 | Dust LP exits | Medium | Fixed: refused, one waiting exit per LP |
 | F5 | Queue flooding | Medium | Operational limits |
 | F6 | Fill not bound to order content | Low | Known limit |
-| L2 | Resting-set squatting | Low | Known limit |
-| L3 | Cross-chain share authority | Low | Known limit |
+| F7 | Resting-set squatting | Low | Known limit |
+| F8 | Cross-chain share authority | Low | Known limit |
 
 **F1. The public gETH faucet made gETH free, so the pool's USDC could be drained.** Anyone could claim gETH from any number of addresses and sell it into the pool for the LPs' USDC.
 *Fixed in [`982c650`]({{REPO_URL}}/commit/982c650).* The faucet is gone. gETH now comes from two places only: the hook's teleport mint, which needs an acknowledged burn on the other chain, and the capped owner mint. Testers get gETH by buying it in the pool with Circle's testnet USDC. Tests: `test_noPublicMint`, `test_ownerMint_capped` (`contracts/test/GemelToken.t.sol`).
@@ -121,10 +121,10 @@ These findings come from our own review of `contracts/src` at commit `da17bb1`. 
 **F6. A settlement names the order id, not the order's content.** If an origin-chain reorganisation reassigned order ids after Reactive read them, a fill could pay the order that now holds the id.
 *Known limit.* On these OP-stack chains, that takes a reorg of the unsafe head after the clearing contract has read the order.
 
-**L2. The resting book is small.** It holds `MAX_RESTING = 4` limit orders (`Book.sol`). Four far-from-market limit orders fill it. Until they expire, within `LIMIT_MAX_TTL = 3600` seconds, a new limit order that does not cross at once is refunded.
+**F7. The resting book is small.** It holds `MAX_RESTING = 4` limit orders (`Book.sol`). Four far-from-market limit orders fill it. Until they expire, within `LIMIT_MAX_TTL = 3600` seconds, a new limit order that does not cross at once is refunded.
 *Known limit.*
 
-**L3. Shares are keyed by address alone.** A withdraw request is accepted from the same address on either chain.
+**F8. Shares are keyed by address alone.** A withdraw request is accepted from the same address on either chain.
 *Known limit.* See "The same address is paid on both chains" below.
 
 ### Checked, no change needed

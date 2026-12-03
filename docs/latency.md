@@ -2,7 +2,7 @@
 
 Rendered from `results/latency.json` (generated 2026-12-03T11:08:17.609Z, code 56d2bcb) by `apps/bench/src/latency/cli.ts`. Do not edit by hand.
 
-**219 complete fills** out of 220 orders sent on the `main` deployment (batch every 1 Lasna block), between 2026-12-03T10:27:28Z and 2026-12-03T10:39:49Z.
+**219 complete fills** out of 220 orders sent on the live testnet deployment (batch every 1 Lasna block), between 2026-12-03T10:27:28Z and 2026-12-03T10:39:49Z.
 
 220 of the 230 planned orders were sent. The runner sends no further group once the clearing contract holds under 4 lREACT; it held 3.2085 lREACT at the end.
 
@@ -90,7 +90,7 @@ The clearing contract spent 0.0728 lREACT per order over 219 orders (balance bef
 
 A keeper that polls one chain and acts on it is faster on raw latency. Gemel does not claim to beat it: what it measures is the full loop across two chains, where orders placed on Base and on Unichain clear in one batch at one price and are paid on their own chains, with no off-chain process. On legacy Reactive, with blocks about 7 s apart, every batch interval would add at least 6 s to the loop measured here.
 
-- Polling keeper: 0.78 s (Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper, measured by another team with a different method, not on this setup).
+- A keeper polling one chain reacts in under a second — measured by another team with a different method, not on this setup.
 - Legacy Reactive block interval: about 7 s.
 
 Every sample, with its four transactions and block numbers, is in `results/latency.json` under `samples`.

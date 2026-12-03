@@ -1,21 +1,22 @@
 # Gemel in five minutes
 
-Six steps. Each one has a link, what to do and what you should see. Nothing needs a wallet or a key.
+Five steps. Each one has a link, what to do and what you should see. Nothing needs a wallet or a key.
 
 <!-- gemel:tagline -->
-One pool on Base and Unichain, one price every second. Orders fill in a median 2.4 s on Base and 3 s on Unichain, measured over 219 live orders.
+One Uniswap v4 pool on Base and Unichain, cleared by one reactive contract. A swap on either chain is batched with the other chain's orders in the next Reactive block, priced once, and paid on its own chain by callback: median 2.4 s on Base, 3 s on Unichain, over 219 testnet orders. No keeper, relayer or server of ours.
 <!-- /gemel:tagline -->
 
 ## 1. One swap, one full loop
 
 Open **{{LIVE_URL}}/app** and click **Swap on Base**.
 
-What you should see: a small buy goes in on Base Sepolia, and its timeline fills in three transactions, each linked to its explorer:
+What you should see: a small buy goes in on Base Sepolia, and its timeline fills in four transactions, each linked to its explorer:
 - the swap on Base, where the hook takes the input and emits `OrderPlaced`;
-- the Lasna clearing, `BatchCleared`, from the reactive contract;
+- the reactive contract's reaction on Lasna, `OrderSeen`;
+- the Lasna clearing, `BatchCleared`;
 - the settle callback on Base that pays the fill.
 
-The fill lands a few seconds after the order. Both hooks then show the same batch price. **Swap on Unichain** runs the same loop on the other chain.
+The fill lands a few seconds after the order and the Base hook records the batch price. Step 2 shows one batch paying both chains. **Swap on Unichain** runs the same loop on the other chain.
 
 ## 2. Both chains, one batch, one price
 
@@ -23,21 +24,11 @@ Click **Burst across both chains**.
 
 What you should see: orders sent on Base and Unichain, timed to reach Reactive in the same block, cleared together. Each batch has one price, recorded on both chains. The app splits the batch into the volume that crossed inside it (netted, no curve trade) and the residual the x·y=k curve took. When the two chains' blocks reach Reactive one block apart, the burst clears as two consecutive batches, each still at one price for both chains.
 
+The plain-pool control isn't deployed; the replay stands in. See "Cost to traders and LPs" in the [README](README.md#cost-to-traders-and-lps-replayed-on-real-swaps).
+
 If you have a minute more, **Empty Base's gETH** sends a Base buy sized to take Base under its inventory watermark. After the fill, the clearing contract moves gETH from Unichain to Base on its own.
 
-## 3. The same swap on two plain pools
-
-Click **Same swap on the plain pools**. This is the control: the same swap on two plain Uniswap v4 pools without a hook, one per chain.
-
-What it shows when it runs: the price gap that opens between the two pools, the arbitrage that closes it, and what that cost their LPs. The live measurement:
-
-<!-- gemel:control-slice -->
-_not measured yet_
-<!-- /gemel:control-slice -->
-
-While the block above reads _not measured yet_, the plain pools are not deployed and the button says so. The replay against two plain pools on real mainnet swaps stands in for it: see "Cost to traders and LPs" in the [README](README.md#cost-to-traders-and-lps-replayed-on-real-swaps).
-
-## 4. Check the chain yourself, with no keys
+## 3. Check the chain yourself, with no keys
 
 ```sh
 git clone {{REPO_URL}} gemel && cd gemel
@@ -50,18 +41,24 @@ What you should see: a list of checks, each `ok`, `skipped` (with the reason) or
 - each hook accepts callbacks only from this clearing contract;
 - the latest batch's price re-derives from its orders and the pool's reserves;
 - every fill equals the pricing formula;
-- both chains read one price;
+- each hook's recorded price matches the clearing contract's;
 - nothing is owed.
 
 You need Node 20 and pnpm, but not Foundry.
 
-## 5. Full loops on-chain
+## 4. Full loops on-chain
 
 Open **[PROOF.md](PROOF.md)**.
 
-What you should see: complete loops for each path, each with four links: the order on its chain, the Lasna reaction (`OrderSeen`), the Lasna clearing (`BatchCleared`) and the settle callback, plus the time from order to settle. It also lists every contract address, the gETH teleport and the USDC move over CCTP the clearing contract made on its own, an LP round trip (deposit on Base, withdraw on Unichain), and the negative controls (reverts and refunds). `pnpm proof:check` re-reads every one of those receipts and addresses.
+What you should see: complete loops for each path, each with four links: the order on its chain, the Lasna reaction (`OrderSeen`), the Lasna clearing (`BatchCleared`) and the settle callback, plus the time from order to settle. It also lists:
+- every contract address;
+- the gETH teleport and the USDC move over CCTP that the clearing contract made on its own;
+- an LP round trip (deposit on Base, withdraw on Unichain);
+- the negative controls (reverts and refunds).
 
-## 6. What we claim, and what we don't
+`pnpm proof:check` re-reads every one of those receipts and addresses.
+
+## 5. What we claim, and what we don't
 
 Open **[CLAIMS.md](CLAIMS.md)**.
 

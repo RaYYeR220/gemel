@@ -41,9 +41,20 @@ export const safety: Block = ({ results: { safety: s } }) => {
     '|---|---|---|',
     ...rows,
     '',
-    `Order scoreboard: ${sb.orders} placed, ${sb.filled} filled, ${sb.refunded} refunded, ${sb.reclaimed} reclaimed, ${sb.skipped} skipped; ${sb.stuckOrders} stuck orders, ${sb.stuckCallbacks} stuck callbacks, ${sb.clearFailed} failed clearings, over ${sb.batches} batches. ${s.scoreboardNote}`,
+    `Every order since deployment on both hooks: ${sb.orders} placed, ${sb.filled} filled, ${sb.refunded} refunded, ${sb.reclaimed} reclaimed, ${sb.skipped} skipped; ${sb.stuckOrders} stuck orders, ${sb.stuckCallbacks} stuck callbacks, ${sb.clearFailed} failed clearings, over ${sb.batches} batches.${scoreboardGap(s)}`,
   ].join('\n');
 };
+
+/** The orders the scoreboard counts as neither filled, refunded, reclaimed nor skipped, said plainly. */
+function scoreboardGap(s: NonNullable<Parameters<Block>[0]['results']['safety']>): string {
+  const sb = s.scoreboard;
+  const gap = sb.orders - sb.filled - sb.refunded - sb.reclaimed - sb.skipped;
+  if (gap <= 0) return '';
+  if (/resting limit/.test(s.scoreboardNote)) {
+    return ` The other ${gap} ${gap === 1 ? 'was a resting limit order' : 'were resting limit orders'} at the time of this read; the first clearing after a limit's deadline refunds it.`;
+  }
+  return ` ${s.scoreboardNote}`;
+}
 
 /** One row per live control: label, chain, transaction, and what was observed. Reverts carry the status marker proof:check reads. */
 export const proofNegatives: Block = ({ results: { safety: s } }) => {
@@ -65,13 +76,25 @@ export const proofNegatives: Block = ({ results: { safety: s } }) => {
   return ['| control | chain | transaction | observed |', '|---|---|---|---|', ...rows].join('\n');
 };
 
-/** The result's own definitions, with its field names spoken as the column names. */
-const plain = (t: string): string =>
-  t
-    .replace(/triggerBatchId/g, 'the triggering batch')
-    .replace(/triggerToLandMs/g, 'trigger to landing')
-    .replace(/burnToLandMs/g, 'burn to landing')
-    .replace(/\(resolutionMs\)/g, '(its block-time resolution)');
+/** 200 becomes "200 ms", 1000 becomes "1 s". */
+const resolution = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
+
+/** How the two times are measured, with each chain's block-clock resolution as the moves recorded it. */
+function movesNote(m: NonNullable<Parameters<Block>[0]['results']['moves']>): string {
+  const res = new Map<Net, number>();
+  for (const x of m.moves) {
+    const r = x.resolutionMs;
+    if (r) {
+      res.set(x.from, r.out);
+      res.set(x.to, r.in);
+    }
+  }
+  const clocks = (['base', 'unichain'] as const).filter((c) => res.has(c)).map((c) => `${NAME[c]} ${resolution(res.get(c)!)}`);
+  return (
+    'Trigger to landing counts from the last batch that paid the receiving chain before the move was planned, so it is an upper bound. ' +
+    `Burn to landing is observed directly across two block clocks${clocks.length ? ` (${clocks.join(', ')})` : ''}.`
+  );
+}
 
 const route = (m: MoveRecord): string => `${NAME[m.from]} → ${NAME[m.to]}`;
 const kindOf = (m: MoveRecord): string => (m.kind === 'gETH' ? 'gETH teleport' : 'USDC over CCTP v2');
@@ -91,12 +114,8 @@ export const proofMoves: Block = ({ results: { moves: m } }) => {
     '|---|---|---|---|---|---|---|---|---|',
     ...rows,
     '',
-    plain(m.triggerDefinition),
-    '',
-    plain(m.notes.find((n) => n.startsWith('burnToLandMs')) ?? ''),
-  ]
-    .join('\n')
-    .trimEnd();
+    movesNote(m),
+  ].join('\n');
 };
 
 /** Footnotes under the architecture paths: the live moves of the current deployment, with their transactions. */

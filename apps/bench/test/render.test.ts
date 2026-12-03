@@ -159,16 +159,38 @@ describe('blocks', () => {
     const mk = (chain: 'base' | 'unichain', path: 'base-solo' | 'base-netted' | 'unichain-solo', latencyMs: number) => ({ ...l.samples[0], chain, path, latencyMs });
     l.samples = [mk('base', 'base-solo', 1800), mk('base', 'base-netted', 9000), mk('base', 'base-solo', 2000), mk('unichain', 'unichain-solo', 3200)];
     const out = BLOCKS.tagline(ctx({ latency: l }))!;
-    expect(out).toContain('a median 2 s on Base');
-    expect(out).toContain('and 3.2 s on Unichain');
-    expect(out).toContain('over 4 live orders');
-    expect(out.replace(/\b2\b|3\.2|\b4\b/g, '')).not.toMatch(/\d/);
+    expect(out).toContain('median 2 s on Base');
+    expect(out).toContain(', 3.2 s on Unichain');
+    expect(out).toContain('over 4 testnet orders');
+    expect(out).toContain('One Uniswap v4 pool on Base and Unichain, cleared by one reactive contract.');
+    expect(out.replace('v4', '').replace(/\b2\b|3\.2|\b4\b/g, '')).not.toMatch(/\d/);
     expect(BLOCKS.tagline(ctx({ latency: undefined }))).toBeNull();
+  });
+
+  it('whyOmni: block time, blocks to clear, legacy block time and the model ratio, all from the files', () => {
+    const out = BLOCKS['why-omni']({ ...ctx(), results: { latency, omniAb } })!;
+    const now = latency.lasna.blockSec!.medianSec;
+    const legacy = latency.context.legacyBlockSec;
+    expect(out).toContain(`On ~${now} s blocks an order clears one Lasna block after Reactive sees it.`);
+    expect(out).toContain(`On the ~${legacy} s blocks Reactive ran before Omni`);
+    expect(out).toContain(`(https://dorahacks.io/hackathon/reactive-omni-buildathon/detail)`);
+    expect(out).toContain(`every fill would wait ≥ ${legacy - now} s longer`);
+    expect(out).toContain(`LPs lose ${omniAb.model.headline.ratio.toFixed(2)}× as much to arbitrage`);
+    expect(BLOCKS['why-omni']({ ...ctx(), results: { latency } })).toBeNull();
+  });
+
+  it('latencyClient: client wall clock per chain from the file', () => {
+    const out = BLOCKS['latency-client'](ctx())!;
+    const c = latency.client.byChain!;
+    expect(out).toContain(`Base p50 ${sec(c.base.p50Ms)}, p95 ${sec(c.base.p95Ms)} (n ${c.base.n})`);
+    expect(out).toContain(`Unichain p50 ${sec(c.unichain.p50Ms)}, p95 ${sec(c.unichain.p95Ms)} (n ${c.unichain.n})`);
+    expect(out).toContain(`polling every ${latency.client.pollMs} ms`);
+    expect(BLOCKS['latency-client'](ctx({ latency: undefined }))).toBeNull();
   });
 
   it('tagline on the real result: n equals the samples behind the medians', () => {
     const out = BLOCKS.tagline(ctx())!;
-    const n = Number(/over (\d+) live orders/.exec(out)![1]);
+    const n = Number(/over (\d+) testnet orders/.exec(out)![1]);
     expect(n).toBe(latency.samples.filter((s) => s.chain === 'base').length + latency.samples.filter((s) => s.chain === 'unichain').length);
     expect(n).toBe(latency.n);
     for (const chain of ['base', 'unichain'] as const) {
@@ -193,7 +215,7 @@ describe('blocks', () => {
     expect(BLOCKS['real-gap'](ctx())).toContain(`averaged ${realGap.twGapBps.toFixed(2)} bps apart over ${hours} hours`);
     const h = omniAb.model.headline;
     expect(BLOCKS['omni-ab'](ctx())).toBe(
-      `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${h.fromUsdPerDayPer1M.toFixed(2)} → $${h.toUsdPerDayPer1M.toFixed(2)} per $1M per day; simulated on real 1-second ETH prices; the √Δt formula says ${omniAb.model.ratio7to1.analytic.toFixed(2)}×).`,
+      `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${h.fromUsdPerDayPer1M.toFixed(2)} → $${h.toUsdPerDayPer1M.toFixed(2)} per $1M per day; simulated on real 1-second ETH prices; the closed-form model (Milionis et al. 2023) says ${omniAb.model.ratio7to1.analytic.toFixed(2)}×).`,
     );
   });
 
@@ -358,6 +380,26 @@ describe('safety, moves and LP blocks', () => {
       expect(rows[i].includes('USDC |') && m.feeUsdc !== undefined).toBe(m.kind === 'USDC');
     });
     expect(out).not.toMatch(/burnToLandMs|triggerToLandMs|triggerBatchId/);
+    expect(out).toContain('so it is an upper bound. Burn to landing is observed directly across two block clocks (Base 200 ms, Unichain 1 s).');
+  });
+
+  it('safety: the scoreboard gap is said plainly when the file says it is resting limit orders', () => {
+    const out = BLOCKS.safety(full())!;
+    const sb = safetyR.scoreboard;
+    const gap = sb.orders - sb.filled - sb.refunded - sb.reclaimed - sb.skipped;
+    expect(out).toContain(`Every order since deployment on both hooks: ${sb.orders} placed`);
+    expect(out).toContain(`The other ${gap} were resting limit orders at the time of this read; the first clearing after a limit's deadline refunds it.`);
+    expect(out).not.toContain(safetyR.scoreboardNote);
+  });
+
+  it('limitsMeasured: move times, pool size and Reactive cost per order, from the files', () => {
+    const out = BLOCKS['limits-measured'](full())!;
+    for (const m of movesR.moves) expect(out).toContain(sec(m.burnToLandMs!));
+    expect(out).toContain(`≈${latency.lreact.perOrder!.toFixed(3)} lREACT per order over ${latency.lreact.orders} orders`);
+    const r = (movesR.policy.before as { reserves: { quote: string } }).reserves;
+    expect(out).toContain(`${(Number(r.quote) / 1e6).toFixed(2)} USDC`);
+    expect(out.split('\n').every((x) => x.startsWith('- **'))).toBe(true);
+    expect(BLOCKS['limits-measured']({ ...ctx(), results: {} })).toBeNull();
   });
 
   it('archMovesFootnotes: one footnote per move with its three transactions', () => {
