@@ -32,6 +32,10 @@ library LpOps {
     uint64 private constant WAITING = Operations.WAITING;
     uint256 private constant MATURITY_BLOCKS = Operations.MATURITY_BLOCKS;
     uint256 private constant MINIMUM_LIQUIDITY = Operations.MINIMUM_LIQUIDITY;
+    /// @notice Smallest exit, as the hook's smallest deposit: one leg of at least 0.001 gETH or 1 USDC. A smaller
+    ///         one is refused unless it redeems all of the LP's shares.
+    uint256 internal constant MIN_EXIT_BASE = 1e15;
+    uint256 internal constant MIN_EXIT_QUOTE = 1e6;
     uint64 private constant CALLBACK_GAS_LIMIT = Operations.CALLBACK_GAS_LIMIT;
     uint256 private constant LP_SCAN = Operations.LP_SCAN;
     uint8 private constant MOVE_NONE = Operations.MOVE_NONE;
@@ -143,6 +147,8 @@ library LpOps {
         uint256 key = _key(chain, withdrawId);
         if (s.withdrawals[key] != 0) return;
         if (shares == 0 || l.shares[lp] < shares) return _reject(s, key, chain, withdrawId, 1);
+        // One waiting request per LP, so one LP cannot line up a stream of them ahead of everyone else's.
+        if (s.exitWaiting[lp]) return _reject(s, key, chain, withdrawId, 4);
         uint32 tail = s.exitTail;
         if (tail == s.exitHead && o.settlesOpen() == 0 && !l.indebted()) {
             _exit(s, l, chain, withdrawId, lp, shares, minBase, minQuote);
@@ -150,6 +156,7 @@ library LpOps {
         }
         s.exits[tail] = Operations.Exit(lp, chain, withdrawId, shares, minBase, minQuote);
         s.exitTail = tail + 1;
+        s.exitWaiting[lp] = true;
         s.withdrawals[key] = WAITING;
     }
 
@@ -260,14 +267,15 @@ library LpOps {
         Operations.Exit memory x = s.exits[pos];
         // One its LP no longer has the shares for is refused at once (by `_exit`), whatever else is open.
         if (l.shares[x.lp] >= x.shares && (o.settlesOpen() != 0 || l.indebted())) return false;
+        delete s.exitWaiting[x.lp];
         delete s.exits[pos];
         s.exitHead = pos + 1;
         _exit(s, l, x.chain, x.withdrawId, x.lp, x.shares, x.minBase, x.minQuote);
         return true;
     }
 
-    /// @dev Values a withdraw request at the current reserves and pays it, or rejects it: reason 1 when the LP holds
-    ///      too few shares, reason 2 when its part is below its minimums (the shares are never taken).
+    /// @dev Values a withdraw request at the current reserves and pays it, or rejects it (see `_reject`; the shares
+    ///      are never taken).
     // casting to 'uint128' is safe because each amount is a part of a 128-bit reserve
     // forge-lint: disable-next-item(unsafe-typecast)
     function _exit(
@@ -289,6 +297,10 @@ library LpOps {
         if (baseAmount < minBase || quoteAmount < minQuote || baseAmount + quoteAmount == 0) {
             return _reject(s, key, chain, withdrawId, 2);
         }
+        // A dust exit costs the pool a payout and its acknowledgement for next to nothing: only a whole balance may.
+        if (shares != held && baseAmount < MIN_EXIT_BASE && quoteAmount < MIN_EXIT_QUOTE) {
+            return _reject(s, key, chain, withdrawId, 3);
+        }
         l.shares[lp] = held - shares;
         l.totalShares = total - shares;
         emit IGemelClearing.SharesBurned(lp, shares);
@@ -296,7 +308,9 @@ library LpOps {
         s.withdrawals[key] = _payOut(s, l, lp, chain, baseAmount, quoteAmount);
     }
 
-    /// @dev Refuses withdraw request `key`: reason 1 too few shares, 2 below its minimums. Nothing is taken.
+    /// @dev Refuses withdraw request `key`: reason 1 too few shares, 2 below its minimums, 3 dust (both legs under
+    ///      the smallest exit and not the LP's whole balance), 4 another request of the LP's still waits. Nothing is
+    ///      taken.
     function _reject(Operations.Data storage s, uint256 key, uint8 chain, uint64 withdrawId, uint8 reason) private {
         s.withdrawals[key] = REJECTED;
         emit IGemelClearing.WithdrawRejected(chain, withdrawId, reason);

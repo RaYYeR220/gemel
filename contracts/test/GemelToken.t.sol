@@ -53,37 +53,26 @@ contract GemelTokenTest is Test {
         assertEq(token.totalSupply(), 6e17);
     }
 
-    function test_faucet_rateLimited() public {
-        vm.prank(alice);
-        token.faucet();
-        assertEq(token.balanceOf(alice), 0.01e18);
+    /// @dev R45: gETH has no public mint. The faucet is gone (a call to it reverts), and only the owner's capped
+    ///      mint and the hook's teleport mint create gETH: anyone else's call to either reverts and nothing is minted.
+    function test_noPublicMint() public {
+        (bool ok,) = address(token).call(abi.encodeWithSignature("faucet()"));
+        assertFalse(ok, "a faucet still answers");
 
-        uint256 availableAt = block.timestamp + 3600;
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(GemelToken.FaucetCooldown.selector, availableAt));
-        token.faucet();
-
-        vm.warp(block.timestamp + 3599);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        token.ownerMint(alice, 1e18);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(GemelToken.FaucetCooldown.selector, availableAt));
-        token.faucet();
+        vm.expectRevert(GemelToken.NotHook.selector);
+        token.mint(alice, 1e18);
+        assertEq(token.totalSupply(), 0);
 
-        vm.warp(block.timestamp + 1);
-        vm.prank(alice);
-        token.faucet();
-        assertEq(token.balanceOf(alice), 0.02e18);
-
-        // other addresses are independent
-        vm.prank(bob);
-        token.faucet();
-        assertEq(token.balanceOf(bob), 0.01e18);
-    }
-
-    function test_faucet_firstCallAtTimestampZero() public {
-        vm.warp(0);
-        vm.prank(alice);
-        token.faucet();
-        assertEq(token.balanceOf(alice), 0.01e18);
+        vm.prank(owner);
+        token.ownerMint(alice, 1e18);
+        vm.prank(hook);
+        token.mint(bob, 2e18);
+        assertEq(token.totalSupply(), 3e18);
+        assertEq(token.ownerMinted(), 1e18);
     }
 
     function test_setHook_once() public {

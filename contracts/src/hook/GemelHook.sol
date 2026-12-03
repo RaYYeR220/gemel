@@ -189,6 +189,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     error TooEarly();
     error ZeroDeposit();
     error DepositTooSmall();
+    error UnpayableRecipient();
     error ZeroShares();
     error TooManyFills();
     error OutOfGasForItem();
@@ -311,6 +312,8 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         {
             revert DepositTooSmall();
         }
+        // LP payouts go to the depositor; USDC would refuse to pay a blacklisted one.
+        if (_blacklisted(msg.sender)) revert UnpayableRecipient();
         uint64 depositId = nextDepositId++;
         if (baseAmount > 0) IERC20(address(gEth)).safeTransferFrom(msg.sender, address(this), baseAmount);
         if (quoteAmount > 0) usdc.safeTransferFrom(msg.sender, address(this), quoteAmount);
@@ -723,8 +726,28 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
         if (recipient == address(0) || recipient == address(this) || recipient == address(poolManager)) {
             revert BadRecipient();
         }
+        // The recipient takes both the fill and any refund. One the tokens cannot be paid to (a token contract, or
+        // an address USDC blacklists, as Circle's FiatToken does its own) would make a fill fail after its input
+        // had paid others in the batch, so it is refused here. One blacklisted after placement is not caught.
+        if (recipient == address(usdc) || recipient == address(gEth) || _blacklisted(recipient)) {
+            revert UnpayableRecipient();
+        }
         if (deadline != 0 && (deadline <= block.timestamp || deadline > block.timestamp + LIMIT_MAX_TTL)) {
             revert BadDeadline();
+        }
+    }
+
+    /// @dev Whether USDC reports `who` blacklisted. A token without `isBlacklisted`, or an answer too short to read,
+    ///      counts as no.
+    function _blacklisted(address who) internal view returns (bool blacklisted) {
+        address token = address(usdc);
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            // isBlacklisted(address)
+            mstore(ptr, shl(224, 0xfe575a87))
+            mstore(add(ptr, 4), who)
+            let ok := staticcall(gas(), token, ptr, 0x24, 0x00, 0x20)
+            blacklisted := and(and(ok, gt(returndatasize(), 31)), iszero(iszero(mload(0x00))))
         }
     }
 

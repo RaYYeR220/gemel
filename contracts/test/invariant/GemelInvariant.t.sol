@@ -183,7 +183,7 @@ contract GemelInvariantTest is LoopHarness {
     // ---------------------------------------------------------------- invariants
 
     /// @dev gETH only moves between the chains: what exists on both, plus what a hook burned for a teleport and the
-    ///      other has not yet minted, is exactly what the owner and the faucet minted.
+    ///      other has not yet minted, is exactly what the owners minted.
     function invariant_gEthSupplyConserved() public view {
         assertEq(_gEthSupply() + gEthInTransit, _gEthMinted());
     }

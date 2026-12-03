@@ -20,7 +20,8 @@ interface IGemelClearing {
     event SharesMinted(address indexed lp, uint256 shares);
     event SharesBurned(address indexed lp, uint256 shares);
     /// A withdraw request on `chain` was refused; nothing was burned. reason: 1 = insufficient shares, 2 = below
-    /// minimums.
+    /// minimums, 3 = dust (both legs under 0.001 gETH and 1 USDC, and not the LP's whole balance), 4 = another
+    /// request of the same LP is still waiting.
     event WithdrawRejected(uint8 indexed chain, uint64 indexed withdrawId, uint8 reason);
     event ClearFailed(bytes reason);
     /// A tick's work besides clearing (resends, LP payouts, inventory moves) failed and left no trace; the next

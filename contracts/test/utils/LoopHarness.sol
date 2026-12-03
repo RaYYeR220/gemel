@@ -227,7 +227,6 @@ abstract contract LoopHarness is GemelFixture {
     uint256 internal gEthInTransit;
     mapping(uint64 id => bool) internal _burnSeen;
     mapping(uint64 id => bool) internal _mintSeen;
-    uint256 internal gEthFaucet;
     uint256 internal usdcFunded;
     uint256 internal usdcInFlight;
     uint256 internal cctpFees;
@@ -329,12 +328,6 @@ abstract contract LoopHarness is GemelFixture {
         if (isBuy) {
             usdcFunded += amountIn;
             _fund(chain, trader, 0, amountIn);
-        } else if (amountIn <= chain.gEth.FAUCET_AMOUNT()) {
-            // A sell this small is paid from the faucet, as a tester would.
-            vm.prank(trader);
-            chain.gEth.faucet();
-            gEthFaucet += chain.gEth.FAUCET_AMOUNT();
-            _fund(chain, trader, 0, 0);
         } else {
             _fund(chain, trader, amountIn, 0);
         }
@@ -1106,7 +1099,7 @@ abstract contract LoopHarness is GemelFixture {
     }
 
     function _gEthMinted() internal view returns (uint256) {
-        return ch[0].gEth.ownerMinted() + ch[1].gEth.ownerMinted() + gEthFaucet;
+        return ch[0].gEth.ownerMinted() + ch[1].gEth.ownerMinted();
     }
 
     function _usdcSupply() internal view returns (uint256) {

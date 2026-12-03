@@ -582,17 +582,17 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    /// @dev A leg the asked chain holds none of is paid from the other chain however small, rather than moved or
-    ///      given up.
+    /// @dev A leg the asked chain holds none of is paid from the other chain, rather than moved or given up.
     function test_withdraw_smallLegFromTheOtherChain() public {
         uint256 t = _seedLp(1);
         (uint256 rb, uint256 rq) = rc.reserves();
         // All the pool's USDC sits on Base.
         rc.seedPool(uint128(rb), uint128(rq), SEED_B, 2 * SEED_Q, SEED_B, 0);
-        uint128 shares = uint128(FullMath.mulDiv(50_000, t, rq));
+        // Just over the smallest exit in gETH (R47); its USDC leg, 2 USDC, is all on Base.
+        uint128 shares = uint128(FullMath.mulDivRoundingUp(1e15, t, rb));
         uint256 outQ = FullMath.mulDiv(rq, shares, t);
         uint256 outB = FullMath.mulDiv(rb, shares, t);
-        assertLt(outQ, 70_000);
+        assertGe(outB, 1e15);
         _withdraw(1, 1, lp1, shares, 0, 0);
         _assertBooksBalance();
 
@@ -2529,6 +2529,53 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
+    /// @dev R47: an exit both of whose legs are under the smallest exit (0.001 gETH, 1 USDC) is refused (reason 3)
+    ///      unless it redeems the LP's whole balance, which is always allowed.
+    function test_exit_dustRefusedUnlessWholeBalance() public {
+        _seedLp(1);
+        _deposit(1, 2, lp2, 1e15, 2e6);
+        _ticks(maturity + 2);
+        _calls();
+        uint256 held = rc.sharesOf(lp2);
+        assertGt(held, 0);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.WithdrawRejected(1, 1, 3);
+        _withdraw(1, 1, lp2, uint128(held / 2), 0, 0);
+        assertEq(rc.sharesOf(lp2), held);
+        _withdraw(1, 2, lp2, uint128(held), 0, 0);
+        assertEq(rc.sharesOf(lp2), 0);
+        assertLt(uint256(rc.lpPayoutOf(rc.withdrawalOf(1, 2)).baseAmount), 1e15);
+        _assertBooksBalance();
+    }
+
+    /// @dev R47: one waiting request per LP. While one waits, a second is refused at once (reason 4); once the first
+    ///      is handled, the LP may ask again.
+    function test_exit_oneWaitingPerLp() public {
+        _seedLp(1);
+        _place(0, 1, true, 100e6, 0, 0);
+        _tick();
+        _calls();
+        uint128 slice = uint128(rc.sharesOf(lp1) / 10);
+        _withdraw(0, 1, lp1, slice, 0, 0);
+        assertEq(rc.withdrawalOf(0, 1), type(uint64).max - 1);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.WithdrawRejected(0, 2, 4);
+        _withdraw(0, 2, lp1, slice, 0, 0);
+        assertEq(rc.withdrawalOf(0, 2), type(uint64).max);
+        // Another LP is not held to lp1's request.
+        _deposit(1, 1, lp2, SEED_B, SEED_Q);
+        _ack(0, 1);
+        _ticks(maturity + 3);
+        _calls();
+        assertTrue(rc.withdrawalOf(0, 1) < type(uint64).max - 1, "first request not handled");
+        _place(0, 2, true, 100e6, 0, 0);
+        _tick();
+        _calls();
+        _withdraw(0, 3, lp1, slice, 0, 0);
+        assertEq(rc.withdrawalOf(0, 3), type(uint64).max - 1);
+        _assertBooksBalance();
+    }
+
     /// @dev R44 probes M and N: LP events valid on arrival but useless (dust deposits every other tick that only get
     ///      refunded, or one-share requests with minimums no pool could meet) each cause a hold, but a hold ends with
     ///      a cooldown as long, so trading keeps at least half its windows: of 200 ticks, at least 148 still clear
@@ -2647,13 +2694,16 @@ contract GemelClearingOpsTest is GemelFixture {
         assertEq(rc.withdrawalOf(0, 1), type(uint64).max);
         assertEq(_tradeAndCountSettles(sentAt, 40), baseline, "a refused request held trading back");
 
-        // lp1 asks twice for all its shares: the first is valued once the settlements drain, the second refused.
+        // lp1 asks twice for all its shares: the first waits for the settlements to drain, the second is refused at
+        // once, as one of its requests already waits (R47, reason 4).
         uint128 all = uint128(rc.sharesOf(lp1));
         _withdraw(0, 2, lp1, all, 0, 0);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.WithdrawRejected(0, 3, 4);
         _withdraw(0, 3, lp1, all, 0, 0);
         assertEq(rc.withdrawalOf(0, 2), type(uint64).max - 1);
-        assertEq(rc.withdrawalOf(0, 3), type(uint64).max - 1);
-        for (uint256 r; r < 30 && rc.withdrawalOf(0, 3) == type(uint64).max - 1; ++r) {
+        assertEq(rc.withdrawalOf(0, 3), type(uint64).max);
+        for (uint256 r; r < 30 && rc.withdrawalOf(0, 2) == type(uint64).max - 1; ++r) {
             for (uint64 id = 1; id < 256; ++id) {
                 if (sentAt[id] != 0) {
                     _ack(0, id);

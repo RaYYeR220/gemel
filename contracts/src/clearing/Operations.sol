@@ -141,6 +141,9 @@ library Operations {
         /// @dev Whether the next LP step tries a waiting withdraw request before a maturing deposit; flips each time
         ///      one of them goes.
         bool exitFirst;
+        /// @dev Per LP, whether a withdraw request of theirs is waiting in the queue: only one may. The last field
+        ///      of `_ops`, itself the last storage variable of `ClearingState`, so it only extends the layout.
+        mapping(address lp => bool) exitWaiting;
     }
 
     uint8 internal constant DEPOSIT_PENDING = 1;
