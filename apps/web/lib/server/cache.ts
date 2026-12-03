@@ -31,6 +31,7 @@ export const clock = { now: (): number => Date.now() };
 export function resetCache(): void {
   store.clear();
   inflight.clear();
+  negatives.clear();
 }
 
 /**
@@ -71,3 +72,24 @@ export async function cached<T>(
 
 /** Test hook: number of stored entries. */
 export const cacheSize = (): number => store.size;
+
+const NEGATIVE_MAX = 200;
+const NEGATIVE_TTL_MS = 10_000;
+const negatives = new Map<string, number>();
+
+/** Whether `key` was answered "does not exist" within the last 10 s. Kept apart from `cached` so floods of unknown keys never evict real data. */
+export function isKnownMissing(key: string): boolean {
+  const until = negatives.get(key);
+  if (until === undefined) return false;
+  if (clock.now() < until) return true;
+  negatives.delete(key);
+  return false;
+}
+
+export function rememberMissing(key: string): void {
+  negatives.delete(key);
+  negatives.set(key, clock.now() + NEGATIVE_TTL_MS);
+  while (negatives.size > NEGATIVE_MAX) negatives.delete(negatives.keys().next().value as string);
+}
+
+export const negativeSize = (): number => negatives.size;

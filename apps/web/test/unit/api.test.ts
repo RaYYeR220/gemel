@@ -1,7 +1,7 @@
 import { OrderNotFound, type Gemel } from '@gemel/sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toDTO } from '@/lib/dto';
-import { cached, cacheSize, clock, resetCache } from '@/lib/server/cache';
+import { cached, cacheSize, clock, negativeSize, resetCache } from '@/lib/server/cache';
 import { readFixture } from '@/lib/server/gemel';
 
 const hoisted = vi.hoisted(() => ({ current: undefined as unknown as Partial<Gemel> }));
@@ -16,9 +16,11 @@ const { GET: getMoves } = await import('@/app/api/moves/route');
 const { GET: getOrder } = await import('@/app/api/order/[chain]/[id]/route');
 const { GET: getResult } = await import('@/app/api/results/[name]/route');
 
+// Large enough that the synthetic order fixtures (ids +1000..+3000) count as placed.
+const PLACED = 10_000;
 const fixtureGemel = (over: Partial<Gemel> = {}): Partial<Gemel> => ({
   status: async () => readFixture('status'),
-  scoreboard: async () => readFixture('scoreboard'),
+  scoreboard: async () => ({ ...readFixture<object>('scoreboard'), orders: PLACED }) as never,
   recentBatches: async (n: number) => readFixture<never[]>('batches').slice(0, n),
   inventoryMoves: async (n: number) => readFixture<never[]>('moves').slice(0, n),
   traceOrder: async (chain, id) => {
@@ -242,17 +244,62 @@ describe('cache more', () => {
     expect(traceOrder).toHaveBeenCalledTimes(2);
   });
 
-  it('order_unknownId_cachedTenSeconds', async () => {
+  it('order_unknownId_remembered10s_outsideSharedCache_noStore', async () => {
     const traceOrder = vi.fn(async (c: string, id: bigint) => Promise.reject(new OrderNotFound(c as never, id)));
     hoisted.current = fixtureGemel({ traceOrder });
-    const call = () => getOrder(req('/x'), params({ chain: 'base', id: '777' }));
-    expect((await call()).status).toBe(404);
+    const call = () => getOrder(req('/x'), params({ chain: 'base', id: '3' }));
+    const a = await call();
+    expect(a.status).toBe(404);
+    expect(a.headers.get('cache-control')).toBe('no-store');
+    const shared = cacheSize();
     now += 9000;
     expect((await call()).status).toBe(404);
     expect(traceOrder).toHaveBeenCalledTimes(1);
-    now += 2000;
-    await call();
-    expect(traceOrder).toHaveBeenCalledTimes(2);
+    expect(negativeSize()).toBe(1);
+    expect(cacheSize()).toBe(shared);
+  });
+
+  it('order_expiredNegative_rpcFailure_503', async () => {
+    const id = '3';
+    hoisted.current = fixtureGemel({ traceOrder: async (c, i) => Promise.reject(new OrderNotFound(c, i)) });
+    await getOrder(req('/x'), params({ chain: 'base', id }));
+    now += 11_000;
+    hoisted.current = fixtureGemel({ traceOrder: async () => Promise.reject(new Error('rpc down')) });
+    const res = await getOrder(req('/x'), params({ chain: 'base', id }));
+    expect(res.status).toBe(503);
+  });
+
+  it('order_beyondPlacedCount_404_noTraceRead', async () => {
+    const traceOrder = vi.fn(fixtureGemel().traceOrder!);
+    hoisted.current = fixtureGemel({ traceOrder });
+    const orders = PLACED;
+    const res = await getOrder(req('/x'), params({ chain: 'base', id: String(orders + 101) }));
+    expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(traceOrder).not.toHaveBeenCalled();
+    expect(negativeSize()).toBe(0);
+  });
+
+  it('order_scoreboardDown_fallsThroughToTrace', async () => {
+    const traceOrder = vi.fn(async (c: string, id: bigint) => Promise.reject(new OrderNotFound(c as never, id)));
+    hoisted.current = fixtureGemel({ traceOrder, scoreboard: async () => Promise.reject(new Error('x')) });
+    expect((await getOrder(req('/x'), params({ chain: 'base', id: '99999' }))).status).toBe(404);
+    expect(traceOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('negatives_capped200_andNeverEvictState', async () => {
+    await getState();
+    const before = cacheSize();
+    hoisted.current = fixtureGemel({ traceOrder: async (c, i) => Promise.reject(new OrderNotFound(c, i)) });
+    const orders = PLACED;
+    for (let i = 0; i < 250; i++) await getOrder(req('/x'), params({ chain: 'base', id: String(orders + 1 + (i % 100)) }));
+    // ids within slack reach the trace; vary the chain/id space to exceed the cap
+    for (let i = 0; i < 250; i++) {
+      now += 0;
+      await getOrder(req('/x'), params({ chain: i % 2 ? 'base' : 'unichain', id: String(Math.max(1, orders - (i % 100))) }));
+    }
+    expect(negativeSize()).toBeLessThanOrEqual(200);
+    expect(cacheSize()).toBeLessThanOrEqual(before + 1);
   });
 
   it('order_idAboveUint64_400', async () => {

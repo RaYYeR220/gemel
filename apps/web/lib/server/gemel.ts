@@ -8,6 +8,7 @@ const clients = new Map<Instance, Gemel>();
 export function getGemel(instance: Instance = 'main'): Gemel {
   let g = clients.get(instance);
   if (!g) {
+    // Deliberate: VERCEL is set only on hosted deployments; local `next start` (NODE_ENV=production) may still use fixtures.
     // Fixtures are for local and test runs; a hosted deployment always reads the chains.
     const fixtures = process.env.GEMEL_FIXTURES === '1' && !process.env.VERCEL;
     g = fixtures ? fixtureGemel(instance) : createGemel({ instance });
