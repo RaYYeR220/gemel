@@ -718,7 +718,7 @@ library Operations {
             _teleportIn(s, o, lanes, m);
             return;
         }
-        if (_mature(s, l, owner)) return;
+        if (_mature(s, l, o, lanes, owner)) return;
         if (_nextExit(s, l, o)) return;
         if (_payLp(s, l, o, lanes)) return;
         if (_rebalance(s, l, o, lanes, Ledger.BASE)) return;
@@ -757,24 +757,38 @@ library Operations {
     ///      price; a later one gets `min(b·T/Rb, q·T/Rq)` shares, and the pool takes only what those are worth,
     ///      rounded up. Whatever it does not take, everything when no shares are due, is refunded on the deposit's
     ///      chain.
-    ///      While the pool owes reserve debt no shares are minted against it: a deposit is refunded whole, except
-    ///      the owner's, which repays the debt (see `_repay`).
-    // casting to 'uint128' is safe because each refund is part of a 128-bit deposit
-    // forge-lint: disable-next-item(unsafe-typecast)
-    function _mature(Data storage s, Ledger.Data storage l, address owner) private returns (bool) {
+    ///      While the pool owes reserve debt no shares are minted against it: a deposit is refunded whole, at once,
+    ///      except the owner's, which repays the debt (see `_repay`). Such a refund never enters the pool's books,
+    ///      so it does not wait for its chain to repay what it owes: its tokens are still in the hook.
+    function _mature(
+        Data storage s,
+        Ledger.Data storage l,
+        Outbox.Data storage o,
+        ClearingState.Lane[2] storage lanes,
+        address owner
+    ) private returns (bool) {
         uint32 pos = s.depositHead;
         if (pos == s.depositTail) return false;
         Deposit storage d = s.deposits[s.depositQueue[pos / 3][pos % 3]];
         if (block.number < uint256(d.arrivalBlock) + MATURITY_BLOCKS) return false;
         s.depositHead = pos + 1;
         d.state = DEPOSIT_MATURED;
-        (address lp, uint8 chain, uint128 b, uint128 q) = (d.lp, d.chain, d.baseAmount, d.quoteAmount);
-        if (l.indebted()) {
-            if (lp == owner) _repay(l, chain, b, q);
-            else _owe(s, lp, chain, b, q);
-            return true;
+        if (!l.indebted()) {
+            _join(s, l, d);
+        } else if (d.lp == owner) {
+            _repay(l, d.chain, d.baseAmount, d.quoteAmount);
+        } else {
+            uint64 id = _owe(s, d.lp, d.chain, d.baseAmount, d.quoteAmount);
+            _sendPayout(s, o, lanes, s.lpOps[id], id);
         }
+        return true;
+    }
 
+    /// @dev A matured deposit into a pool that owes nothing: the shares it is worth, the rest refunded.
+    // casting to 'uint128' is safe because each refund is part of a 128-bit deposit
+    // forge-lint: disable-next-item(unsafe-typecast)
+    function _join(Data storage s, Ledger.Data storage l, Deposit storage d) private {
+        (address lp, uint8 chain, uint128 b, uint128 q) = (d.lp, d.chain, d.baseAmount, d.quoteAmount);
         (uint256 minted, uint256 usedB, uint256 usedQ) = _shares(l, b, q);
         if (minted != 0) {
             l.shares[lp] += minted;
@@ -784,7 +798,6 @@ library Operations {
             emit IGemelClearing.SharesMinted(lp, minted);
         }
         if (b > usedB || q > usedQ) _owe(s, lp, chain, uint128(b - usedB), uint128(q - usedQ));
-        return true;
     }
 
     /// @dev The owner's deposit while the pool owes reserve debt: the repayment. It mints no shares. All of it goes
