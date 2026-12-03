@@ -1,0 +1,14 @@
+{
+  "chainId": 1301,
+  "hook": "0x5523120e028125FD6739Eef3E01FeB38e0386888",
+  "gEth": "0x08e0c57C41a900CeF7D475c2316d488cA2eee922",
+  "usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+  "poolKey": {
+    "currency0": "0x08e0c57C41a900CeF7D475c2316d488cA2eee922",
+    "currency1": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+    "fee": 0,
+    "tickSpacing": 1,
+    "hooks": "0x5523120e028125FD6739Eef3E01FeB38e0386888"
+  },
+  "deployBlock": 69424457
+}
