@@ -277,6 +277,22 @@ describe('runner', () => {
     expect(rows.every((r) => r.outcome === 'filled' && r.trace)).toBe(true);
   });
 
+  it('runner_lateStartKeepsSpacing', async () => {
+    const f = fakeClient();
+    const path = jsonl();
+    // Built 12 s before the run starts: every group is late.
+    const plan = buildPilot(f.now() - 12_000);
+    await runScenario(f.client, plan, { pilot: true, jsonl: path, rcFloorWei: 3n * LREACT, now: f.now, sleep: f.sleep });
+    const sentAt = new Map(readRows(path).map((r) => [r.key, r.sentAtMs!]));
+    const gaps = (a: string, b: string) => sentAt.get(b)! - sentAt.get(a)!;
+    const planned = (a: string, b: string) => plan.find((o) => o.key === b)!.atMs - plan.find((o) => o.key === a)!.atMs;
+    for (const [a, b] of [['pilot-A-0', 'pilot-A-1'], ['pilot-A-3', 'pilot-B-0-u'], ['pilot-B-0-u', 'pilot-B-0-b'], ['pilot-B-0-u', 'pilot-C-0-u0']]) {
+      expect(gaps(a, b), `${a} → ${b}`).toBe(planned(a, b));
+    }
+    expect(sentAt.get('pilot-B-0-u')! % 1000).toBe(50);
+    expect(sentAt.get('pilot-A-0')! - f.now()).toBeLessThan(0);
+  });
+
   it('runner_refusedSendRereadsNonce', async () => {
     const f = fakeClient({ failSendOn: 1 });
     const path = jsonl();

@@ -125,9 +125,10 @@ function latencyClient(gemel: Gemel): LatencyClient {
 }
 
 async function run(gemel: Gemel) {
-  const plan = pilot ? buildPilot(Date.now()) : buildScenario(Date.now());
-  await preflight(gemel, plan);
+  // Sized for the checks; the schedule itself starts once approvals and the idle check are done.
+  await preflight(gemel, pilot ? buildPilot(0) : buildScenario(0));
   const before = await idleBalance(gemel);
+  const plan = pilot ? buildPilot(Date.now()) : buildScenario(Date.now());
   console.log(`clearing contract ${formatEther(before.rc.balance)} lREACT, debt ${before.rc.debt}; ${plan.length} orders planned`);
   let stopped: unknown;
   try {

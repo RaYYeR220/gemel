@@ -73,7 +73,8 @@ const signLeadMs = (perChain: number) => 1_500 + 600 * perChain;
 /**
  * Runs `plan`: per group (a solo order, a pair or a burst), quote and sign ahead with explicit nonces from the
  * pending count, push each at its `atMs`, and follow each to its end without holding up the schedule. A group that
- * is late moves by whole seconds, so pair timing (Unichain at :050, Base 700 ms later) survives. Every order that
+ * is late moves by whole seconds, and every later group with it, so pair timing (Unichain at :050, Base 700 ms
+ * later) and the gaps between groups survive. Every order that
  * ends is appended to the JSONL. Throws `RcFloorReached` (after the orders in flight have ended) when a check finds
  * the clearing contract under the floor or in debt.
  */
@@ -131,6 +132,8 @@ export async function runScenario(gemel: LatencyClient, plan: ScheduledOrder[], 
 
   let lastPhase: Phase | undefined;
   let sinceCheck = 0;
+  // Whole seconds every group is pushed back once one runs late, so the spacing of the rest of the schedule holds.
+  let delayMs = 0;
   for (let group of groupsOf(todo)) {
     if (group[0].phase !== lastPhase || sinceCheck >= checkEvery) {
       await check();
@@ -140,11 +143,9 @@ export async function runScenario(gemel: LatencyClient, plan: ScheduledOrder[], 
 
     const perChain = Math.max(...(['base', 'unichain'] as const).map((c) => group.filter((o) => o.chain === c).length));
     const lead = signLeadMs(perChain);
-    const first = group[0].atMs;
-    if (first - now() < lead) {
-      const shift = Math.ceil((now() + lead - first) / 1000) * 1000;
-      group = group.map((o) => ({ ...o, atMs: o.atMs + shift }));
-    }
+    const first = group[0].atMs + delayMs;
+    if (first - now() < lead) delayMs += Math.ceil((now() + lead - first) / 1000) * 1000;
+    if (delayMs > 0) group = group.map((o) => ({ ...o, atMs: o.atMs + delayMs }));
     const wait = group[0].atMs - lead - now();
     if (wait > 0) await sleep(wait);
 
