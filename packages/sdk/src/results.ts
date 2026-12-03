@@ -200,3 +200,176 @@ export const OmniAbResult = z.object({
 });
 export type OmniAbResult = z.infer<typeof OmniAbResult>;
 export { Sha };
+
+// ---------------------------------------------------------------- replay of the real tape
+
+const UintStr = z.string().regex(/^[0-9]+$/);
+const Reserves = z.object({ base: UintStr, quote: UintStr });
+
+/** One scaled tape order: chain index (0 Base, 1 Unichain), side, exact input in raw units, tape row index. */
+export const ReplayOrderIn = z.object({
+  i: z.number().int().nonnegative(),
+  chain: z.union([z.literal(0), z.literal(1)]),
+  side: Side,
+  amountIn: UintStr,
+});
+export type ReplayOrderIn = z.infer<typeof ReplayOrderIn>;
+
+/** A depth level: Gemel's total reserves and each control pool's (half of Gemel's), raw units. */
+export const ReplayDepth = z.object({
+  label: z.string().regex(/^[a-z0-9-]+$/),
+  basis: z.string(),
+  gemelReserves: Reserves,
+  controlReserves: Reserves,
+});
+export type ReplayDepth = z.infer<typeof ReplayDepth>;
+
+export const ReplayInput = z.object({
+  schema: z.literal('gemel.replay-input/1'),
+  inputs: z.record(z.unknown()),
+  window: z.object({ fromSec: z.number().int(), toSec: z.number().int() }),
+  scaleDiv: z.number().int().positive(),
+  /** Whether the pinned divisor dropped too much volume and the fallback was used. */
+  scaleFallback: z.boolean(),
+  /** The pinned depth (depths[0]). */
+  gemelReserves: Reserves,
+  controlReserves: Reserves,
+  depths: z.array(ReplayDepth).min(1),
+  seconds: z.array(z.object({ t: z.number().int(), orders: z.array(ReplayOrderIn).min(1) })),
+  dropped: z.object({ n: z.number().int().nonnegative(), volumeShare: z.number().min(0).max(1) }),
+  /** The same orders as parallel arrays, for the Solidity reader. */
+  flat: z.object({
+    i: z.array(z.number().int()),
+    t: z.array(z.number().int()),
+    chain: z.array(z.number().int()),
+    isBuy: z.array(z.boolean()),
+    amountIn: z.array(UintStr),
+  }),
+});
+export type ReplayInput = z.infer<typeof ReplayInput>;
+
+/** Signed cost to the trader in bps: volume-weighted mean; median and p90 over orders. */
+export const CostStats = z.object({ n: z.number().int().nonnegative(), mean: z.number(), median: z.number(), p90: z.number() });
+export type CostStats = z.infer<typeof CostStats>;
+const VenueCosts = z.object({ gemel: CostStats, control: CostStats });
+
+export const ReplayLp = z.object({
+  gemelPnlVsHoldBps: z.number(),
+  controlPnlVsHoldBps: z.number(),
+  /** What the cross-chain arbitrageur took out of the control pools, USDC at replay scale. */
+  controlArbProfitQuote: z.number(),
+  controlArbLossBpsOfTvl: z.number(),
+  /** One pool on both chains: there is no cross-chain gap to take. */
+  gemelArbProfitQuote: z.literal(0),
+});
+export type ReplayLp = z.infer<typeof ReplayLp>;
+
+export const ReplayGap = z.object({
+  controlTwBps: z.number().nonnegative(),
+  controlP95Bps: z.number().nonnegative(),
+  controlMaxBps: z.number().nonnegative(),
+  gemelBps: z.literal(0),
+  gemelStructural: z.literal(true),
+});
+export type ReplayGap = z.infer<typeof ReplayGap>;
+
+/** One depth level of the replay, scored. */
+export const ReplaySensitivityRow = z.object({
+  label: z.string(),
+  basis: z.string(),
+  gemelBaseEth: z.number(),
+  gemelQuoteUsd: z.number(),
+  traderCostBps: VenueCosts,
+  costVsOwnMidBps: VenueCosts,
+  lp: ReplayLp,
+  gap: ReplayGap,
+  gemelLatencyBlocksMean: z.number(),
+  gemelRefunded: z.number().int().nonnegative(),
+});
+export type ReplaySensitivityRow = z.infer<typeof ReplaySensitivityRow>;
+
+export const ReplayResult = z.object({
+  schema: z.literal('gemel.replay/1'),
+  generatedAt: z.string(),
+  gitSha: z.string(),
+  inputs: z.record(z.unknown()),
+  window: z.object({ fromSec: z.number().int(), toSec: z.number().int() }),
+  scaleDiv: z.number().int().positive(),
+  depth: z.object({ label: z.string(), gemelBaseEth: z.number(), gemelQuoteUsd: z.number() }),
+  n: z.object({
+    replayed: z.number().int().nonnegative(),
+    dropped: z.number().int().nonnegative(),
+    droppedVolumeShare: z.number().min(0).max(1),
+    gemelFilled: z.number().int().nonnegative(),
+    gemelRefunded: z.number().int().nonnegative(),
+    gemelPending: z.number().int().nonnegative(),
+    gemelWaitedOverOneBatch: z.number().int().nonnegative(),
+    gemelBatches: z.number().int().nonnegative(),
+    gemelInventoryMoves: z.number().int().nonnegative(),
+    controlArbs: z.number().int().nonnegative(),
+  }),
+  /** Against the 1 s reference close at the placement second, on the orders Gemel filled. */
+  traderCostBps: VenueCosts.extend({ byChain: z.object({ base: VenueCosts, unichain: VenueCosts }) }),
+  /** Against each venue's own price just before the order: the venue's fee and price impact only. */
+  costVsOwnMidBps: VenueCosts,
+  /** Blocks from placement to fill; the control fills in the block the order lands in. */
+  latencyBlocks: z.object({
+    gemel: z.object({ mean: z.number(), p50: z.number(), p95: z.number(), max: z.number() }),
+    control: z.literal(0),
+  }),
+  lp: ReplayLp,
+  gap: ReplayGap,
+  sensitivity: z.array(ReplaySensitivityRow),
+});
+export type ReplayResult = z.infer<typeof ReplayResult>;
+
+const LedgerPair = z.object({ base: UintStr, quote: UintStr });
+
+/** What the Foundry replay (contracts/test/replay/Replay.t.sol) wrote, one depth level. Integers are strings. */
+export const ReplayLedger = z.object({
+  schema: z.literal('gemel.replay-ledger/1'),
+  depth: z.string(),
+  window: z.object({ fromSec: z.number().int(), toSec: z.number().int() }),
+  scaleDiv: z.number().int().positive(),
+  feePips: z.number().int(),
+  gemel: z.object({
+    seed: LedgerPair,
+    start: LedgerPair,
+    end: LedgerPair,
+    totalShares: UintStr,
+    batches: z.number().int().nonnegative(),
+    inventoryMoves: z.number().int().nonnegative(),
+    drainBlocks: z.number().int().nonnegative(),
+  }),
+  control: z.object({
+    liquidity: z.tuple([UintStr, UintStr]),
+    deposited: z.tuple([LedgerPair, LedgerPair]),
+    withdrawn: z.tuple([LedgerPair, LedgerPair]),
+    arbsUnprofitable: z.number().int().nonnegative(),
+  }),
+  checks: z.record(z.number().int()),
+  n: z.object({ orders: z.number().int(), arbs: z.number().int(), reserves: z.number().int() }),
+  orders: z.array(
+    z.object({
+      i: z.number().int(),
+      chain: z.union([z.literal(0), z.literal(1)]),
+      side: Side,
+      amountIn: UintStr,
+      placedSec: z.number().int(),
+      gemel: z.object({
+        id: z.number().int(),
+        amountOut: UintStr,
+        filledSec: z.number().int().nullable(),
+        outcome: z.enum(['filled', 'refunded', 'reclaimed', 'pending']),
+      }),
+      control: z.object({ amountOut: UintStr, preSqrtPriceX96: UintStr }),
+    }),
+  ),
+  arbs: z.array(
+    z.object({ sec: z.number().int(), cheap: z.number().int(), baseSize: UintStr, quoteIn: UintStr, quoteOut: UintStr }),
+  ),
+  reserves: z.array(
+    z.object({ sec: z.number().int(), gemel: z.tuple([UintStr, UintStr]), controlSqrtPriceX96: z.tuple([UintStr, UintStr]) }),
+  ),
+});
+export type ReplayLedger = z.infer<typeof ReplayLedger>;

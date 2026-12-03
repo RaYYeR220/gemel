@@ -15,3 +15,14 @@ fs_permissions = [
     { access = "read", path = "../data" },
 ]
 ignored_warnings_from = ["lib"]
+
+# The replay of the real tape: one long test, far past the default gas and memory ceilings. Run as one
+# transaction instead of one per call: the ledger comes out byte for byte the same and fifty times faster.
+[profile.replay]
+gas_limit = "18446744073709551615"
+memory_limit = 4294967296
+isolate = false
+
+# Fuzzing off: a single run of each fuzz test.
+[profile.replay.fuzz]
+runs = 1

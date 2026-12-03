@@ -6,4 +6,5 @@ export * from './deployments.ts';
 export * from './abi/index.ts';
 export * from './math/fullMath.ts';
 export * from './math/batchMath.ts';
+export * from './math/arb.ts';
 export * from './quote.ts';
