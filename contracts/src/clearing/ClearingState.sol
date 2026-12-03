@@ -105,6 +105,14 @@ abstract contract ClearingState is Ownable, IGemelClearing {
 
     constructor(address owner_) Ownable(owner_) {}
 
+    /// @dev The pool owes reserve debt: it stops trading and refunds every waiting and resting order.
+    // The only call before it is to this contract's own linked library, which never calls back.
+    // forge-lint: disable-next-item(reentrancy-events)
+    function _pauseForDebt() internal {
+        paused = true;
+        emit PausedSet(true);
+    }
+
     /// @dev Why an order must be refunded now rather than cleared, if it must.
     // Deadlines and the reclaim window are the hook's own timestamps; the 60 s margin covers the clocks' drift.
     // forge-lint: disable-next-item(block-timestamp)

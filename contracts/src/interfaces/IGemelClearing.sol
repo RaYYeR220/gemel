@@ -29,6 +29,14 @@ interface IGemelClearing {
     /// A move of `asset` whose landing never came was written off by the owner: `amount` left the reserve. If it
     /// lands after all, it is credited back as found inventory.
     event MoveAborted(uint8 indexed asset, uint64 indexed id, uint128 amount);
+    /// The pool was paused (it refunds waiting and resting orders and clears nothing) or resumed: by the owner, or
+    /// by itself on falling into reserve debt.
+    event PausedSet(bool paused);
+    /// An undone fill needed `amount` more of `asset` than the reserve held: the pool owes it, and trading, LP
+    /// deposits and LP exits stop until it is repaid.
+    event ReserveDebtRecorded(uint8 indexed asset, uint128 amount);
+    /// `amount` of the pool's debt in `asset` was repaid: by a later undone fill, or by the owner's repayment.
+    event ReserveDebtRepaid(uint8 indexed asset, uint128 amount);
     /// An LP is owed `baseAmount` gETH and `quoteAmount` USDC on `chain`: a withdrawal (or the part of one the
     /// other chain holds; both are paid to the same address), or the part of a deposit the pool did not take. It is
     /// paid by the `payLp` callback with id `opId`.

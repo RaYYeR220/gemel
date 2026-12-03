@@ -191,7 +191,9 @@ contract ClearingEngine is ClearingState {
         uint256 rb = _ledger.reserveBase;
         uint256 rq = _ledger.reserveQuote;
         if (rb == 0 || rq == 0) {
-            // No pool yet: market orders wait and limit orders rest.
+            // No pool yet, or one in reserve debt: market orders wait and limit orders rest. A pool in debt also
+            // pauses, whatever recorded the debt, so the next ticks refund them.
+            if (_ledger.indebted()) _pauseForDebt();
             // casting to 'uint16' is safe because a batch holds at most 14 orders
             // forge-lint: disable-next-line(unsafe-typecast)
             p.waiting = uint16(m);

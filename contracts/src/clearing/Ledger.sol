@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {IGemelClearing} from "../interfaces/IGemelClearing.sol";
+
 /// @title Gemel ledger
 /// @notice The pool's books on the clearing contract: the one curve's reserves, LP shares, and per chain what
 ///         the hook there holds for the pool, what it owes, what traders there have been asking it to pay out,
@@ -12,7 +14,12 @@ pragma solidity ^0.8.29;
 ///      of the hook's books, so it leaves this figure unchanged; a fill moves the input into inventory and the
 ///      payout out of it. A fill is credited before its chain has paid it; if the chain then refuses it after
 ///      that inventory was already paid out again, the chain owes the gap: `deficit`, which whatever the chain
-///      takes in next repays first. Across the two chains, custody less deficit always adds up to the reserves.
+///      takes in next repays first. Across the two chains, custody less deficit always adds up to the reserves
+///      less the reserve debt.
+///      A reserve never floors silently. An undone fill can need more of its input back than the reserve still
+///      holds (the batch netted it against crossing orders, and later batches thinned the reserve): the reserve
+///      goes to 0 and the rest is `reserveDebt`, which whatever the reserve takes in next repays first. While any
+///      debt is owed the clearing contract stops trading and LP flows; see `indebted`.
 library Ledger {
     uint256 internal constant BASE = 0;
     uint256 internal constant QUOTE = 1;
@@ -36,13 +43,23 @@ library Ledger {
         /// @dev Inventory a chain owes per asset: paid out, then taken back by an undone fill. Never both this
         ///      and `custody` nonzero for the same chain and asset.
         uint128[2][2] deficit;
+        /// @dev What the pool owes per asset beyond its reserve. Never both this and that asset's reserve nonzero.
+        uint128[2] reserveDebt;
     }
 
-    /// @notice Moves the reserves by a batch's signed deltas.
+    /// @notice Moves the reserves by signed deltas. What a reserve cannot give becomes reserve debt; what it takes
+    ///         in repays its debt first.
     function addReserves(Data storage d, int256 baseDelta, int256 quoteDelta) internal {
-        if (baseDelta == 0 && quoteDelta == 0) return;
-        d.reserveBase = _shift(d.reserveBase, baseDelta);
-        d.reserveQuote = _shift(d.reserveQuote, quoteDelta);
+        if (baseDelta != 0) d.reserveBase = _moved(d, BASE, d.reserveBase, baseDelta);
+        if (quoteDelta != 0) d.reserveQuote = _moved(d, QUOTE, d.reserveQuote, quoteDelta);
+    }
+
+    /// @notice Whether the pool owes reserve debt in either asset. Reads one slot while both reserves hold
+    ///         something, which is always so without debt in a live pool.
+    function indebted(Data storage d) internal view returns (bool) {
+        if (d.reserveBase != 0 && d.reserveQuote != 0) return false;
+        uint128[2] storage owed = d.reserveDebt;
+        return owed[BASE] | owed[QUOTE] != 0;
     }
 
     /// @notice Moves each chain's inventory by what a batch paid in there minus what it paid out.
@@ -114,16 +131,15 @@ library Ledger {
     ///         `amountIn` it took, and on the fill's chain the input is again owed to the order rather than
     ///         held as inventory.
     /// @dev Never reverts. If the chain already paid that input out again, its inventory runs out and the rest
-    ///      becomes the chain's deficit.
+    ///      becomes the chain's deficit. If the reserve no longer holds that input (crossing orders netted it in
+    ///      the batch, later batches spent the rest), it goes to 0 and the rest becomes reserve debt.
     function reverseFill(Data storage d, uint256 chain, bool isBuy, uint128 amountIn, uint128 amountOut) internal {
         (uint256 inAsset, uint256 outAsset) = isBuy ? (QUOTE, BASE) : (BASE, QUOTE);
-        if (isBuy) {
-            d.reserveBase = _add(d.reserveBase, amountOut);
-            d.reserveQuote = _sub(d.reserveQuote, amountIn);
-        } else {
-            d.reserveQuote = _add(d.reserveQuote, amountOut);
-            d.reserveBase = _sub(d.reserveBase, amountIn);
-        }
+        // casting to 'int256' is safe because both amounts are 128-bit
+        // forge-lint: disable-next-line(unsafe-typecast)
+        (int256 back, int256 out) = (-int256(uint256(amountIn)), int256(uint256(amountOut)));
+        if (isBuy) addReserves(d, out, back);
+        else addReserves(d, back, out);
         credit(d, chain, outAsset, amountOut);
         debit(d, chain, inAsset, amountIn);
     }
@@ -133,20 +149,35 @@ library Ledger {
         return _cap(uint256(avg) - (uint256(avg) >> DEMAND_ALPHA_SHIFT) + (x << (DEMAND_SHIFT - DEMAND_ALPHA_SHIFT)));
     }
 
-    function _shift(uint128 x, int256 delta) private pure returns (uint128) {
-        // casting to 'uint256' is safe because the sign is checked first
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return delta >= 0 ? _add(x, uint256(delta)) : _sub(x, uint256(-delta));
+    /// @dev `asset`'s reserve `held` moved by `delta`. What it takes in repays its debt first (looked at only when
+    ///      the reserve is empty: never both are nonzero); what it cannot give becomes its debt.
+    // casting to 'uint256' is safe because the sign is checked first; to 'uint128', because the result is below
+    // held; to 'uint8', because an asset is 0 or 1
+    // forge-lint: disable-next-item(unsafe-typecast)
+    function _moved(Data storage d, uint256 asset, uint128 held, int256 delta) private returns (uint128) {
+        if (delta > 0) {
+            uint256 amount = uint256(delta);
+            if (held == 0) {
+                uint128 owed = d.reserveDebt[asset];
+                if (owed != 0) {
+                    uint128 repay = amount < owed ? uint128(amount) : owed;
+                    d.reserveDebt[asset] = owed - repay;
+                    emit IGemelClearing.ReserveDebtRepaid(uint8(asset), repay);
+                    amount -= repay;
+                }
+            }
+            return _add(held, amount);
+        }
+        uint256 taken = uint256(-delta);
+        if (held >= taken) return uint128(held - taken);
+        uint128 more = _cap(taken - held);
+        d.reserveDebt[asset] = _add(d.reserveDebt[asset], more);
+        emit IGemelClearing.ReserveDebtRecorded(uint8(asset), more);
+        return 0;
     }
 
     function _add(uint128 x, uint256 y) private pure returns (uint128) {
         return _cap(uint256(x) + y);
-    }
-
-    function _sub(uint128 x, uint256 y) private pure returns (uint128) {
-        // casting to 'uint128' is safe because the result is below x
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return x > y ? uint128(x - y) : 0;
     }
 
     function _cap(uint256 x) private pure returns (uint128) {

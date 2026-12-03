@@ -1316,17 +1316,19 @@ contract GemelClearingClearTest is Test {
     }
 
     /// @dev The pool's inventory on the two chains, less what they owe, always adds up to its reserves.
+    /// @dev Per asset: inventory less deficits equals the reserve less the reserve debt.
     function _assertBooksBalance() internal view {
         (uint256 rb, uint256 rq) = rc.reserves();
+        (uint256 db, uint256 dq) = rc.reserveDebt();
         assertEq(
-            rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base),
+            rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base) + db,
             rb + rc.deficitOf(0, Asset.Base) + rc.deficitOf(1, Asset.Base),
-            "gETH custody - deficit != reserve"
+            "gETH custody - deficit != reserve - debt"
         );
         assertEq(
-            rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote),
+            rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote) + dq,
             rq + rc.deficitOf(0, Asset.Quote) + rc.deficitOf(1, Asset.Quote),
-            "USDC custody - deficit != reserve"
+            "USDC custody - deficit != reserve - debt"
         );
     }
 

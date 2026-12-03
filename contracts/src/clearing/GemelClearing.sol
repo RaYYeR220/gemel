@@ -39,10 +39,10 @@ contract GemelClearing is AbstractReactive, ClearingState {
     error OnlySelf();
     error BadBridgeFee();
     error MoveInProgress();
+    error ReserveInDebt();
 
     event ChainConfigured(uint8 indexed chain, uint256 chainId, address hook, address tokenMessenger);
     event BatchBlocksSet(uint8 batchBlocks);
-    event PausedSet(bool paused);
     event BridgeFeeSet(uint16 bps, uint32 flat);
     event UsdcSet(uint8 indexed chain, address usdc);
     event ShortfallCleared(uint8 indexed chain, Asset asset);
@@ -131,8 +131,10 @@ contract GemelClearing is AbstractReactive, ClearingState {
     }
 
     /// @notice Pausing starts refunding every waiting and resting order, one bounded tick at a time; unpausing
-    ///         resumes clearing. Cron1 follows at once, so resting orders alone are refunded too.
+    ///         resumes clearing. Cron1 follows at once, so resting orders alone are refunded too. The pool pauses
+    ///         itself when it falls into reserve debt, and cannot be unpaused until that is repaid.
     function setPaused(bool p) external onlyOwner {
+        if (!p && _ledger.indebted()) revert ReserveInDebt();
         paused = p;
         emit PausedSet(p);
         _syncCron();
@@ -145,6 +147,8 @@ contract GemelClearing is AbstractReactive, ClearingState {
     // - abortMove: writes a move that never landed off the reserve. Until a late landing is credited back, the
     //   reserve is lower by that amount.
     // - clearShortfall: inventory-policy bookkeeping only; no funds move.
+    // - reserve debt: the pool pauses itself; deposits from the owner's address then repay the debt (no shares,
+    //   any excess goes to the reserve), and unpausing is refused until no debt is left.
 
     /// @notice The CCTP `maxFee` offered when moving USDC: `amount * bps / 10_000 + flat`. Circle's forwarder keeps
     ///         all of it, so it is what a move costs the pool. Each move keeps the fee it was planned with; a change
@@ -367,7 +371,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///      the fill: withdrawals are valued only while no settlement is open.
     function _reverse(Book.Rec storage r) internal {
         if (r.settleId == 0 || r.flags & Book.REFUND != 0) return;
-        _ledger.reverseFill(r.chain, r.isBuy, r.amountIn, r.minOut);
+        if (Operations.undoFill(_ledger, r.chain, r.isBuy, r.amountIn, r.minOut) && !paused) _pauseForDebt();
     }
 
     // ---------------------------------------------------------------- LP and inventory events
@@ -519,7 +523,7 @@ contract GemelClearing is AbstractReactive, ClearingState {
     ///         step. Callable only by this contract, from a Cron1 tick; see `Operations.work`.
     function workStep() external {
         _onlySelf();
-        Operations.work(_ops, _ledger, _outbox, _book, lanes);
+        Operations.work(_ops, _ledger, _outbox, _book, lanes, owner());
     }
 
     /// @notice One clearing: takes up to `MAX_OPEN_PER_CLEAR` queued orders that arrived before this block plus
@@ -557,13 +561,15 @@ contract GemelClearing is AbstractReactive, ClearingState {
 
     /// @dev Whether anything needs a tick: queued orders, callbacks awaiting acknowledgement (Stuck ones are not),
     ///      resting orders to refund while paused or draining, a deposit or a step of a move, a withdraw request
-    ///      no open settlement holds back, or an LP payout a tick can move on. Resting orders alone never do: they
-    ///      are looked at again only when a clearing runs for other work. Nor does a payout that waits on a move
-    ///      already under way, or a withdraw request behind a Stuck settlement: whatever changes that arrives in a
-    ///      reaction, which checks again.
+    ///      neither an open settlement nor reserve debt holds back, or an LP payout a tick can move on. Resting
+    ///      orders alone never do: they are looked at again only when a clearing runs for other work. Nor does a
+    ///      payout that waits on a move already under way, or a withdraw request behind a Stuck settlement or a
+    ///      debt: whatever changes that arrives in a reaction, which checks again. A pool in debt, once its orders
+    ///      are refunded, rests.
     function _hasWork() internal view virtual returns (bool) {
         return _book.openCount != 0 || _outbox.live != 0 || ((paused || drainUntil != 0) && _book.resting.length != 0)
-            || Operations.due(_ops) || (_ops.exitHead != _ops.exitTail && _outbox.settlesOpen() == 0)
+            || Operations.due(_ops)
+            || (_ops.exitHead != _ops.exitTail && _outbox.settlesOpen() == 0 && !_ledger.indebted())
             || (_ops.lpQueued != 0 && Operations.payoutsCanMove(_ops, _ledger));
     }
 
@@ -629,6 +635,13 @@ contract GemelClearing is AbstractReactive, ClearingState {
     /// @notice The curve's reserves: gETH (base) and USDC (quote), across both chains.
     function reserves() external view returns (uint256 base, uint256 quote) {
         return (_ledger.reserveBase, _ledger.reserveQuote);
+    }
+
+    /// @notice What the pool owes beyond its reserves, per asset: nonzero only after an undone fill needed more than
+    ///         a reserve held. While either is, the pool is paused.
+    function reserveDebt() external view returns (uint256 base, uint256 quote) {
+        uint128[2] storage owed = _ledger.reserveDebt;
+        return (owed[0], owed[1]);
     }
 
     /// @notice The pool's inventory of asset `a` on `chain`: what the hook there holds beyond the inputs of its

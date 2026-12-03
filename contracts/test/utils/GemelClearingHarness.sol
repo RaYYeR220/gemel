@@ -71,6 +71,11 @@ contract GemelClearingHarness is GemelClearing {
         _ledger.shortfall[chain][uint8(a)] = value;
     }
 
+    /// @notice Sets what the pool owes of asset `a` beyond its reserve, as an undone fill would leave it.
+    function setReserveDebt(Asset a, uint128 value) external {
+        _ledger.reserveDebt[uint8(a)] = value;
+    }
+
     /// @notice Settlements not yet closed, Stuck ones included.
     function settlesOpen() external view returns (uint256) {
         return Outbox.settlesOpen(_outbox);

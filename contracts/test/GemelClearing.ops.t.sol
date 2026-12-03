@@ -2239,6 +2239,182 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertMirror(ch);
     }
 
+    // ---------------------------------------------------------------- reserve debt (R35)
+
+    /// @dev Regression for the reserve floor: a buy and a sell cross in one batch on Base, so the pool's USDC moves
+    ///      only by the net. The buyer reclaims before the settlement lands: undoing the buy needs its whole 4,000
+    ///      USDC back from a 2,000 USDC reserve. The reserve goes to 0 and the pool owes the other 2,000, no floor;
+    ///      it pauses, refunds every waiting and resting order, and cannot be unpaused. The sell's skip, undone in
+    ///      turn, repays the debt exactly.
+    function test_reserveDebt_crossedBatchReclaim_recordsDebtAndPauses() public {
+        rc.seedPool(1e18, 2000e6, 0.5e18, 1000e6, 0.5e18, 1000e6);
+        _place(0, 1, true, 4000e6, 0, 0);
+        _place(0, 2, false, 2e18, 0, 0);
+        _tick();
+        _calls();
+        assertEq(rc.orderOf(0, 1).state, Book.SETTLING);
+        assertEq(rc.orderOf(0, 2).state, Book.SETTLING);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        assertEq(rb, 1e18);
+        assertEq(rq, 2000e6);
+        // A limit order rests meanwhile.
+        _place(0, 3, true, 100e6, 1e18, uint40(vm.getBlockTimestamp() + 600));
+        rc.rest(0, 3);
+
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.ReserveDebtRecorded(uint8(Asset.Quote), 2000e6);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.PausedSet(true);
+        _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
+        (rb, rq) = rc.reserves();
+        (uint256 db, uint256 dq) = rc.reserveDebt();
+        assertEq(rb, 3e18);
+        assertEq(rq, 0);
+        assertEq(db, 0);
+        assertEq(dq, 2000e6);
+        assertTrue(rc.paused());
+        _assertBooksBalance();
+        vm.expectRevert(GemelClearing.ReserveInDebt.selector);
+        vm.prank(owner);
+        rc.setPaused(false);
+
+        // Nothing clears against the debt: a new order and the resting one are refunded.
+        _place(0, 4, false, 0.1e18, 0, 0);
+        _tick();
+        Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 2);
+        for (uint256 i; i < fills.length; ++i) {
+            assertTrue(fills[i].refund, "filled against a pool in debt");
+        }
+        _assertBooksBalance();
+
+        // The sell's chain skips it: undoing it gives the pool back the 4,000 USDC it paid, which repays the debt.
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.ReserveDebtRepaid(uint8(Asset.Quote), 2000e6);
+        _react(_hookLog(0, FILL_SKIPPED, 2, 1, abi.encode(uint8(0))));
+        (rb, rq) = rc.reserves();
+        (db, dq) = rc.reserveDebt();
+        assertEq(rb, 1e18);
+        assertEq(rq, 2000e6);
+        assertEq(dq, 0);
+        _assertBooksBalance();
+        // Still paused until the owner resumes; now that is allowed.
+        assertTrue(rc.paused());
+        vm.prank(owner);
+        rc.setPaused(false);
+    }
+
+    /// @dev The debt stays when the other side was paid. A pool in debt with nothing to refund rests; the owner's
+    ///      deposit repays it without minting shares, the excess staying in the reserve; then the pool unpauses and
+    ///      clears again.
+    function test_reserveDebt_ownerRepays_thenClearingResumes() public {
+        rc.seedPool(1e18, 2000e6, 0.5e18, 1000e6, 0.5e18, 1000e6);
+        _place(0, 1, true, 4000e6, 0, 0);
+        _place(0, 2, false, 2e18, 0, 0);
+        _tick();
+        _calls();
+        _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
+        // The sell was paid: its settlement is acknowledged and the debt remains.
+        _ack(0, 1);
+        (, uint256 dq) = rc.reserveDebt();
+        assertEq(dq, 2000e6);
+        assertFalse(rc.cronActive(), "Cron1 on for a pool in debt with nothing to do");
+
+        // Someone else's deposit is refunded whole; the owner's repays the debt.
+        _deposit(1, 1, lp2, 1e18, 2000e6);
+        _deposit(0, 2, owner, 0, 2500e6);
+        vm.recordLogs();
+        _ticks(maturity + 3);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].topics[0] != IGemelClearing.SharesMinted.selector, "shares minted against a debt");
+        }
+        Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 1);
+        _assertPayLp(c[0], 1, 1, lp2, 1e18, 2000e6);
+        assertEq(rc.totalShares(), 0);
+        (uint256 rb, uint256 rq) = rc.reserves();
+        (uint256 db, uint256 dq2) = rc.reserveDebt();
+        assertEq(db + dq2, 0);
+        assertEq(rb, 3e18);
+        // The excess stays in the reserve, less the fee a USDC move planned since then set aside.
+        Operations.Move memory m = rc.moveOf(Asset.Quote);
+        uint256 setAside = m.phase == 0 ? 0 : uint256(m.amount) * 2 / 10_000 + 70_000;
+        assertEq(rq + setAside, 500e6);
+        _assertBooksBalance();
+
+        vm.prank(owner);
+        rc.setPaused(false);
+        _place(1, 5, false, 0.1e18, 0, 0);
+        _tick();
+        c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 1);
+        assertFalse(fills[0].refund);
+        assertGt(fills[0].amountOut, 0);
+        _assertBooksBalance();
+    }
+
+    /// @dev Whatever recorded a debt, nothing clears against it: the clearing step finds an empty reserve, pauses the
+    ///      pool and leaves the batch waiting, and the next tick refunds it.
+    function test_reserveDebt_clearingStepPausesWhateverRecordedIt() public {
+        // The pool owes 1,000 USDC that Base paid out; it holds none.
+        rc.seedPool(1e18, 0, 0.5e18, 0, 0.5e18, 0);
+        rc.setDeficit(0, Asset.Quote, 1000e6);
+        rc.setReserveDebt(Asset.Quote, 1000e6);
+        _assertBooksBalance();
+        assertFalse(rc.paused());
+        _place(0, 1, false, 0.1e18, 0, 0);
+        vm.expectEmit(address(rc));
+        emit IGemelClearing.PausedSet(true);
+        _tick();
+        assertEq(_calls().length, 0);
+        assertTrue(rc.paused());
+        _tick();
+        Call[] memory c = _only(_calls(), IGemelHook.settle.selector);
+        assertEq(c.length, 1);
+        (,,,, Fill[] memory fills) = abi.decode(_args(c[0].payload), (address, uint64, uint64, uint256, Fill[]));
+        assertEq(fills.length, 1);
+        assertTrue(fills[0].refund);
+    }
+
+    /// @dev While the pool owes reserve debt, a withdraw request waits (shares kept, nothing valued) and is not tick
+    ///      work; once the owner repays, the next tick values it, though the pool is still paused.
+    function test_reserveDebt_withdrawalWaits() public {
+        uint256 t = _seedLp(1);
+        _place(0, 1, true, 40_000e6, 0, 0);
+        _place(0, 2, false, 20e18, 0, 0);
+        _tick();
+        _calls();
+        _react(_hookLog(0, ORDER_RECLAIMED, 1, 0, ""));
+        _ack(0, 1);
+        (, uint256 dq) = rc.reserveDebt();
+        assertGt(dq, 0);
+        assertEq(rc.settlesOpen(), 0);
+
+        uint256 held = rc.sharesOf(lp1);
+        uint128 shares = uint128(held / 2);
+        _withdraw(1, 1, lp1, shares, 0, 0);
+        assertEq(rc.withdrawalOf(1, 1), type(uint64).max - 1);
+        assertFalse(rc.cronActive());
+        _ticks(3);
+        assertEq(rc.sharesOf(lp1), held);
+        assertEq(rc.totalShares(), t);
+
+        _deposit(0, 2, owner, 0, uint128(dq));
+        _ticks(maturity + 1);
+        _calls();
+        (, dq) = rc.reserveDebt();
+        assertEq(dq, 0);
+        assertTrue(rc.paused());
+        assertEq(rc.totalShares(), t - shares);
+        assertEq(rc.withdrawalOf(1, 1), 1);
+        _assertBooksBalance();
+    }
+
     // ---------------------------------------------------------------- review helpers
 
     /// @dev `lp1` holds the whole pool, 1 gETH on Base and 9 on Unichain; a 4 gETH teleport to Base is planned
@@ -2407,17 +2583,21 @@ contract GemelClearingOpsTest is GemelFixture {
         }
     }
 
+    /// @dev Per asset: inventory less deficits, plus what is in flight, equals the reserve less the reserve debt.
     function _assertBooksBalance() internal view {
         (uint256 rb, uint256 rq) = rc.reserves();
+        (uint256 db, uint256 dq) = rc.reserveDebt();
+        assertTrue(rb == 0 || db == 0, "gETH reserve and debt both nonzero");
+        assertTrue(rq == 0 || dq == 0, "USDC reserve and debt both nonzero");
         assertEq(
-            rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base) + rc.inFlightOf(Asset.Base),
+            rc.custodyOf(0, Asset.Base) + rc.custodyOf(1, Asset.Base) + rc.inFlightOf(Asset.Base) + db,
             rb + rc.deficitOf(0, Asset.Base) + rc.deficitOf(1, Asset.Base),
-            "gETH custody - deficit + in flight != reserve"
+            "gETH custody - deficit + in flight != reserve - debt"
         );
         assertEq(
-            rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote) + rc.inFlightOf(Asset.Quote),
+            rc.custodyOf(0, Asset.Quote) + rc.custodyOf(1, Asset.Quote) + rc.inFlightOf(Asset.Quote) + dq,
             rq + rc.deficitOf(0, Asset.Quote) + rc.deficitOf(1, Asset.Quote),
-            "USDC custody - deficit + in flight != reserve"
+            "USDC custody - deficit + in flight != reserve - debt"
         );
     }
 

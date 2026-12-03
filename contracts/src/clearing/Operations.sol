@@ -255,9 +255,9 @@ library Operations {
         s.depositTail = pos + 1;
     }
 
-    /// @notice A withdraw request. It is valued at once if no settlement is open and none is waiting ahead of it;
-    ///         otherwise it waits its turn, so no fill it is valued with can be undone after the LP has left. A
-    ///         replay is ignored.
+    /// @notice A withdraw request. It is valued at once if no settlement is open, the pool owes no reserve debt
+    ///         and none is waiting ahead of it; otherwise it waits its turn, so no fill it is valued with can be
+    ///         undone after the LP has left, and no LP leaves a pool in debt. A replay is ignored.
     function onWithdrawRequested(
         Data storage s,
         Ledger.Data storage l,
@@ -272,7 +272,7 @@ library Operations {
         uint256 key = _key(chain, withdrawId);
         if (s.withdrawals[key] != 0) return;
         uint32 tail = s.exitTail;
-        if (tail == s.exitHead && o.settlesOpen() == 0) {
+        if (tail == s.exitHead && o.settlesOpen() == 0 && !l.indebted()) {
             _exit(s, l, chain, withdrawId, lp, shares, minBase, minQuote);
             return;
         }
@@ -426,16 +426,17 @@ library Operations {
 
     /// @notice One tick's work besides clearing: the callbacks due for a resend if there are any, otherwise one
     ///         step: an absorb, a matured teleport, a deposit, a withdraw request, an LP payout or a new inventory
-    ///         move.
+    ///         move. `owner` is the address whose deposits repay reserve debt.
     function work(
         Data storage s,
         Ledger.Data storage l,
         Outbox.Data storage o,
         Book.Data storage b,
-        ClearingState.Lane[2] storage lanes
+        ClearingState.Lane[2] storage lanes,
+        address owner
     ) external {
         if (o.live != 0 && block.number >= o.resendAt && _resend(s, o, b, lanes)) return;
-        _step(s, l, o, lanes);
+        _step(s, l, o, lanes, owner);
     }
 
     /// @notice Sends a Stuck callback once more, as it was. It stays Stuck: the ticks do not wait for it.
@@ -504,6 +505,16 @@ library Operations {
         // casting to 'uint8' is safe because an asset index is 0 or 1
         // forge-lint: disable-next-line(unsafe-typecast)
         emit IGemelClearing.MoveAborted(uint8(asset), id, amount);
+    }
+
+    /// @notice Undoes one fill on the books (see `Ledger.reverseFill`) and says whether the pool now owes reserve
+    ///         debt. Here rather than in the clearing contract only to keep that contract's size down.
+    function undoFill(Ledger.Data storage l, uint8 chain, bool isBuy, uint128 amountIn, uint128 amountOut)
+        external
+        returns (bool indebted)
+    {
+        l.reverseFill(chain, isBuy, amountIn, amountOut);
+        return l.indebted();
     }
 
     /// @notice Subscribes to every event of a chain's hook, and to CCTP mints into that hook.
@@ -688,9 +699,13 @@ library Operations {
 
     /// @dev The first of these that has something to do: absorb minted USDC, mint a matured gETH burn, mature a
     ///      deposit, value a waiting withdraw request, pay an LP, start an inventory move.
-    function _step(Data storage s, Ledger.Data storage l, Outbox.Data storage o, ClearingState.Lane[2] storage lanes)
-        private
-    {
+    function _step(
+        Data storage s,
+        Ledger.Data storage l,
+        Outbox.Data storage o,
+        ClearingState.Lane[2] storage lanes,
+        address owner
+    ) private {
         uint8 wake = s.wake;
         for (uint8 c; c < 2; ++c) {
             if (wake & (1 << c) != 0 && s.absorbing[c] == 0) {
@@ -703,7 +718,7 @@ library Operations {
             _teleportIn(s, o, lanes, m);
             return;
         }
-        if (_mature(s, l)) return;
+        if (_mature(s, l, owner)) return;
         if (_nextExit(s, l, o)) return;
         if (_payLp(s, l, o, lanes)) return;
         if (_rebalance(s, l, o, lanes, Ledger.BASE)) return;
@@ -742,9 +757,11 @@ library Operations {
     ///      price; a later one gets `min(b·T/Rb, q·T/Rq)` shares, and the pool takes only what those are worth,
     ///      rounded up. Whatever it does not take, everything when no shares are due, is refunded on the deposit's
     ///      chain.
+    ///      While the pool owes reserve debt no shares are minted against it: a deposit is refunded whole, except
+    ///      the owner's, which repays the debt (see `_repay`).
     // casting to 'uint128' is safe because each refund is part of a 128-bit deposit
     // forge-lint: disable-next-item(unsafe-typecast)
-    function _mature(Data storage s, Ledger.Data storage l) private returns (bool) {
+    function _mature(Data storage s, Ledger.Data storage l, address owner) private returns (bool) {
         uint32 pos = s.depositHead;
         if (pos == s.depositTail) return false;
         Deposit storage d = s.deposits[s.depositQueue[pos / 3][pos % 3]];
@@ -752,6 +769,11 @@ library Operations {
         s.depositHead = pos + 1;
         d.state = DEPOSIT_MATURED;
         (address lp, uint8 chain, uint128 b, uint128 q) = (d.lp, d.chain, d.baseAmount, d.quoteAmount);
+        if (l.indebted()) {
+            if (lp == owner) _repay(l, chain, b, q);
+            else _owe(s, lp, chain, b, q);
+            return true;
+        }
 
         (uint256 minted, uint256 usedB, uint256 usedQ) = _shares(l, b, q);
         if (minted != 0) {
@@ -763,6 +785,15 @@ library Operations {
         }
         if (b > usedB || q > usedQ) _owe(s, lp, chain, uint128(b - usedB), uint128(q - usedQ));
         return true;
+    }
+
+    /// @dev The owner's deposit while the pool owes reserve debt: the repayment. It mints no shares. All of it goes
+    ///      onto its chain's books and into the reserves, where it repays the debt first; whatever is left over
+    ///      stays in the reserve as a gift to the shares already out.
+    function _repay(Ledger.Data storage l, uint8 chain, uint128 b, uint128 q) private {
+        l.credit(chain, Ledger.BASE, b);
+        l.credit(chain, Ledger.QUOTE, q);
+        l.addReserves(int256(uint256(b)), int256(uint256(q)));
     }
 
     /// @dev Shares a deposit of `b` gETH and `q` USDC mints, and how much of each the pool takes for them.
@@ -791,10 +822,10 @@ library Operations {
         usedQ = FullMath.mulDivRoundingUp(minted, rq, total);
     }
 
-    /// @dev Values the oldest waiting withdraw request, once no settlement is open.
+    /// @dev Values the oldest waiting withdraw request, once no settlement is open and no reserve debt is owed.
     function _nextExit(Data storage s, Ledger.Data storage l, Outbox.Data storage o) private returns (bool) {
         uint32 pos = s.exitHead;
-        if (pos == s.exitTail || o.settlesOpen() != 0) return false;
+        if (pos == s.exitTail || o.settlesOpen() != 0 || l.indebted()) return false;
         Exit memory x = s.exits[pos];
         delete s.exits[pos];
         s.exitHead = pos + 1;
