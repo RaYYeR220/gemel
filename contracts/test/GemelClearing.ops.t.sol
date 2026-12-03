@@ -2529,6 +2529,100 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
+    /// @dev R44 probes M and N: LP events valid on arrival but useless (dust deposits every other tick that only get
+    ///      refunded, or one-share requests with minimums no pool could meet) each cause a hold, but a hold ends with
+    ///      a cooldown as long, so trading keeps at least half its windows: of 200 ticks, at least 148 still clear
+    ///      against 168 without them (settlements answered three ticks late).
+    function test_lpEvents_cannotHoldTradingMoreThanHalf() public {
+        _seedLp(1);
+        uint256 snap = vm.snapshotState();
+        uint256 baseline = _cadence(0, 200);
+        vm.revertToState(snap);
+        uint256 dust = _cadence(1, 200);
+        vm.revertToState(snap);
+        uint256 unfillable = _cadence(2, 200);
+        emit log_named_uint("settlements in 200 ticks, no LP noise", baseline);
+        emit log_named_uint("  with a dust deposit every other tick", dust);
+        emit log_named_uint("  with unfillable one-share requests", unfillable);
+        assertGe(baseline, 160);
+        assertGe(dust, 148, "dust deposits held trading back");
+        assertGe(unfillable, 148, "unfillable requests held trading back");
+    }
+
+    /// @dev R44 probe O: a stream of dust deposits, one every other tick, does not starve a real withdraw request:
+    ///      deposits and requests take turns, and the request is valued.
+    function test_exit_notStarvedByADepositStream() public {
+        _seedLp(1);
+        uint256 held = rc.sharesOf(lp1);
+        address griefer = makeAddr("griefer");
+        uint256[] memory sentAt = new uint256[](512);
+        uint64 nextId = 100;
+        uint64 did = 10;
+        uint256 valuedAt;
+        for (uint256 r; r < 200 && valuedAt == 0; ++r) {
+            _answer(sentAt, 3);
+            if (r % 2 == 0) _deposit(0, did++, griefer, 1, 0);
+            if (r == 20) _withdraw(0, 1, lp1, uint128(held / 2), 0, 0);
+            _place(0, nextId++, r % 2 == 0, r % 2 == 0 ? 0.1e6 : 1e14, 0, 0);
+            _tick();
+            _serveTick(sentAt);
+            if (r > 20 && rc.withdrawalOf(0, 1) != type(uint64).max - 1) valuedAt = r;
+        }
+        assertGt(valuedAt, 0, "exit starved by deposits");
+        assertEq(rc.sharesOf(lp1), held - held / 2);
+        _assertBooksBalance();
+    }
+
+    /// @dev 200 ticks of one small order each, settlements answered three ticks late, with `mode` LP noise: 0 none,
+    ///      1 a dust deposit every other tick, 2 an unfillable one-share withdraw request whenever none waits. The
+    ///      settlements sent.
+    function _cadence(uint256 mode, uint256 rounds) internal returns (uint256 settles) {
+        address griefer = makeAddr("griefer");
+        uint256[] memory sentAt = new uint256[](512);
+        uint64 nextId = 100;
+        uint64 did = 10;
+        uint64 wid = 1;
+        if (mode == 2) _withdraw(0, wid, lp1, 1, type(uint128).max, 0);
+        for (uint256 r; r < rounds; ++r) {
+            _answer(sentAt, 3);
+            if (mode == 1 && r % 2 == 0) _deposit(0, did++, griefer, 1, 0);
+            _place(0, nextId++, r % 2 == 0, r % 2 == 0 ? 0.1e6 : 1e14, 0, 0);
+            _tick();
+            settles += _serveTick(sentAt);
+            if (mode == 2 && rc.withdrawalOf(0, wid) == type(uint64).max) {
+                _withdraw(0, ++wid, lp1, 1, type(uint128).max, 0);
+            }
+        }
+    }
+
+    /// @dev Acknowledges every settlement sent `lag` or more blocks ago.
+    function _answer(uint256[] memory sentAt, uint256 lag) internal {
+        for (uint64 id = 1; id < sentAt.length; ++id) {
+            if (sentAt[id] != 0 && vm.getBlockNumber() >= sentAt[id] + lag) {
+                _ack(0, id);
+                sentAt[id] = 0;
+            }
+        }
+    }
+
+    /// @dev Notes this tick's new settlements and pays its LP payouts; returns how many settlements were new.
+    function _serveTick(uint256[] memory sentAt) internal returns (uint256 fresh) {
+        Call[] memory all = _calls();
+        for (uint256 i; i < all.length; ++i) {
+            bytes4 sel = all[i].selector;
+            if (sel == IGemelHook.settle.selector) {
+                (, uint64 settleId,,,) = abi.decode(_args(all[i].payload), (address, uint64, uint64, uint256, Fill[]));
+                if (sentAt[settleId] == 0) {
+                    sentAt[settleId] = vm.getBlockNumber();
+                    ++fresh;
+                }
+            } else if (sel == IGemelHook.payLp.selector) {
+                (, uint64 opId,,,) = abi.decode(_args(all[i].payload), (address, uint64, address, uint128, uint128));
+                _lpPaid(all[i].chain, opId);
+            }
+        }
+    }
+
     /// @dev R41 probe H: a withdraw request from an address without the shares is refused on arrival, even while
     ///      settlements are open, so it never holds trading back: the clearings that follow are exactly those of the
     ///      same run without it. An LP that asks twice for all its shares has the second request refused at once

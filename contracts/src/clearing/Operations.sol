@@ -101,7 +101,8 @@ library Operations {
         /// @dev The payout class `_payLp` looks at first: the one after the class it served last.
         uint8 payNext;
         /// @dev Bit `chain` set once a deposit has joined the pool there. Until both are, the pool is still being
-        ///      seeded and no watermark move is made.
+        ///      seeded and no watermark move is made. The bits are never cleared: should every LP leave and the pool
+        ///      be seeded again chain by chain, watermark moves may start before the second chain's deposit lands.
         uint8 seeded;
         uint16 bridgeFeeBps;
         uint32 bridgeFeeFlat;
@@ -137,6 +138,9 @@ library Operations {
         /// @dev While nonzero, the last block of the current LP hold: the order flow yields so the open settlements
         ///      drain and a waiting LP exit or deposit can go. See `LpOps.holdForLp`.
         uint32 lpHoldUntil;
+        /// @dev Whether the next LP step tries a waiting withdraw request before a maturing deposit; flips each time
+        ///      one of them goes.
+        bool exitFirst;
     }
 
     uint8 internal constant DEPOSIT_PENDING = 1;

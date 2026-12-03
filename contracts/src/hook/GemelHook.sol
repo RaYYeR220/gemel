@@ -121,6 +121,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         contract's bounded queue.
     uint256 public constant MIN_BUY_IN = 0.1e6;
     uint256 public constant MIN_SELL_IN = 1e14;
+    /// @notice Smallest nonzero leg of an LP deposit: 0.001 gETH and 1 USDC. Each deposit is work for the
+    ///         clearing contract, and a dust one would only be refunded.
+    uint256 public constant MIN_DEPOSIT_BASE = 1e15;
+    uint256 public constant MIN_DEPOSIT_QUOTE = 1e6;
     /// @notice `reclaim` opens at `max(placedAt + RECLAIM_DELAY, deadline) + RECLAIM_GRACE`. The clearing
     ///         contract stops filling an order well before that, so a reclaim never races a fill.
     uint256 public constant RECLAIM_DELAY = 300;
@@ -184,6 +188,7 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     error NotPending();
     error TooEarly();
     error ZeroDeposit();
+    error DepositTooSmall();
     error ZeroShares();
     error TooManyFills();
     error OutOfGasForItem();
@@ -302,6 +307,10 @@ contract GemelHook is BaseAsyncSwap, AbstractCallback, Ownable, Pausable, IUnloc
     ///         and the clearing contract on Reactive mints the shares once the deposit has matured.
     function deposit(uint128 baseAmount, uint128 quoteAmount) external whenNotPaused {
         if (baseAmount == 0 && quoteAmount == 0) revert ZeroDeposit();
+        if ((baseAmount != 0 && baseAmount < MIN_DEPOSIT_BASE) || (quoteAmount != 0 && quoteAmount < MIN_DEPOSIT_QUOTE))
+        {
+            revert DepositTooSmall();
+        }
         uint64 depositId = nextDepositId++;
         if (baseAmount > 0) IERC20(address(gEth)).safeTransferFrom(msg.sender, address(this), baseAmount);
         if (quoteAmount > 0) usdc.safeTransferFrom(msg.sender, address(this), quoteAmount);

@@ -43,19 +43,22 @@ library LpOps {
 
     /// @notice Whether the order flow should keep yielding so the open settlements drain: an LP exit or a matured
     ///         deposit waits for them, and trading would keep opening new ones. A hold ends `HOLD_BLOCKS` after it
-    ///         began, so a Stuck settlement cannot halt trading; if the LP step still waits, another hold begins after
-    ///         as long again without one, so a Stuck settlement answered late cannot leave it waiting for good.
+    ///         began, or earlier once nothing waits; either way another can begin only after as long again without
+    ///         one. So no stream of LP events can hold trading back more than one window in two, a Stuck settlement
+    ///         cannot halt it, and one answered late cannot leave the LP step waiting for good.
     // A Reactive block number fits 32 bits for well over a century.
     // forge-lint: disable-next-item(unsafe-typecast)
     function holdForLp(Operations.Data storage s, Ledger.Data storage l, Outbox.Data storage o)
         external
         returns (bool)
     {
+        uint32 until = s.lpHoldUntil;
         if (o.settlesOpen() == 0 || !_waitsOnSettlements(s, l)) {
-            if (s.lpHoldUntil != 0) s.lpHoldUntil = 0;
+            // A hold that ends early still starts the cooldown, so the LP side never holds more than one window in
+            // two, however it is fed.
+            if (until != 0 && block.number <= until) s.lpHoldUntil = uint32(block.number - 1);
             return false;
         }
-        uint32 until = s.lpHoldUntil;
         if (until == 0 || block.number > until + HOLD_BLOCKS) {
             s.lpHoldUntil = uint32(block.number + HOLD_BLOCKS);
             return true;
@@ -86,7 +89,16 @@ library LpOps {
         ClearingState.Lane[2] storage lanes,
         address owner
     ) external returns (bool) {
-        return _mature(s, l, o, lanes, owner) || _nextExit(s, l, o) || _payLp(s, l, o, lanes);
+        // Deposits and withdraw requests take turns going first, so a stream of one cannot starve the other.
+        bool exitFirst = s.exitFirst;
+        bool ran = exitFirst
+            ? _nextExit(s, l, o) || _mature(s, l, o, lanes, owner)
+            : _mature(s, l, o, lanes, owner) || _nextExit(s, l, o);
+        if (ran) {
+            s.exitFirst = !exitFirst;
+            return true;
+        }
+        return _payLp(s, l, o, lanes);
     }
 
     // ---------------------------------------------------------------- LP events
@@ -110,11 +122,13 @@ library LpOps {
         s.depositTail = pos + 1;
     }
 
-    /// @notice A withdraw request. One from an LP without the shares it names is refused at once (reason 1), so a
-    ///         request costs a shareless address nothing but cannot hold trading back either. Otherwise it is
-    ///         valued at once if no settlement is open, the pool owes no reserve debt and none is waiting ahead of
-    ///         it; else it waits its turn, so no fill it is valued with can be undone after the LP has left, and no
-    ///         LP leaves a pool in debt. A replay is ignored.
+    /// @notice A withdraw request. One from an LP without the shares it names is refused at once (reason 1) and
+    ///         never waits or holds trading back. That includes a request sent before the LP's own deposit has
+    ///         matured: a frontend should wait for `SharesMinted`. Otherwise it is valued at once if no settlement is
+    ///         open, the pool owes no reserve debt and none is waiting ahead of it; else it waits its turn, so no
+    ///         fill it is valued with can be undone after the LP has left, and no LP leaves a pool in debt. Such a
+    ///         waiting request may hold trading back for one window (see `holdForLp`), even one that is then refused
+    ///         for its minimums. A replay is ignored.
     function onWithdrawRequested(
         Operations.Data storage s,
         Ledger.Data storage l,
