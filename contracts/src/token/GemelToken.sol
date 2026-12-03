@@ -5,14 +5,11 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 /// @title gETH, the test base asset of Gemel
-/// @notice Only the Gemel hook mints and burns it: burning on one chain and minting on the
-///         other is how inventory teleports between chains. Testers get a rate-limited faucet,
-///         and the owner gets a small capped mint to seed liquidity.
+/// @notice Its supply comes from two places only. The Gemel hook mints and burns it: burning on one chain and
+///         minting on the other is how inventory teleports between chains. The owner mints a capped amount to
+///         seed liquidity, an admin power: minted gETH sold into the pool takes the pool's USDC like any other.
+///         There is no public faucet; testers get gETH by buying it in the pool with Circle's testnet USDC.
 contract GemelToken is ERC20("Gemel ETH", "gETH"), Ownable {
-    /// @notice Amount handed out by one faucet call.
-    uint256 public constant FAUCET_AMOUNT = 0.01e18;
-    /// @notice Minimum seconds between faucet calls from the same address.
-    uint256 public constant FAUCET_COOLDOWN = 3600;
     /// @notice Lifetime ceiling on what the owner can mint.
     uint256 public constant OWNER_MINT_CAP = 1_000e18;
 
@@ -21,12 +18,8 @@ contract GemelToken is ERC20("Gemel ETH", "gETH"), Ownable {
     /// @notice Running total of owner-minted gETH; burns do not free up cap.
     uint256 public ownerMinted;
 
-    mapping(address account => uint256 timestamp) public lastFaucetAt;
-    mapping(address account => bool claimed) private _faucetUsed;
-
     error NotHook();
     error HookAlreadySet();
-    error FaucetCooldown(uint256 availableAt);
     error SeedCapExceeded();
     error ZeroAddress();
 
@@ -57,18 +50,7 @@ contract GemelToken is ERC20("Gemel ETH", "gETH"), Ownable {
         _burn(from, amt);
     }
 
-    /// @notice Claim 0.01 gETH, once per hour per address.
-    function faucet() external {
-        if (_faucetUsed[msg.sender]) {
-            uint256 availableAt = lastFaucetAt[msg.sender] + FAUCET_COOLDOWN;
-            if (block.timestamp < availableAt) revert FaucetCooldown(availableAt);
-        }
-        _faucetUsed[msg.sender] = true;
-        lastFaucetAt[msg.sender] = block.timestamp;
-        _mint(msg.sender, FAUCET_AMOUNT);
-    }
-
-    /// @notice Seed liquidity, capped at 1,000 gETH over the token's whole life.
+    /// @notice Seed liquidity, capped at 1,000 gETH over the token's whole life. Owner only (an admin power).
     function ownerMint(address to, uint256 amt) external onlyOwner {
         uint256 total = ownerMinted + amt;
         if (total > OWNER_MINT_CAP) revert SeedCapExceeded();
