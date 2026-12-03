@@ -31,7 +31,6 @@ import {
   PERMIT2,
   POOL_SWAP_TEST,
   REACTIVE_SYSTEM,
-  RPC_DEFAULTS,
   SwapRouteChain,
   SwapRouteResult,
   UNIVERSAL_ROUTER,
@@ -40,12 +39,12 @@ import {
   payableAbi,
   permit2Abi,
   poolSwapTestAbi,
-  rpcUrl,
   universalRouterAbi,
   type ChainKey,
   type SwapRoute,
 } from '@gemel/sdk';
 import { loadAccount } from '../keys.ts';
+import { endpointRecord, endpoints } from './endpoints.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const outPath = join(root, 'results', 'raw', 'swap-route.json');
@@ -68,8 +67,8 @@ interface PoolKeyJson { currency0: Address; currency1: Address; fee: number; tic
 interface ChainRecord { hook: Address; gEth: Address; usdc: Address; poolKey: PoolKeyJson }
 
 const CHAIN_FILE: Record<ChainKey, string> = { base: '84532.json', unichain: '1301.json' };
-const READ_RPC: Record<ChainKey, string> = { base: rpcUrl('BASE', RPC_DEFAULTS.base), unichain: rpcUrl('UNICHAIN', RPC_DEFAULTS.unichain) };
-const SEND_RPC: Record<ChainKey, string> = { base: RPC_DEFAULTS.baseSend, unichain: READ_RPC.unichain };
+const READ_RPC: Record<ChainKey, string> = { base: endpoints('base').read, unichain: endpoints('unichain').read };
+const SEND_RPC: Record<ChainKey, string> = { base: endpoints('base').send, unichain: endpoints('unichain').send };
 
 const poolKeyComponents = [
   { name: 'currency0', type: 'address' },
@@ -320,7 +319,7 @@ async function main() {
       amountIn: AMOUNT_IN.toString(),
       side: 'buy',
       plans: ['universal-router: V4_SWAP [SWAP_EXACT_IN_SINGLE, SETTLE_ALL]', 'universal-router: V4_SWAP [SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL]', 'pool-swap-test'],
-      rpc: { base: { read: READ_RPC.base, send: SEND_RPC.base }, unichain: { read: READ_RPC.unichain, send: SEND_RPC.unichain } },
+      rpc: { base: endpointRecord('base'), unichain: endpointRecord('unichain') },
     },
     chains: { base: done.base, unichain: done.unichain },
   });
