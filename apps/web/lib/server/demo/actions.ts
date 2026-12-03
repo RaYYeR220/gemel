@@ -347,10 +347,10 @@ export class InFlight {
 // ---------------------------------------------------------------- time
 
 /**
- * The longest a broadcast is waited for: two attempts of 4 s (`RPC_TIMEOUT_MS`, one retry) and the retry's backoff.
- * Past it the transaction is `unknown`.
+ * The longest a broadcast is waited for: its single attempt's 4 s (`RPC_TIMEOUT_MS`, no retry: see
+ * `BROADCAST_RPC_OPTS`) and a margin. Past it the transaction is `unknown`.
  */
-export const BROADCAST_CAP_MS = 8_500;
+export const BROADCAST_CAP_MS = 4_500;
 /** The longest a burst waits between signing and its last push: up to the next second + 50 ms, then 700 ms. */
 export const BURST_SCHEDULE_MS = 1000 + BURST_OFFSET_MS + BURST_BASE_LAG_MS;
 
@@ -358,13 +358,12 @@ export const BURST_SCHEDULE_MS = 1000 + BURST_OFFSET_MS + BURST_BASE_LAG_MS;
  * A click's wall time, worst case, from these constants (RECEIPT_BUDGET_MS = 18 s in the handler):
  * - every step before the broadcast (guard reads, quote, lock wait, pending read, fresh balances, signing) is raced
  *   against `deadline − MIN_SEND_MS` = 14 s (a burst's against 14 − 1.75 = 12.25 s, then its schedule ends by 14 s);
- * - the broadcast starts by 14 s and is cut at `BROADCAST_CAP_MS`: by 14 + 8.5 = 22.5 s;
- * - the count poll (`COUNT_CAP_MS`) and the receipt wait both stop at the deadline (18 s): nothing after 22.5 s;
- *   when the broadcast answers early instead, the count polls (≤ 2.5 s per chain, a burst polls both chains one after
- *   the other) and the receipts still stop at 18 s, or by 14 + 2 · 2.5 = 19 s for a burst's polls;
+ * - the broadcast starts by 14 s and is cut at `BROADCAST_CAP_MS`: by 14 + 4.5 = 18.5 s;
+ * - the count poll (`COUNT_CAP_MS`, 2.5 s) stops at the deadline (18 s; a burst's, polling both chains at once, at
+ *   18 − 1.75 = 16.25 s), and so does the receipt wait: nothing runs past 18.5 s;
  * - a refused drain: guard by 14 s, then the last move for at most 4 s: 18 s.
- * So a click answers within 22.5 s plus serialisation; the unit test `deadline_worstCaseUnder24s` drives each slow
- * path to its cap on a fake clock.
+ * So a click answers within 18.5 s plus serialisation; the unit test `deadline_worstCaseUnder24s` drives each slow
+ * path to its cap on fake timers.
  */
 
 export interface RunDeps {
@@ -426,9 +425,9 @@ type Broadcast =
   | { kind: 'refused'; error: unknown };
 
 /**
- * Hands one signed transaction to the send endpoint, waiting at most `BROADCAST_CAP_MS`. A hash back (or "already
- * known"): sent. A pre-pool validation error: refused. Anything else, no answer included: unknown, with its hash,
- * counted as in flight, and the cached balances dropped.
+ * Hands one signed transaction to the send endpoint, once, waiting at most `BROADCAST_CAP_MS`. A hash back (or
+ * "already known"): sent. A pre-pool validation error: refused. Anything else, no answer included: unknown, with its
+ * hash, counted as in flight, and the cached balances dropped.
  */
 async function broadcast(d: RunDeps, chain: ChainKey, raw: Hex, spend: Pick<Spend, 'side' | 'amountIn'>): Promise<Broadcast> {
   d.tally.attempts++;
@@ -453,10 +452,13 @@ async function broadcast(d: RunDeps, chain: ChainKey, raw: Hex, spend: Pick<Spen
   return { kind: 'unknown', hash: keccak256(raw), flight: d.inFlight.add(chain, spend.side, spend.amountIn) };
 }
 
-/** How many broadcasts from the first nonce on the endpoint should count: those before the first refusal. */
-const handedOf = (bs: readonly Broadcast[]) => {
-  const i = bs.findIndex((b) => b.kind === 'refused');
-  return i === -1 ? bs.length : i;
+/**
+ * How far from the first nonce the endpoint should count: one past the highest broadcast that was not refused. A
+ * refused one below it leaves a gap the count cannot pass, so the wait then ends at its cap.
+ */
+export const handedOf = (bs: readonly Pick<Broadcast, 'kind'>[]): number => {
+  for (let i = bs.length - 1; i >= 0; i--) if (bs[i].kind !== 'refused') return i + 1;
+  return 0;
 };
 
 type Landed = { kind: 'placed'; order: DemoOrderDTO } | { kind: 'pending'; tx: DemoTxDTO } | { kind: 'failed'; tx: DemoTxDTO };
@@ -558,8 +560,9 @@ const secondMark = (ms: number) => `:${new Date(ms).toISOString().slice(17, 23)}
  * Five buys on `buyChain` and five sells on the other chain, timed to seal in one Lasna block so the batch nets them
  * against each other: Unichain's five go at the next whole second + 50 ms, Base's 700 ms later. Each order's minimum
  * fill is quoted as if only its own side cleared, less 4%, so it fills whether or not the other side nets it. Both
- * chains' locks are held (Base, then Unichain, always in that order) until each send endpoint counts its five. Every
- * transaction it handed to an endpoint comes back: as an order, or as pending or failed with its hash.
+ * chains' locks are held (taken Base, then Unichain, always in that order) while both send endpoints are polled at
+ * once until each counts its five. Every transaction it handed to an endpoint comes back: as an order, or as pending
+ * or failed with its hash.
  */
 export async function runBurst(d: RunDeps, buyChain: ChainKey, spend: readonly Spend[]): Promise<DemoResultDTO> {
   const sellChain = otherChain(buyChain);
@@ -598,11 +601,16 @@ export async function runBurst(d: RunDeps, buyChain: ChainKey, spend: readonly S
           await sleepUntil(d, at.baseAtMs);
           const base = broadcastRun(d, params.base, rawBase);
           const value = { unichain: await uni, base: await base };
-          return { value, handed: handedOf(value.unichain) };
+          // Both locks are held here: both endpoints are polled at once, and neither lock polls again on its way out.
+          await Promise.all([
+            d.nonces.waitCounted('unichain', nu + handedOf(value.unichain), lockOpts.deadlineMs),
+            d.nonces.waitCounted('base', nb + handedOf(value.base), lockOpts.deadlineMs),
+          ]);
+          return { value, handed: 0 };
         },
         lockOpts,
       );
-      return { value: inner.value, handed: handedOf(inner.value.base) };
+      return { value: inner.value, handed: 0 };
     },
     lockOpts,
   );

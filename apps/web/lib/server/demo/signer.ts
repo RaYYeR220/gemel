@@ -1,18 +1,55 @@
 import 'server-only';
-import { http, type Transport } from 'viem';
+import { createPublicClient, http, type PublicClient, type Transport } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { createGemel, createWriter, readRpcUrl, sendRpcUrl, type ChainKey, type Gemel, type GemelWriter, type Hex } from '@gemel/sdk';
+import {
+  CHAINS,
+  ROUTER_TTL_SEC,
+  SWAP_GAS_LIMIT,
+  createGemel,
+  createWriter,
+  loadDeployment,
+  readRpcUrl,
+  sendRpcUrl,
+  swapCall,
+  validateSwap,
+  type ChainKey,
+  type Gemel,
+  type GemelWriter,
+  type Hex,
+  type ResolvedSwap,
+} from '@gemel/sdk';
 
 /** The env variable that holds the demo signer's key. Read here and nowhere else; never echoed. */
 const KEY_VAR = 'GEMEL_DEMO_KEY';
 
-/** Every request the demo signer makes gives up after 4 s and is tried once more. */
+/** Every request the demo signer makes gives up after 4 s; reads are tried once more. */
 export const RPC_TIMEOUT_MS = 4_000;
 const RPC_OPTS = { timeout: RPC_TIMEOUT_MS, retryCount: 1 } as const;
+/**
+ * The broadcast goes out exactly once, to exactly one endpoint: no transport retry, never through `fallback()`. A
+ * second attempt of a transaction that already reached the pool can come back "nonce too low" (it was mined in
+ * between), which reads as a refusal and would refund an order that was sent; another endpoint can answer for a
+ * different pool. One attempt keeps its answer, or its silence, true. (viem's `sendRawTransaction` never retries on its
+ own either; `broadcast_sentOnceToOneEndpoint` fails if a retry or a second endpoint is ever added.)
+ */
+export const BROADCAST_RPC_OPTS = { timeout: RPC_TIMEOUT_MS, retryCount: 0 } as const;
+
+/**
+ * The demo's fees, pinned per chain (wei): every demo transaction on a chain carries the same tip and fee cap. A
+ * transaction signed again at a nonce the pool already holds is then never a replacement (that needs a higher fee),
+ * only "replacement transaction underpriced", a refusal: an earlier click's order can never be overwritten. The caps
+ * sit far above the testnets' base fees (read 3 Dec 2026: Base Sepolia 0.005 gwei, Unichain Sepolia 0.0005 gwei, tip
+ * 0.001 gwei on both); a swap's 350k gas at the cap is at most 0.000035 ETH on Base, 0.0000175 ETH on Unichain.
+ */
+export const DEMO_FEES: Record<ChainKey, { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> = {
+  base: { maxFeePerGas: 100_000_000n, maxPriorityFeePerGas: 2_000_000n },
+  unichain: { maxFeePerGas: 50_000_000n, maxPriorityFeePerGas: 2_000_000n },
+};
 
 /**
  * What the demo needs from a Gemel client with a signer. `pendingNonce` reads the send endpoint (the sequencer-facing
- * `sepolia.base.org` / `sepolia.unichain.org`), which counts what it has pooled.
+ * `sepolia.base.org` / `sepolia.unichain.org`), which counts what it has pooled. `signSwap` signs locally at the pinned
+ * fees (no request); `broadcast` sends once (see `BROADCAST_RPC_OPTS`) and returns the hash or the endpoint's error.
  */
 export type DemoSigner = Pick<Gemel, 'quote' | 'status' | 'inventoryMoves'> &
   Pick<GemelWriter, 'signSwap' | 'broadcast' | 'placedBy' | 'pendingNonce' | 'holdings'> & { address: Hex };
@@ -71,13 +108,32 @@ export function getDemoSigner(): DemoSigner {
     lasna: read('lasna'),
   });
   const g = createGemel({ transports: { base: read('base'), unichain: read('unichain'), lasna: read('lasna') } });
+  const deployment = loadDeployment('main');
+  const once = (chain: ChainKey) =>
+    createPublicClient({ chain: CHAINS[chain], transport: http(sendRpcUrl(chain), BROADCAST_RPC_OPTS) }) as PublicClient;
+  const broadcaster = { base: once('base'), unichain: once('unichain') };
   signer = {
     address: account.address,
     quote: g.quote,
     status: g.status,
     inventoryMoves: g.inventoryMoves,
-    signSwap: writer.signSwap,
-    broadcast: writer.broadcast,
+    signSwap: async (p, nonce) => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      validateSwap(p, nowSec);
+      // The demo always decides the minimum fill itself; `swapCall` refuses a swap without one.
+      const call = swapCall(p as ResolvedSwap, { deployment, trader: account.address, routerDeadline: nowSec + ROUTER_TTL_SEC });
+      return account.signTransaction({
+        type: 'eip1559',
+        chainId: CHAINS[p.chain].id,
+        to: call.to,
+        data: call.data,
+        value: 0n,
+        nonce,
+        gas: SWAP_GAS_LIMIT,
+        ...DEMO_FEES[p.chain],
+      });
+    },
+    broadcast: (chain, raw) => broadcaster[chain].sendRawTransaction({ serializedTransaction: raw }),
     placedBy: writer.placedBy,
     pendingNonce: writer.pendingNonce,
     holdings: writer.holdings,
@@ -99,7 +155,7 @@ export class Busy extends Error {
  */
 const REFUSED =
   /insufficient funds|intrinsic gas too low|(max fee per gas|fee cap) (less than|below) (the )?block base fee|exceeds block gas limit|invalid sender|nonce too low|replacement transaction underpriced/i;
-const ALREADY_KNOWN = /already known|known transaction|already imported/i;
+const ALREADY_KNOWN = /\b(already known|known transaction|already imported)\b/i;
 
 /**
  * How a failed broadcast ended: `accepted` (the pool already holds it), `refused` (a pre-pool validation error from
@@ -156,7 +212,7 @@ export interface NonceKeeperOptions {
 /** What a run under the lock reports back: its own result, and how many nonces from `nonce` the endpoint should now count. */
 export interface Counted<T> {
   value: T;
-  /** Transactions handed to the endpoint from `nonce` on, without a refusal in between. */
+  /** One past the highest nonce (counted from `nonce`) whose broadcast was not refused: what the endpoint should count. */
   handed: number;
 }
 
@@ -186,15 +242,15 @@ export class NonceKeeper {
 
   /**
    * Under `chain`'s lock: reads the send endpoint's pending count `n`, runs `fn(n)` (which signs from `n` and
-   * broadcasts), then holds the lock until the endpoint counts `n + handed`. The lock wait and the count read end while
-   * `MIN_SEND_MS` of the click is left, or the click is told to retry (`Busy`) with nothing signed. `counted` says
-   * whether the endpoint's count reached `n + handed` before the lock was let go.
+   * broadcasts), then holds the lock until the endpoint counts `n + handed` (`waitCounted`). The lock wait and the
+   * count read end while `MIN_SEND_MS` of the click is left, or the click is told to retry (`Busy`) with nothing
+   * signed; a count that cannot be read does the same.
    */
   async withNonce<T>(
     chain: ChainKey,
     fn: (nonce: number) => Promise<Counted<T>>,
     opts: { deadlineMs?: number } = {},
-  ): Promise<{ value: T; nonce: number; counted: boolean }> {
+  ): Promise<{ value: T; nonce: number }> {
     const retry = Math.ceil(this.lockTimeoutMs / 1000);
     const sendBy = opts.deadlineMs === undefined ? Infinity : opts.deadlineMs - MIN_SEND_MS;
     const wait = Math.min(this.lockTimeoutMs, sendBy - this.now());
@@ -204,23 +260,29 @@ export class NonceKeeper {
     const release = await lock.acquire(wait);
     if (!release) throw new Busy(chain, retry);
     try {
-      const read = this.pending(chain);
-      read.catch(() => undefined);
+      // A count that cannot be read is no nonce: the click is told to retry, with nothing signed.
+      const read = this.pending(chain).then(
+        (n) => n,
+        () => undefined,
+      );
       const left = sendBy - this.now();
       const nonce = Number.isFinite(left)
         ? await Promise.race([read, this.timeout(Math.max(0, left)).then(() => undefined)])
         : await read;
       if (nonce === undefined || this.now() > sendBy) throw new Busy(chain, retry);
       const { value, handed } = await fn(nonce);
-      const counted = handed === 0 || (await this.untilCounted(chain, nonce + handed, opts.deadlineMs));
-      return { value, nonce, counted };
+      if (handed > 0) await this.waitCounted(chain, nonce + handed, opts.deadlineMs);
+      return { value, nonce };
     } finally {
       release();
     }
   }
 
-  /** Polls the send endpoint's pending count until it reaches `target`, for at most `COUNT_CAP_MS` and the deadline. */
-  private async untilCounted(chain: ChainKey, target: number, deadlineMs?: number): Promise<boolean> {
+  /**
+   * Polls the send endpoint's pending count until it reaches `target`, for at most `COUNT_CAP_MS` and the deadline;
+   * whether it got there. Call it only while holding `chain`'s lock (a burst polls both of its chains at once).
+   */
+  async waitCounted(chain: ChainKey, target: number, deadlineMs?: number): Promise<boolean> {
     const end = Math.min(this.now() + COUNT_CAP_MS, deadlineMs ?? Infinity);
     for (;;) {
       if (this.now() >= end) return false;

@@ -83,12 +83,28 @@ The demo keeps no nonce count of its own. Each chain has one lock, and a click d
    `sepolia.unichain.org`). That endpoint faces the sequencer and counts what it has pooled.
 2. Check the funds afresh.
 3. Sign `n` (a burst signs `n` to `n + 4`) and broadcast.
-4. Keep holding the lock until the endpoint's pending count reaches `n + 1` (a burst: `n + 5`). The count is polled every
-   150 ms for at most 2.5 s, and never past the click's end.
+4. Keep holding the lock until the endpoint's pending count reaches one past the highest nonce whose broadcast was not
+   refused: `n + 1` for a swap, `n + 5` for a burst. The count is polled every 150 ms for at most 2.5 s, and never past
+   the click's end. A burst polls both chains at once, holding both locks, until 1.75 s before the click's end.
+
+A count that cannot be read is no nonce: the click answers `503 busy` with `Retry-After`, nothing is signed, and its
+orders are given back.
 
 If the count does not move in that time, the lock is released anyway. The next click, on this instance or any other,
 reads the count again. So a transaction that was dropped has its nonce used again, and one that was pooled is skipped.
-No transaction is signed again within a click. The only repeat is the request-level one under Time limit per click.
+
+Every demo transaction on a chain carries the same pinned fees:
+
+| Chain | Tip | Fee cap |
+|---|---|---|
+| Base | 0.002 gwei | 0.1 gwei |
+| Unichain | 0.002 gwei | 0.05 gwei |
+
+The caps are far above the testnets' base fees (0.005 and 0.0005 gwei when they were set). Because the fees never
+change, a transaction signed again at a nonce the pool already holds can never replace the pooled one: a replacement
+must pay more. That happens when the count lags behind the pool. The endpoint then answers `replacement transaction
+underpriced`, a refusal. The pooled transaction stands, and the click is refunded.
+No transaction is signed again within a click, and no broadcast is repeated.
 
 A burst takes the Base lock and then the Unichain lock, always in that order.
 
@@ -98,8 +114,13 @@ A failed broadcast is sorted as follows:
   insufficient funds, intrinsic gas too low, a fee cap below the block's base fee, a gas limit above the block's, an
   invalid sender, `nonce too low` and `replacement transaction underpriced`.
 - **Accepted:** `already known`, because the pool holds the transaction.
-- **Unknown:** everything else, including a broadcast with no answer within 8.5 s. It counts as sent and is returned
+- **Unknown:** everything else, including a broadcast with no answer within 4.5 s. It counts as sent and is returned
   with its hash.
+
+The broadcast is sent exactly once, to exactly one endpoint: no request retry, and no second endpoint. A second attempt
+of a transaction that already reached the pool can come back `nonce too low` (if it was mined in between). That would
+read as a refusal and refund an order that was sent. A second endpoint can answer for a different pool. One attempt
+keeps the answer, or its absence, true.
 
 ## Time limit per click
 
@@ -109,9 +130,11 @@ Each click has 18 s from its arrival.
   quote, the wait for the signer lock (at most 8 s), the pending-count read, the fresh balance read and signing. A
   burst's steps end 1.75 s earlier still, for its timing. A click that misses this answers `503 busy` with
   `Retry-After`; it broadcast nothing, so its orders are given back.
-- **Requests.** Every request the demo signer makes to an endpoint gives up after 4 s and is tried once more.
-- **Broadcast.** A broadcast is waited for for at most 8.5 s.
-- **Receipts.** The pending-count poll and the receipt wait both stop at the click's end. An order whose receipt has
+- **Requests.** Every request the demo signer makes to an endpoint gives up after 4 s. Reads are tried once more; the
+  broadcast is not.
+- **Broadcast.** A broadcast is waited for for at most 4.5 s.
+- **Receipts.** The pending-count poll stops at the click's end (for a burst, 1.75 s before it), and the receipt wait
+  stops at the click's end. An order whose receipt has
   not come by then is returned as pending, with its transaction hash linked on the page.
 - **Endpoint outcomes.** A broadcast with no clear answer answers `502` with its hash. A transaction that confirmed
   without placing an order answers `502` with its hash. A broadcast the endpoint refused answers `502`, and nothing was
@@ -120,5 +143,5 @@ Each click has 18 s from its arrival.
 
 When a drain is refused, the last inventory move is waited for for at most 4 s. The answer then goes out without it.
 
-The longest a click can take is the 14 s by which every step before a broadcast must end, plus the 8.5 s broadcast cap:
-22.5 s, inside the route's 30 s.
+The longest a click can take is the 14 s by which every step before a broadcast must end, plus the 4.5 s broadcast cap:
+18.5 s, inside the route's 30 s.

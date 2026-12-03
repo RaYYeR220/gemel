@@ -20,6 +20,7 @@ import { readFixture } from '@/lib/server/gemel';
 import {
   BROADCAST_CAP_MS,
   BUY_IN,
+  handedOf,
   CONTROL_NOT_DEPLOYED,
   InFlight,
   SELL_IN,
@@ -31,7 +32,17 @@ import {
 import { evaluateGuard, type GuardInput, type MoveGate } from '@/lib/server/demo/guard';
 import { demoButtons, handleDemo, redact, type DemoDeps } from '@/lib/server/demo/handler';
 import { Limiter, clientIp, demoConfig, visitorKey } from '@/lib/server/demo/limits';
-import { Busy, COUNT_CAP_MS, COUNT_POLL_MS, NonceKeeper, broadcastFailure, demoConfigured, type DemoSigner } from '@/lib/server/demo/signer';
+import {
+  BROADCAST_RPC_OPTS,
+  Busy,
+  COUNT_CAP_MS,
+  COUNT_POLL_MS,
+  DEMO_FEES,
+  NonceKeeper,
+  broadcastFailure,
+  demoConfigured,
+  type DemoSigner,
+} from '@/lib/server/demo/signer';
 
 const E18 = 10n ** 18n;
 const status = (): GemelStatus => readFixture<GemelStatus>('status');
@@ -79,6 +90,8 @@ function fakeSigner(now: () => number, s: GemelStatus, holdings = HOLD, o: FakeO
   let dropNext = 0;
   const start: Record<ChainKey, number> = { base: 19, unichain: 14 };
   const reads: Record<ChainKey, number> = { base: 0, unichain: 0 };
+  /** Every pending-count read, in order. */
+  const readLog: ChainKey[] = [];
   const pooled: { chain: ChainKey; nonce: number; visibleAt: number }[] = [];
   const lag = o.lag ?? 1;
   const receipt = o.receipt ?? (() => 'placed');
@@ -132,6 +145,7 @@ function fakeSigner(now: () => number, s: GemelStatus, holdings = HOLD, o: FakeO
     pendingNonce: async (chain) => {
       await new Promise((r) => setTimeout(r, 1));
       reads[chain]++;
+      readLog.push(chain);
       const visible = new Set(pooled.filter((x) => x.chain === chain && x.visibleAt <= reads[chain]).map((x) => x.nonce));
       let n = start[chain];
       while (visible.has(n)) n++;
@@ -147,6 +161,7 @@ function fakeSigner(now: () => number, s: GemelStatus, holdings = HOLD, o: FakeO
     broadcasts,
     refusals,
     reads,
+    readLog,
     /** The next `k` broadcasts are taken but dropped: never counted, never mined. */
     drop: (k = 1) => {
       dropNext += k;
@@ -471,7 +486,7 @@ describe('nonces', () => {
       target = n + 5;
       return { value: 'sent', handed: 5 };
     });
-    expect(r).toEqual({ value: 'sent', nonce: 40, counted: true });
+    expect(r).toEqual({ value: 'sent', nonce: 40 });
     expect(t).toBe(2 * COUNT_POLL_MS);
     // Never counted: the lock is held for the 2.5 s cap, then let go, and the next click reads the count afresh.
     let t2 = 0;
@@ -482,11 +497,42 @@ describe('nonces', () => {
       },
       timeout: (ms) => new Promise((res) => setTimeout(res, Math.min(ms, 20))),
     });
-    const held = await stuck.withNonce('base', async () => ({ value: 'sent', handed: 5 }));
-    expect(held.counted).toBe(false);
+    await stuck.withNonce('base', async () => ({ value: 'sent', handed: 5 }));
     expect(t2).toBeGreaterThanOrEqual(COUNT_CAP_MS - COUNT_POLL_MS);
     expect(t2).toBeLessThanOrEqual(COUNT_CAP_MS);
     expect((await stuck.withNonce('base', async (n) => ({ value: n, handed: 0 }))).value).toBe(40);
+  });
+
+  it('nonce_waitsForHighestNotRefused', () => {
+    expect(handedOf([{ kind: 'sent' }, { kind: 'sent' }])).toBe(2);
+    // A refusal in the middle: the endpoint must still count up to the last one sent (it cannot, past the gap).
+    expect(handedOf([{ kind: 'sent' }, { kind: 'refused' }, { kind: 'unknown' }])).toBe(3);
+    expect(handedOf([{ kind: 'sent' }, { kind: 'refused' }, { kind: 'refused' }])).toBe(1);
+    expect(handedOf([{ kind: 'refused' }])).toBe(0);
+  });
+
+  it('nonce_unreadCountIsBusyAndRefunded', async () => {
+    const { d, fake } = deps();
+    fake.signer.pendingNonce = async () => {
+      throw new Error('HTTP request failed. 502 Bad Gateway');
+    };
+    const res = await handleDemo('swap-base', '1.1.1.1', d);
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe('busy');
+    expect(fake.signed).toHaveLength(0);
+    expect(d.limiter.ordersToday(d.now())).toBe(0);
+  });
+
+  it('burst_pollsBothChainsAtOnce', async () => {
+    // Nothing is ever counted, so both endpoints are polled to the cap: their reads interleave, not one after the other.
+    const { d, fake } = deps();
+    fake.drop(10);
+    expect((await handleDemo('burst', '1.1.1.1', d)).status).toBe(200);
+    const polls = fake.readLog.slice(2);
+    const lastUni = polls.lastIndexOf('unichain');
+    const firstBase = polls.indexOf('base');
+    expect(firstBase).toBeGreaterThanOrEqual(0);
+    expect(firstBase).toBeLessThan(lastUni);
   });
 
   it('withNonce_busyWhenHeld', async () => {
@@ -968,6 +1014,67 @@ describe('demo handler', () => {
     expect(logs.length).toBeGreaterThan(0);
     expect(logs.join('\n').includes(secret)).toBe(false);
     expect(redact(new Error(`x ${secret}`))).toBe('Error: x 0x9999…');
+  });
+});
+
+describe('demo signer edges', () => {
+  // A well-known public test key (the first local dev-chain account): never a funded key.
+  const TEST_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+  let calls: { url: string; method: string }[] = [];
+  let answer: () => Response = () => new Response('upstream error', { status: 503 });
+
+  beforeEach(() => {
+    calls = [];
+    vi.resetModules();
+    vi.stubEnv('GEMEL_DEMO_KEY', TEST_KEY);
+    vi.stubEnv('GEMEL_FIXTURES', '');
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      calls.push({ url: String(url), method: body.method ?? '' });
+      return answer();
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  const fresh = async () => (await import('@/lib/server/demo/signer')).getDemoSigner();
+
+  it('broadcast_sentOnceToOneEndpoint', async () => {
+    // This fails if the broadcast transport ever retries, or is routed through fallback() to a second endpoint.
+    expect(BROADCAST_RPC_OPTS.retryCount).toBe(0);
+    const { sendRpcUrl } = await import('@gemel/sdk');
+    for (const make of [
+      () => new Response('upstream error', { status: 503 }),
+      () => Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'internal error' } }),
+    ]) {
+      answer = make;
+      calls = [];
+      const signer = await fresh();
+      await expect(signer.broadcast('base', '0xdeadbeef')).rejects.toBeTruthy();
+      const sends = calls.filter((c) => c.method === 'eth_sendRawTransaction');
+      expect(sends).toHaveLength(1);
+      expect(new URL(sends[0].url).href).toBe(new URL(sendRpcUrl('base')).href);
+      vi.resetModules();
+    }
+  });
+
+  it('signer_pinnedFeesSignLocally', async () => {
+    const { parseTransaction } = await import('viem');
+    const signer = await fresh();
+    const p = { chain: 'unichain' as const, side: 'sell' as const, amountIn: SELL_IN, minOut: 1n, deadline: 0 };
+    const a = parseTransaction(await signer.signSwap(p, 7));
+    await new Promise((r) => setTimeout(r, 1_100));
+    const b = parseTransaction(await signer.signSwap(p, 7));
+    // Signed without a single request, at the pinned fees: a second signature of nonce 7 can never outbid the first.
+    expect(calls).toHaveLength(0);
+    for (const tx of [a, b]) {
+      expect(tx).toMatchObject({ nonce: 7, chainId: 1301, ...DEMO_FEES.unichain });
+    }
+    expect(DEMO_FEES.base.maxFeePerGas).toBeGreaterThan(5_000_000n * 10n);
+    expect(DEMO_FEES.unichain.maxFeePerGas).toBeGreaterThan(500_000n * 10n);
   });
 });
 

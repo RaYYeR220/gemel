@@ -100,7 +100,7 @@ export interface Holdings {
 }
 
 /** Send endpoints answer a resend of a transaction they hold with one of these; it is not a failure. */
-const ALREADY_KNOWN = /already known|known transaction|already imported/i;
+const ALREADY_KNOWN = /\b(already known|known transaction|already imported)\b/i;
 
 const POLL_MS: Record<ChainKey, number> = { base: 200, unichain: 500 };
 const RECEIPT_TIMEOUT_MS = 120_000;
