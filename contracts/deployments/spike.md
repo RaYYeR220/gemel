@@ -189,3 +189,78 @@ none went Stuck. Push → receipt: Base 389 / 913 ms, Unichain 925 / 1,463 ms.
 | Clearing contract funding | 10 lREACT, of which 0.817 used: 0.222 seeding, 0.594 seven orders in six batches |
 | Callback proxy deposits | 0.002 ETH per hook; 0.0000038 (Base) and 0.0000012 (Unichain) used |
 | CCTP fees | none: no USDC moved |
+
+## Final deployment (v2, 2026-12-03)
+
+Commit `0762492`, which refuses unpayable recipients and LPs, removes the public gETH faucet and bounds LP exits. Run
+with `node script/deploy.mjs all` and the same parameters as before (10 lREACT, 0.002 ETH per hook, 10 USDC plus
+0.006340258 gETH per chain at ETH/USD 1,577.22). `lasna.json`, `84532.json` and `1301.json` now hold these addresses.
+Every transaction is in `txs-final.json` (27 from the deploy plus 4 gETH mints of 0.05 to the two test accounts;
+all successful). The first final deployment's transactions are in `txs-final-v1.json`.
+
+| contract | address |
+|---|---|
+| GemelClearing (Lasna 5318007) | [0xe0009D871A554a3B170250BD05209E4dA2aB1089](https://lasna.reactscan.net/address/0xe0009D871A554a3B170250BD05209E4dA2aB1089) |
+| ClearingEngine | [0xdddC63D0dAe349F99d95d123085b279142d32a9A](https://lasna.reactscan.net/address/0xdddC63D0dAe349F99d95d123085b279142d32a9A) |
+| Operations library | [0x9606f89E3D2147Ea26114856A629105bd38D233f](https://lasna.reactscan.net/address/0x9606f89E3D2147Ea26114856A629105bd38D233f) |
+| LpOps library | [0x25234FAc9f0057c21E963eab77E05e33aa589E81](https://lasna.reactscan.net/address/0x25234FAc9f0057c21E963eab77E05e33aa589E81) |
+| GemelHook, Base Sepolia | [0xf99E6D4348E0029550Ad48De4A625A33cAf06888](https://sepolia.basescan.org/address/0xf99E6D4348E0029550Ad48De4A625A33cAf06888) |
+| gETH, Base Sepolia | [0xD31d8a6775359359B06d1E17cA3a603F671Ae11F](https://sepolia.basescan.org/address/0xD31d8a6775359359B06d1E17cA3a603F671Ae11F) |
+| GemelHook, Unichain Sepolia | [0xB2679f9C9E63043024e69B3CE914ba0CDf772888](https://sepolia.uniscan.xyz/address/0xB2679f9C9E63043024e69B3CE914ba0CDf772888) |
+| gETH, Unichain Sepolia | [0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b](https://sepolia.uniscan.xyz/address/0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b) |
+
+Before it, the LP withdrew every share from the first final deployment, the same way as the preview exit:
+`requestWithdraw` on Unichain [0x8d879dad](https://sepolia.uniscan.xyz/tx/0x8d879dad56e86a03e9bd9480b98f04faf3c7f7dfce6b543117cc86e5600ea74f),
+valued in [Lasna 9839350](https://lasna.reactscan.net/tx/0x919f91d6a4add1327d1b8698e4cd31833cc9f4d514ac9800a0d715c91db0eaff).
+Unichain paid 9.551966 USDC + 0.006578247 gETH ([0xa382fadc](https://sepolia.uniscan.xyz/tx/0xa382fadcfc1c65f0b3d9205e7e00757b9f0e69f39e39cad23f1a25cbca33ea5e), 4.0 s)
+and Base the rest, 10.748042 USDC + 0.005862843 gETH ([0xbe25a169](https://sepolia.basescan.org/tx/0xbe25a1699c0def57f871f6c53a9cbc7d73d05d552b1ba8ada173a13199976dd1), 2.2 s).
+
+Seeding matured in Lasna blocks 9839576 and 9839602 with no inventory move and no refund; custody stayed half on each
+chain.
+
+### Order loops
+
+| loop | origin tx (block) | Lasna `OrderSeen` | Lasna `BatchCleared` | settle tx (block) | origin → settle |
+|---|---|---|---|---|---|
+| Base buy 0.5 USDC | [0xc56f53e7](https://sepolia.basescan.org/tx/0xc56f53e7699b5db0ca1c8e30b149ae509db89b1d9eecb44d03460879a21d2cc4) (66817939) | [9839807](https://lasna.reactscan.net/tx/0x1f320c67c8e667cec3f17101ddbf10dc585b7d197c3754a4cc44e8e86dd7c47f) | [9839808](https://lasna.reactscan.net/tx/0x35127da024c6a623f3d915bd1c6eedfa506bfe904b41fb4650e5f98e813d4c35) | [0x4fdd245c](https://sepolia.basescan.org/tx/0x4fdd245c1d3de2e063f575cb51dd377f4d11da829fe7469232c9ba2d11107007) (66817949) | 2.0 s |
+| Unichain buy 0.5 USDC | [0xccbea7a0](https://sepolia.uniscan.xyz/tx/0xccbea7a0be541f0fe4de6b14e190563b7f724452541b13bd25c21da81a6b810c) (69433044) | [9839822](https://lasna.reactscan.net/tx/0x5cb6adea1e95f5e423c7d223d8383418679c4c2274bf3b78f451cc3944daaab1) | [9839823](https://lasna.reactscan.net/tx/0x6e2ec630398f40875bfab217f976e06a023dd24e376236a682604a5a9478eaf8) | [0x7be7b2f7](https://sepolia.uniscan.xyz/tx/0x7be7b2f717f0424d1b75c3a1ac22958c1ddc3861945e74b149d51b4ca610d5d5) (69433047) | 3.0 s |
+| pair: Unichain sell 0.0003 gETH | [0x575a8c6c](https://sepolia.uniscan.xyz/tx/0x575a8c6c0c7421a92342b3c4e5f5870516209f00a3086b78e1307f28b1759cb6) (69433067) | [9839843](https://lasna.reactscan.net/tx/0xd07966237c22416280e14dfe63ae6f172f4eca21eb1784c30430a63bbcfc57bc) | [9839844](https://lasna.reactscan.net/tx/0xd7b15381b061522f262e83a5e63acff3a3af1dddee9e9bd5e032bf89db90e726) | [0x1ee2813d](https://sepolia.uniscan.xyz/tx/0x1ee2813d2bf1263063a07a498a608de5b1278bbbd438f0af3cdb6e99fb0732c6) (69433071) | 4.0 s |
+| pair: Base buy 0.3 USDC | [0xf0895a7b](https://sepolia.basescan.org/tx/0xf0895a7b78e944b7c0b1bfc101ec4bf39e44b6a5d375db59ed127ccad8056203) (66818132) | [9839843](https://lasna.reactscan.net/tx/0x25c696cb7bad9b6cb2d1d3ade5c458598b3d6918779a5c0d7293b8e9284b79b1) | [9839844](https://lasna.reactscan.net/tx/0xd7b15381b061522f262e83a5e63acff3a3af1dddee9e9bd5e032bf89db90e726) | [0xd27ca1d0](https://sepolia.basescan.org/tx/0xd27ca1d00a8ce60d75745e73952a5b267226914f1a6980d6e1d68e6f8602350d) (66818146) | 2.8 s |
+
+The pair was seen in one Lasna block and cleared in one batch (2 filled, crossed internally).
+
+### The fullest clearing
+
+A clearing takes at most 10 queued orders plus the resting ones (at most 4). Four limit sells were placed first,
+2 on each chain (0.00015 and 0.00012 gETH from two test accounts), with limits 0.5% above the mid price so their own
+batches left them resting. Then ten 0.15–0.2 USDC market buys from the two accounts went into one Base block
+(66820900). The next clearing, batch 18 at Lasna block 9840355
+([0x8de33e62](https://lasna.reactscan.net/tx/0x8de33e629ed8f323fc896cab1dd3911a5d0510a169310989b51d0dfcd7fbc6b6)),
+took all 14 and filled every one at 2,074.64 USDC per gETH. The buys and the resting sells crossed, and the curve took
+the residual (+0.68 USDC, −0.000328 gETH).
+
+| | gas used | limit |
+|---|---|---|
+| the clearing reaction | **621,409** | 900,000 |
+| Base settle, 12 items ([0x1c95db64](https://sepolia.basescan.org/tx/0x1c95db6476225ed036d1362362209ef3969cc77c405836cc632a9c361748b39a)) | 531,339 | 1,620,000 |
+| Unichain settle, 2 items ([0xe55d77a8](https://sepolia.uniscan.xyz/tx/0xe55d77a8186de416979861452c5a03eff63d3c95dd7b06121a35844e56ecbbb8)) | 201,091 | 520,000 |
+
+Both settles landed 2.8–3.2 s after the burst's origin block. Two earlier tries spread the ten buys over both chains
+(5 + 5). Each time the Unichain block holding its five buys sealed one Lasna block apart from the Base one, so each try
+cleared as two batches of 7, all filled, at 448,467–500,092 gas per clearing.
+
+### Refused recipient
+
+An `eth_call` of a Base swap whose recipient is the USDC token reverts in the hook with `UnpayableRecipient()`,
+wrapped by the PoolManager:
+`WrappedError(0xf99E6D…6888, 0x575e24b4 beforeSwap, 0x60763387 UnpayableRecipient(), 0xa9e35b2f HookCallFailed)`.
+The same call with the trader as recipient gets past the hook. No transaction was sent.
+
+### Cost
+
+| | spent |
+|---|---|
+| Lasna deploy and configure | 1.686 lREACT |
+| Clearing contract funding | 10 lREACT, of which 2.174 used: 0.222 seeding, 1.952 for 46 orders in 18 batches |
+| Callback proxy deposits | 0.002 ETH per hook; 0.0000136 (Base) and 0.0000028 (Unichain) used |
+| CCTP fees | none: no USDC moved |
