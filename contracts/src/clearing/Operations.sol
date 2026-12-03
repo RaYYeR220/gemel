@@ -93,7 +93,11 @@ library Operations {
         uint32 exitHead;
         uint32 exitTail;
         // One slot.
-        uint64 lpHead;
+        /// @dev Positions in `sentQueue`: the oldest sent payout not yet known paid or Stuck, and the next free.
+        uint32 sentHead;
+        uint32 sentTail;
+        /// @dev The payout class `_payLp` looks at first: the one after the class it served last.
+        uint8 payNext;
         uint16 bridgeFeeBps;
         uint32 bridgeFeeFlat;
         /// @dev The `maxFee` offered with the USDC move in progress, fixed and set aside from the reserve when it
@@ -116,6 +120,15 @@ library Operations {
         address[2] usdc;
         /// @dev Withdraw requests waiting to be valued, in arrival order, by position.
         mapping(uint32 pos => Exit) exits;
+        /// @dev Queued payouts by class `chain * 4 + legs` (legs: bit 0 gETH, bit 1 USDC), one queue per class: its
+        ///      head at `payEnds[2 * class]`, its tail at `payEnds[2 * class + 1]`; a chain's four classes share a
+        ///      slot. Every payout of a class is covered or none is, so none waits behind one that cannot be paid.
+        uint32[16] payEnds;
+        /// @dev Position `p` of class `k` at `payQueue[k << 32 | p / 4][p % 4]`, four payout ids per slot.
+        mapping(uint256 word => uint64[4]) payQueue;
+        /// @dev Payouts in the order their `payLp` was first sent, for the resend scan: position `p` at
+        ///      `sentQueue[p / 4][p % 4]`.
+        mapping(uint256 word => uint64[4]) sentQueue;
     }
 
     uint8 internal constant DEPOSIT_PENDING = 1;
@@ -163,7 +176,7 @@ library Operations {
     uint256 internal constant MAX_RESENDS_PER_TICK = 4;
     /// @notice Settlements one tick looks at for a resend, from the oldest still waiting.
     uint256 internal constant SETTLE_SCAN = 8;
-    /// @notice LP payouts one tick looks at, from the oldest still open.
+    /// @notice Sent LP payouts one tick looks at for a resend, from the oldest still waiting.
     uint256 internal constant LP_SCAN = 4;
     /// @notice Reactive blocks before an aborted move is planned again.
     uint256 internal constant MOVE_RETRY_BLOCKS = 10;
@@ -188,7 +201,6 @@ library Operations {
         s.exitTail = 1;
         s.nextLpOp = 1;
         s.nextMoveId = 1;
-        s.lpHead = 1;
         s.bridgeFeeBps = 2;
         s.bridgeFeeFlat = 70_000;
     }
@@ -206,21 +218,17 @@ library Operations {
         return s.depositHead != s.depositTail || s.wake != 0;
     }
 
-    /// @notice Whether a tick can move a queued LP payout on: its chain owes nothing of what it pays, or a move
-    ///         that would repay what its chain owes can be planned (if only after a failed move's pause). A payout
-    ///         waiting on a move already under way needs no tick: the landing arrives in a reaction of its own.
+    /// @notice Whether a tick can move a queued LP payout on: a class of them is covered (its chain owes nothing
+    ///         of what they pay), or a move that would repay what such a chain owes can be planned (if only after a
+    ///         failed move's pause). Payouts waiting on a move already under way need no tick: the landing arrives
+    ///         in a reaction of its own. Exact, at a bounded cost: it looks at the eight classes, not the payouts.
     function payoutsCanMove(Data storage s, Ledger.Data storage l) external view returns (bool) {
-        uint64 id = s.lpHead;
-        uint64 end = s.nextLpOp;
-        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
-            LpOp storage op = s.lpOps[id];
-            ++id;
-            if (op.state != LP_QUEUED) continue;
-            if (_covered(l, op)) return true;
-            uint8 chain = op.chain;
-            uint128[2] storage owed = l.deficit[chain];
-            if (op.baseAmount != 0 && owed[Ledger.BASE] != 0 && _canStart(s, l, Ledger.BASE, chain)) return true;
-            if (op.quoteAmount != 0 && owed[Ledger.QUOTE] != 0 && _canStart(s, l, Ledger.QUOTE, chain)) return true;
+        for (uint256 k; k < 8; ++k) {
+            if (s.payEnds[2 * k] == s.payEnds[2 * k + 1]) continue;
+            (uint256 chain, bool base, bool quote) = _owing(l, k);
+            if (!base && !quote) return true;
+            if (base && _canStart(s, l, Ledger.BASE, chain)) return true;
+            if (quote && _canStart(s, l, Ledger.QUOTE, chain)) return true;
         }
         return false;
     }
@@ -285,7 +293,7 @@ library Operations {
     function onLpPaid(Data storage s, Outbox.Data storage o, uint8 chain, uint64 opId) external {
         if (!_ack(o, Outbox.PAY_LP, opId, chain)) return;
         s.lpOps[opId].state = LP_PAID;
-        _advanceLpHead(s);
+        _advanceSent(s);
     }
 
     // ---------------------------------------------------------------- inventory events
@@ -588,13 +596,16 @@ library Operations {
         // More settlements than the scan reached: look again on the next tick.
         if (id < end) sc.next = block.number + 1;
 
-        _advanceLpHead(s);
-        id = s.lpHead;
-        end = s.nextLpOp;
-        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
+        // Sent payouts, oldest first: a queued payout that cannot be paid yet is never in the way.
+        _advanceSent(s);
+        uint32 pos = s.sentHead;
+        uint32 last = s.sentTail;
+        for (uint256 k = 0; k < LP_SCAN && pos < last; ++k) {
+            id = s.sentQueue[pos >> 2][pos & 3];
             if (s.lpOps[id].state == LP_SENT) _visitId(s, o, b, lanes, sc, Outbox.PAY_LP, id);
-            ++id;
+            ++pos;
         }
+        if (pos < last) sc.next = block.number + 1;
 
         Move storage m = s.moves[Ledger.BASE];
         if (m.phase == MOVE_SENT) _visitId(s, o, b, lanes, sc, Outbox.TELEPORT_OUT, m.id);
@@ -778,8 +789,7 @@ library Operations {
         } else if (d.lp == owner) {
             _repay(l, d.chain, d.baseAmount, d.quoteAmount);
         } else {
-            uint64 id = _owe(s, d.lp, d.chain, d.baseAmount, d.quoteAmount);
-            _sendPayout(s, o, lanes, s.lpOps[id], id);
+            _sendPayout(s, o, lanes, _record(s, d.lp, d.chain, d.baseAmount, d.quoteAmount));
         }
         return true;
     }
@@ -927,53 +937,60 @@ library Operations {
         l.debit(other, asset, there);
     }
 
-    /// @dev Sends the oldest LP payout its chain can cover: one owing nothing of either asset it pays.
+    /// @dev Sends the oldest payout of the first class its chain can cover (owing nothing of what it pays), looking
+    ///      first at the class after the one served last, so classes take turns.
+    // casting to 'uint8' is safe because a class is below 8
+    // forge-lint: disable-next-item(unsafe-typecast)
     function _payLp(Data storage s, Ledger.Data storage l, Outbox.Data storage o, ClearingState.Lane[2] storage lanes)
         private
         returns (bool)
     {
         if (s.lpQueued == 0) return false;
-        _advanceLpHead(s);
-        uint64 id = s.lpHead;
-        uint64 end = s.nextLpOp;
-        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
-            LpOp storage op = s.lpOps[id];
-            if (op.state == LP_QUEUED && _covered(l, op)) {
-                _sendPayout(s, o, lanes, op, id);
-                return true;
-            }
-            ++id;
+        uint256 start = s.payNext;
+        for (uint256 i; i < 8; ++i) {
+            uint256 k = (start + i) & 7;
+            uint32 head = s.payEnds[2 * k];
+            if (head == s.payEnds[2 * k + 1]) continue;
+            (, bool base, bool quote) = _owing(l, k);
+            if (base || quote) continue;
+            s.payEnds[2 * k] = head + 1;
+            s.payNext = uint8((k + 1) & 7);
+            --s.lpQueued;
+            _sendPayout(s, o, lanes, s.payQueue[(k << 32) | (head >> 2)][head & 3]);
+            return true;
         }
         return false;
     }
 
-    /// @dev Moves the LP head past payouts already paid or given up, a bounded number at a time.
-    function _advanceLpHead(Data storage s) private {
-        uint64 head = s.lpHead;
-        uint64 end = s.nextLpOp;
-        uint64 id = head;
-        for (uint256 k = 0; k < LP_SCAN && id < end; ++k) {
-            uint8 state = s.lpOps[id].state;
-            if (state != LP_PAID && state != LP_STUCK) break;
-            ++id;
+    /// @dev For payout class `k`: its chain, and whether that chain owes gETH or USDC the class pays.
+    function _owing(Ledger.Data storage l, uint256 k) private view returns (uint256 chain, bool base, bool quote) {
+        chain = k >> 2;
+        uint128[2] storage owed = l.deficit[chain];
+        base = k & 1 != 0 && owed[Ledger.BASE] != 0;
+        quote = k & 2 != 0 && owed[Ledger.QUOTE] != 0;
+    }
+
+    /// @dev Moves the sent-payout head past payouts already paid or given up, a bounded number at a time.
+    function _advanceSent(Data storage s) private {
+        uint32 head = s.sentHead;
+        uint32 last = s.sentTail;
+        uint32 pos = head;
+        for (uint256 k = 0; k < LP_SCAN && pos < last; ++k) {
+            if (s.lpOps[s.sentQueue[pos >> 2][pos & 3]].state == LP_SENT) break;
+            ++pos;
         }
-        if (id != head) s.lpHead = id;
+        if (pos != head) s.sentHead = pos;
     }
 
-    function _covered(Ledger.Data storage l, LpOp storage op) private view returns (bool) {
-        uint128[2] storage owed = l.deficit[op.chain];
-        return (op.baseAmount == 0 || owed[Ledger.BASE] == 0) && (op.quoteAmount == 0 || owed[Ledger.QUOTE] == 0);
-    }
-
-    function _sendPayout(
-        Data storage s,
-        Outbox.Data storage o,
-        ClearingState.Lane[2] storage lanes,
-        LpOp storage op,
-        uint64 id
-    ) private {
+    /// @dev Sends payout `id` and puts it in line for the resend scan.
+    function _sendPayout(Data storage s, Outbox.Data storage o, ClearingState.Lane[2] storage lanes, uint64 id)
+        private
+    {
+        LpOp storage op = s.lpOps[id];
         op.state = LP_SENT;
-        --s.lpQueued;
+        uint32 pos = s.sentTail;
+        s.sentQueue[pos >> 2][pos & 3] = id;
+        s.sentTail = pos + 1;
         uint8 chain = op.chain;
         _request(
             lanes,
@@ -1121,13 +1138,26 @@ library Operations {
 
     // ---------------------------------------------------------------- helpers
 
+    /// @dev Records a payout owed to `lp` on `chain` and queues it in its class until that chain can cover it.
     function _owe(Data storage s, address lp, uint8 chain, uint128 baseAmount, uint128 quoteAmount)
+        private
+        returns (uint64 opId)
+    {
+        opId = _record(s, lp, chain, baseAmount, quoteAmount);
+        uint256 k = uint256(chain) * 4 + (baseAmount != 0 ? 1 : 0) + (quoteAmount != 0 ? 2 : 0);
+        uint32 tail = s.payEnds[2 * k + 1];
+        s.payQueue[(k << 32) | (tail >> 2)][tail & 3] = opId;
+        s.payEnds[2 * k + 1] = tail + 1;
+        ++s.lpQueued;
+    }
+
+    /// @dev Records a payout owed to `lp` on `chain`.
+    function _record(Data storage s, address lp, uint8 chain, uint128 baseAmount, uint128 quoteAmount)
         private
         returns (uint64 opId)
     {
         opId = s.nextLpOp++;
         s.lpOps[opId] = LpOp(lp, chain, LP_QUEUED, baseAmount, quoteAmount);
-        ++s.lpQueued;
         emit IGemelClearing.LpPayoutQueued(opId, lp, chain, baseAmount, quoteAmount);
     }
 

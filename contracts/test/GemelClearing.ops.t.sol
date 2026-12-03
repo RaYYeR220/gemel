@@ -593,14 +593,15 @@ contract GemelClearingOpsTest is GemelFixture {
         _withdraw(1, 1, lp1, shares, 0, 0);
         _assertBooksBalance();
 
+        // One a tick; a class of USDC-only payouts on Base comes before one of gETH-only payouts on Unichain.
         _tick();
         Call[] memory c = _calls();
         assertEq(c.length, 1);
-        _assertPayLp(c[0], 1, 1, lp1, outB, 0);
+        _assertPayLp(c[0], 0, 2, lp1, 0, outQ);
         _tick();
         c = _calls();
         assertEq(c.length, 1);
-        _assertPayLp(c[0], 0, 2, lp1, 0, outQ);
+        _assertPayLp(c[0], 1, 1, lp1, outB, 0);
     }
 
     // ---------------------------------------------------------------- inventory
@@ -1758,29 +1759,23 @@ contract GemelClearingOpsTest is GemelFixture {
         _assertBooksBalance();
     }
 
-    /// @dev Payouts acknowledged at the front of the line let the next one through: a payout beyond the ones a
-    ///      tick looks at still keeps Cron1 on once those are paid.
+    /// @dev Payouts go out one a tick, in order within their class, however many earlier ones still wait for their
+    ///      answers; Cron1 stops once all are paid.
     function test_paidPayouts_letTheNextOneThrough() public {
         _seedLp(1);
         uint128 slice = uint128(rc.sharesOf(lp1) / 20);
         for (uint64 id = 1; id <= 5; ++id) {
             _withdraw(0, id, lp1, slice, 0, 0);
         }
-        // One payout a tick; the fifth is beyond the four a tick looks at while those wait for their answers.
         _ticks(5);
         Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
-        assertEq(c.length, 4);
-        assertEq(rc.lpPayoutOf(5).state, Operations.LP_QUEUED);
-        for (uint64 id = 1; id <= 4; ++id) {
+        assertEq(c.length, 5);
+        for (uint64 id = 1; id <= 5; ++id) {
+            _assertPayLp(c[id - 1], 0, id, lp1, rc.lpPayoutOf(id).baseAmount, rc.lpPayoutOf(id).quoteAmount);
+            assertTrue(rc.cronActive());
             _lpPaid(0, id);
         }
         assertEq(rc.outboxLive(), 0);
-        assertTrue(rc.cronActive());
-        _tick();
-        c = _calls();
-        assertEq(c.length, 1);
-        _assertPayLp(c[0], 0, 5, lp1, rc.lpPayoutOf(5).baseAmount, rc.lpPayoutOf(5).quoteAmount);
-        _lpPaid(0, 5);
         assertFalse(rc.cronActive());
         _assertBooksBalance();
     }
@@ -1903,6 +1898,53 @@ contract GemelClearingOpsTest is GemelFixture {
         c = _calls();
         assertEq(c.length, 1);
         _assertTeleport(c[0], IGemelHook.teleportOut.selector, 1, 2, 41e18);
+        _assertBooksBalance();
+    }
+
+    /// @dev R38: a payout that cannot be paid yet holds back none behind it. Base owes gETH and nothing can bring
+    ///      it (Unichain holds its gETH against its own shortfall), so a gETH refund on Base waits; six USDC refunds
+    ///      on Unichain queued after it are all sent, one a tick. One `payLp` is lost: it is sent again after its
+    ///      timeout. Once those are paid, only the waiting payout is left, and Cron1 rests.
+    function test_payoutsBehindAWaitingOne_allPaid_lostOneResent() public {
+        _seedLp(1);
+        (, uint256 rq) = rc.reserves();
+        rc.seedPool(9e18, uint128(rq), 0, SEED_Q, 2 * SEED_B, SEED_Q);
+        rc.setDeficit(0, Asset.Base, 1e18);
+        rc.setShortfall(1, Asset.Base, 100e18);
+        _assertBooksBalance();
+
+        // A lopsided deposit on Base: its spare gETH is refunded there, where gETH is owed.
+        _deposit(0, 2, lp2, 5e18, 1000e6);
+        for (uint64 i; i < 6; ++i) {
+            _deposit(1, 10 + i, lp2, 0.01e18, 1000e6);
+        }
+        // The deposits mature one a tick, then the payouts go out one a tick: all six; the waiting one stays queued.
+        _ticks(maturity + 7 + 6);
+        Call[] memory c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(rc.lpPayoutOf(1).chain, 0);
+        assertGt(rc.lpPayoutOf(1).baseAmount, 0);
+        assertGt(rc.deficitOf(0, Asset.Base), 0);
+        assertEq(c.length, 6);
+        for (uint64 id = 2; id <= 7; ++id) {
+            assertEq(rc.lpPayoutOf(id).chain, 1);
+            assertEq(rc.lpPayoutOf(id).state, Operations.LP_SENT);
+            if (id != 7) _lpPaid(1, id);
+        }
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
+
+        // The last one's payLp was lost: it goes out again, unchanged, after its timeout.
+        bytes memory sent = c[5].payload;
+        _ticks(rc.ACK_TIMEOUT_BLOCKS());
+        c = _only(_calls(), IGemelHook.payLp.selector);
+        assertEq(c.length, 1);
+        assertEq(c[0].payload, sent);
+        _lpPaid(1, 7);
+        assertEq(rc.lpPayoutOf(7).state, Operations.LP_PAID);
+
+        // Nothing left that a tick could pay or move: Cron1 rests with the waiting payout still queued.
+        assertEq(rc.outboxLive(), 0);
+        assertEq(rc.lpPayoutOf(1).state, Operations.LP_QUEUED);
+        assertFalse(rc.cronActive());
         _assertBooksBalance();
     }
 
