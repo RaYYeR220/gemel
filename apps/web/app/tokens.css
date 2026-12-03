@@ -1,0 +1,26 @@
+/* Placeholder tokens: neutral values until the art direction lands. */
+:root {
+  --bg: #fafaf9;
+  --fg: #1a1a19;
+  --fg-muted: #6b6b68;
+  --hairline: #deded9;
+  --accent: #1a1a19;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 32px;
+  --space-5: 64px;
+  --measure: 68ch;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121211;
+    --fg: #f1f1ee;
+    --fg-muted: #a3a39e;
+    --hairline: #2e2e2b;
+    --accent: #f1f1ee;
+  }
+}

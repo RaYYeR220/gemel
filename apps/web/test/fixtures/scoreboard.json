@@ -1,0 +1,14 @@
+{
+  "capturedAt": "2026-12-03T07:41:02.583Z",
+  "value": {
+    "orders": 7,
+    "filled": 7,
+    "refunded": 0,
+    "reclaimed": 0,
+    "skipped": 0,
+    "stuckOrders": 0,
+    "stuckCallbacks": 0,
+    "clearFailed": 0,
+    "batches": 6
+  }
+}

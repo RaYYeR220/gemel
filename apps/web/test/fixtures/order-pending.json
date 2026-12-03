@@ -1,0 +1,24 @@
+{
+  "capturedAt": "2026-12-03T07:41:02.583Z",
+  "synthetic": {
+    "from": "base #3 (filled)",
+    "change": "no settle, batch or latency; outcome pending, amountOut 0, order id +2000"
+  },
+  "value": {
+    "chain": "base",
+    "orderId": "2003n",
+    "isBuy": false,
+    "amountIn": "400000000000000n",
+    "originTx": "0xbcce59171f798d6560be2a3f8fa1230951fb599ee8ee797dbe344672fcfa3c47",
+    "originBlock": "66801652n",
+    "originTsMs": 1796282199200,
+    "skips": 0,
+    "outcome": "pending",
+    "amountOut": "0n",
+    "resolutionMs": 200,
+    "seen": {
+      "lasnaBlock": "9836789n",
+      "lasnaTx": "0x755d1c1eae8342f63caca9654b724d0874947ed229ad407e30adc52301479924"
+    }
+  }
+}

@@ -1,0 +1,223 @@
+import { OrderNotFound, type Gemel } from '@gemel/sdk';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toDTO } from '@/lib/dto';
+import { cached, clock, resetCache } from '@/lib/server/cache';
+import { readFixture } from '@/lib/server/gemel';
+
+const hoisted = vi.hoisted(() => ({ current: undefined as unknown as Partial<Gemel> }));
+vi.mock('@/lib/server/gemel', async (orig) => ({
+  ...(await orig<typeof import('@/lib/server/gemel')>()),
+  getGemel: () => hoisted.current as Gemel,
+}));
+
+const { GET: getState } = await import('@/app/api/state/route');
+const { GET: getBatches } = await import('@/app/api/batches/route');
+const { GET: getMoves } = await import('@/app/api/moves/route');
+const { GET: getOrder } = await import('@/app/api/order/[chain]/[id]/route');
+const { GET: getResult } = await import('@/app/api/results/[name]/route');
+
+const fixtureGemel = (over: Partial<Gemel> = {}): Partial<Gemel> => ({
+  status: async () => readFixture('status'),
+  scoreboard: async () => readFixture('scoreboard'),
+  recentBatches: async (n: number) => readFixture<never[]>('batches').slice(0, n),
+  inventoryMoves: async (n: number) => readFixture<never[]>('moves').slice(0, n),
+  traceOrder: async (chain, id) => {
+    for (const name of ['order-filled', 'order-refunded', 'order-pending', 'order-stuck']) {
+      const t = readFixture<{ chain: string; orderId: bigint }>(name);
+      if (t.chain === chain && t.orderId === id) return t as never;
+    }
+    throw new OrderNotFound(chain, id);
+  },
+  ...over,
+});
+
+const req = (path: string) => new Request(`http://x${path}`);
+const params = <T>(p: T) => ({ params: Promise.resolve(p) });
+let now = 1_000_000;
+
+beforeEach(() => {
+  resetCache();
+  now = 1_000_000;
+  clock.now = () => now;
+  hoisted.current = fixtureGemel();
+});
+
+describe('state', () => {
+  it('state_dto_serializesBigint', async () => {
+    const res = await getState();
+    const text = await res.text();
+    expect(() => JSON.stringify(JSON.parse(text))).not.toThrow();
+    const body = JSON.parse(text);
+    expect(body.reserves.base).toMatch(/^\d+$/);
+    expect(body.rc.batchId).toMatch(/^\d+$/);
+    expect(body.stale).toBe(false);
+    expect(body.scoreboard.orders).toEqual(expect.any(Number));
+    expect(() => JSON.stringify(toDTO(readFixture('status')))).not.toThrow();
+    expect(() => JSON.stringify(readFixture('status'))).toThrow(); // the raw value does hold bigints
+  });
+
+  it('state_rpcError_returnsStaleFlag', async () => {
+    const first = await (await getState()).json();
+    expect(first.stale).toBe(false);
+    now += 5000;
+    hoisted.current = fixtureGemel({ status: async () => Promise.reject(new Error('rpc down')) });
+    const res = await getState();
+    expect(res.status).toBe(200);
+    const second = await res.json();
+    expect(second.stale).toBe(true);
+    expect(second.staleSinceMs).toBe(first.asOfMs);
+    expect(second.reserves).toEqual(first.reserves);
+    expect(second.rc.batchId).toBe(first.rc.batchId);
+  });
+
+  it('state_noCache_503', async () => {
+    hoisted.current = fixtureGemel({ status: async () => Promise.reject(new Error('rpc down')) });
+    const res = await getState();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'rpc-unavailable' });
+  });
+
+  it('state_reusesValueWithinTtl', async () => {
+    const status = vi.fn(async () => readFixture<never>('status'));
+    hoisted.current = fixtureGemel({ status });
+    await getState();
+    now += 500;
+    await getState();
+    expect(status).toHaveBeenCalledTimes(1);
+    now += 600;
+    await getState();
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('batches and moves', () => {
+  it('batches_limitClamped', async () => {
+    const seen: number[] = [];
+    hoisted.current = fixtureGemel({
+      recentBatches: async (n) => {
+        seen.push(n);
+        return readFixture<never[]>('batches').slice(0, n);
+      },
+    });
+    const big = await (await getBatches(req('/api/batches?limit=500'))).json();
+    expect(seen).toEqual([50]);
+    expect(big.batches.length).toBeLessThanOrEqual(50);
+    const dflt = await getBatches(req('/api/batches'));
+    expect(dflt.status).toBe(200);
+    expect(seen).toEqual([50, 20]);
+    const bad = await getBatches(req('/api/batches?limit=abc'));
+    expect(bad.status).toBe(400);
+    const one = await (await getBatches(req('/api/batches?limit=0'))).json();
+    expect(one.batches.length).toBe(1);
+  });
+
+  it('batches_dtoCarriesNoRawBigint', async () => {
+    const body = await (await getBatches(req('/api/batches?limit=3'))).json();
+    expect(body.batches[0].batchId).toMatch(/^\d+$/);
+    expect(body.batches[0].orders[0].orderId).toMatch(/^\d+$/);
+  });
+
+  it('moves_limitValidated', async () => {
+    expect((await getMoves(req('/api/moves?limit=x'))).status).toBe(400);
+    expect((await getMoves(req('/api/moves?limit=5'))).status).toBe(200);
+  });
+});
+
+describe('order', () => {
+  const id = (name: string) => String(readFixture<{ orderId: bigint }>(name).orderId);
+  const chain = (name: string) => readFixture<{ chain: string }>(name).chain;
+
+  it('order_badChain_400', async () => {
+    const res = await getOrder(req('/x'), params({ chain: 'solana', id: '1' }));
+    expect(res.status).toBe(400);
+    const res2 = await getOrder(req('/x'), params({ chain: 'base', id: '-1' }));
+    expect(res2.status).toBe(400);
+  });
+
+  it('order_unknown_404', async () => {
+    const res = await getOrder(req('/x'), params({ chain: 'base', id: '999999999' }));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not-found' });
+  });
+
+  it('order_latencyOnlyForCompleteFills', async () => {
+    const get = async (name: string) =>
+      (await (await getOrder(req('/x'), params({ chain: chain(name), id: id(name) }))).json()).trace;
+    const filled = await get('order-filled');
+    expect(filled.latencyMs).toEqual(expect.any(Number));
+    expect(filled.orderId).toMatch(/^\d+$/);
+    const refunded = await get('order-refunded');
+    expect(refunded.outcome).toBe('refunded');
+    expect(refunded).not.toHaveProperty('latencyMs');
+    expect((await get('order-pending')).outcome).toBe('pending');
+    expect((await get('order-stuck')).outcome).toBe('stuck');
+  });
+
+  it('order_incompleteFill_hasNoLatency', async () => {
+    const t = readFixture<{ chain: string; orderId: bigint }>('order-filled');
+    hoisted.current = fixtureGemel({ traceOrder: async () => ({ ...t, incomplete: true }) as never });
+    const body = await (await getOrder(req('/x'), params({ chain: t.chain, id: String(t.orderId) }))).json();
+    expect(body.trace.incomplete).toBe(true);
+    expect(body.trace).not.toHaveProperty('latencyMs');
+  });
+
+  it('order_terminalCachedAnHour_pendingHalfSecond', async () => {
+    const traceOrder = vi.fn(fixtureGemel().traceOrder!);
+    hoisted.current = fixtureGemel({ traceOrder });
+    const call = (name: string) => getOrder(req('/x'), params({ chain: chain(name), id: id(name) }));
+    await call('order-filled');
+    now += 3_000_000;
+    await call('order-filled');
+    expect(traceOrder).toHaveBeenCalledTimes(1);
+    await call('order-pending');
+    now += 600;
+    await call('order-pending');
+    expect(traceOrder).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('results', () => {
+  it('results_unknownName_404', async () => {
+    const res = await getResult(req('/x'), params({ name: 'nope' }));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'unknown' });
+  });
+
+  it('results_knownButMissing_notMeasured', async () => {
+    const res = await getResult(req('/x'), params({ name: 'safety' }));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not-measured' });
+  });
+
+  it('results_synced_servedWithMaxAge', async () => {
+    const res = await getResult(req('/x'), params({ name: 'replay' }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60');
+    expect(await res.json()).toHaveProperty('schema');
+  });
+});
+
+describe('cache', () => {
+  it('cached_sharesOneInflightRead', async () => {
+    let calls = 0;
+    const fn = async () => ++calls;
+    const [a, b] = await Promise.all([cached('k', 1000, fn), cached('k', 1000, fn)]);
+    expect(calls).toBe(1);
+    expect(a.value).toBe(b.value);
+  });
+});
+
+describe('cache headers', () => {
+  it('readRoutes_cacheHeaders', async () => {
+    const want = 'public, s-maxage=1, stale-while-revalidate=5';
+    expect((await getState()).headers.get('cache-control')).toBe(want);
+    expect((await getBatches(req('/api/batches'))).headers.get('cache-control')).toBe(want);
+    expect((await getMoves(req('/api/moves'))).headers.get('cache-control')).toBe(want);
+    const t = readFixture<{ chain: string; orderId: bigint }>('order-filled');
+    const o = await getOrder(req('/x'), params({ chain: t.chain, id: String(t.orderId) }));
+    expect(o.headers.get('cache-control')).toBe(want);
+    hoisted.current = fixtureGemel({ status: async () => Promise.reject(new Error('x')) });
+    resetCache();
+    expect((await getState()).headers.get('cache-control')).toBe('no-store');
+  });
+});

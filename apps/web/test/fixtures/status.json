@@ -1,0 +1,72 @@
+{
+  "capturedAt": "2026-12-03T07:41:02.583Z",
+  "value": {
+    "reserves": {
+      "base": "12447886616723725n",
+      "quote": "20286526n"
+    },
+    "midPriceX96": "129119442381367035342n",
+    "rc": {
+      "address": "0xE948D7ecB9C50aA21EA8964900A0DE02187235Fc",
+      "batchId": "6n",
+      "batchBlocks": 1,
+      "paused": false,
+      "openCount": "0n",
+      "restingCount": "0n",
+      "cronActive": false,
+      "outboxLive": "0n",
+      "balance": "9183207500000000000n",
+      "debt": "0n"
+    },
+    "chains": {
+      "base": {
+        "lastPriceX96": "129718040687112541431n",
+        "lastBatchId": "6n",
+        "custody": {
+          "base": "5988591270966823n",
+          "quote": "10545092n"
+        },
+        "owed": {
+          "base": "0n",
+          "quote": "0n"
+        },
+        "mirror": {
+          "free": {
+            "base": "5988591270966823n",
+            "quote": "10545092n"
+          },
+          "deficit": {
+            "base": "0n",
+            "quote": "0n"
+          }
+        },
+        "proxyDebt": "0n",
+        "hookEth": "0n"
+      },
+      "unichain": {
+        "lastPriceX96": "129718040687112541431n",
+        "lastBatchId": "6n",
+        "custody": {
+          "base": "6459295345756902n",
+          "quote": "9741434n"
+        },
+        "owed": {
+          "base": "0n",
+          "quote": "0n"
+        },
+        "mirror": {
+          "free": {
+            "base": "6459295345756902n",
+            "quote": "9741434n"
+          },
+          "deficit": {
+            "base": "0n",
+            "quote": "0n"
+          }
+        },
+        "proxyDebt": "0n",
+        "hookEth": "0n"
+      }
+    }
+  }
+}
