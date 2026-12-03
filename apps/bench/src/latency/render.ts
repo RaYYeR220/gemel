@@ -30,6 +30,61 @@ function plannedLine(r: LatencyResult): string[] {
   return [`${r.sent} of the ${planned} planned orders were sent.${why}`, ''];
 }
 
+const range = (ids: string[]): string => {
+  const n = ids.map(Number);
+  const contiguous = n.every((x, i) => i === 0 || x === n[i - 1] + 1);
+  return contiguous && n.length > 2 ? `#${n[0]}–#${n[n.length - 1]}` : ids.map((x) => `#${x}`).join(', ');
+};
+
+/** How much a nearest-rank p95 rests on at these sample sizes, and why p99 is left out. */
+function percentileNote(r: LatencyResult): string[] {
+  const ns = PATHS.map((p) => r.paths[p].n).filter((n) => n > 0);
+  if (!ns.length) return [];
+  const above = ns.map((n) => n - Math.ceil(0.95 * n));
+  const lo = Math.min(...above);
+  const hi = Math.max(...above);
+  return [
+    `Percentiles are nearest rank. With ${Math.min(...ns)}–${Math.max(...ns)} samples per path, p95 is the ⌈0.95·n⌉-th sample, so only ${lo === hi ? lo : `${lo}–${hi}`} samples lie above it: one slow batch moves it. p99 is left out below 100 samples.`,
+    '',
+  ];
+}
+
+/** A p95 that one batch carries on its own, with the percentile without it. */
+function tailNotes(r: LatencyResult): string[] {
+  const out: string[] = [];
+  for (const p of PATHS) {
+    const t = r.paths[p].tail;
+    const x = r.paths[p];
+    if (!t || x.p95Ms === null) continue;
+    const chain = chainOf(p) === 'base' ? 'Base' : 'Unichain';
+    const sent = t.group ? `, the ${chain} half of ${t.group.startsWith('C-') ? 'burst' : t.group.startsWith('B-') ? 'pair' : 'group'} ${t.group}` : '';
+    out.push(
+      `- ${LABEL[p]}: p95 ${sec(x.p95Ms)} is one batch (batch ${t.batchId}${sent}): ${t.orderIds.length} orders, ${range(t.orderIds)}, paid ${t.settleBlocks} ${chain} blocks after their origin block (${sec(t.latencyMs)}). Without that batch: p95 ${sec(t.p95WithoutMs)} (n ${t.nWithout}).`,
+    );
+  }
+  return out.length ? [...out, ''] : [];
+}
+
+/** One Lasna block in seconds over the run, so the Reactive leg in blocks can be read in time. */
+function lasnaNote(r: LatencyResult): string[] {
+  const b = r.lasna.blockSec;
+  if (!b) return [];
+  return [
+    `One Lasna block over this run: median interval ${b.medianSec} s, mean ${b.meanSec} s, from the header timestamps of Lasna blocks ${b.fromBlock}–${b.toBlock} (${b.intervals} intervals; whole-second timestamps, read for this interval only, never for a latency).`,
+    '',
+  ];
+}
+
+/** Fills whose watch timed out on a stale endpoint: re-traced after the run, with no client time. */
+function staleNote(r: LatencyResult): string {
+  const by = (c: ChainKey) => r.samples.filter((s) => s.retraced && s.chain === c).length;
+  const [b, u] = [by('base'), by('unichain')];
+  if (b + u === 0) return '';
+  const where = [b ? `${b} on Base` : '', u ? `${u} on Unichain` : ''].filter(Boolean).join(' and ');
+  const t = typeof r.inputs.watchTimeoutMs === 'number' ? ` (${r.inputs.watchTimeoutMs / 1000} s)` : '';
+  return ` ${b + u} fills (${where}) were still served as pending by the public read endpoint when the watch${t} gave up; they were traced again after the run, count as samples, and have no client time.`;
+}
+
 export function renderLatencyDoc(r: LatencyResult, opts: { resultPath: string; script: string }): string {
   const L: string[] = [];
   const push = (...xs: string[]) => L.push(...xs);
@@ -53,13 +108,19 @@ export function renderLatencyDoc(r: LatencyResult, opts: { resultPath: string; s
     '|---|---|---|---|---|---|---|---|---|---|',
     ...PATHS.map((p) => statRow(LABEL[p], r.paths[p])),
     '',
+    ...percentileNote(r),
+    ...tailNotes(r),
+    ...lasnaNote(r),
+    '',
     '## By how the orders were sent',
     '',
     '| sent as | chain | n | p50 | p95 | max |',
     '|---|---|---|---|---|---|',
     ...r.byPhase.map((x) => `| ${PHASE[x.phase]} | ${x.chain} | ${x.n} | ${sec(x.p50Ms)} | ${sec(x.p95Ms)} | ${sec(x.maxMs)} |`),
     '',
-    `Cross-chain pairs: ${r.pairs.sent} sent, ${r.pairs.bothFilled} with both orders filled, ${r.pairs.sameLasnaBlock} seen by the clearing contract in the same Lasna block, ${r.pairs.sameBatch} cleared in one batch at one price.`,
+    `Cross-chain pairs: ${r.pairs.sent} sent, ${r.pairs.bothFilled} with both orders filled, ${r.pairs.sameLasnaBlock} seen by the clearing contract in the same Lasna block, ${r.pairs.sameBatch} cleared in one batch at one price.${
+      r.pairs.split?.length ? ` Seen in different Lasna blocks: ${r.pairs.split.join(', ')}.` : ''
+    }`,
     '',
   );
   if (r.bursts.length) {
@@ -90,7 +151,7 @@ export function renderLatencyDoc(r: LatencyResult, opts: { resultPath: string; s
       r.client.byChain
         ? ` Base ${sec(r.client.byChain.base.p50Ms)} / ${sec(r.client.byChain.base.p95Ms)}, Unichain ${sec(r.client.byChain.unichain.p50Ms)} / ${sec(r.client.byChain.unichain.p95Ms)} (p50 / p95): each chain's public read endpoint adds its own delay.`
         : ''
-    } A fill whose watch saw a stale endpoint until it gave up was traced again afterwards and has no client time.`,
+    }${staleNote(r)}`,
     '',
     '## Inventory moves in the window',
     '',

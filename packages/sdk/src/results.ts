@@ -263,6 +263,7 @@ export const LatencyPhase = z.enum(['A', 'B', 'C', 'D']);
 export type LatencyPhase = z.infer<typeof LatencyPhase>;
 
 const Ms = z.number().nullable();
+const UintStrEarly = z.string().regex(/^\d+$/);
 const BlockStats = z.object({ p50: z.number().nullable(), p95: z.number().nullable(), max: z.number().nullable() });
 
 /** Fill latency over a set of samples; percentiles are nearest rank, `p99Ms` only from 100 samples up. */
@@ -279,6 +280,22 @@ export const LatencyStats = z.object({
   settleBlocks: BlockStats,
   /** Lasna blocks from `OrderSeen` to the `BatchCleared` that sent the fill. */
   seenToClearBlocks: BlockStats,
+  /**
+   * When every sample at or above p95 comes from one batch: that batch, its orders, and the percentile without it.
+   * Absent when the tail spans several batches.
+   */
+  tail: z
+    .object({
+      batchId: z.number().int(),
+      group: z.string().nullable(),
+      orderIds: z.array(UintStrEarly),
+      latencyMs: z.number().int(),
+      settleBlocks: z.number().int(),
+      p95WithoutMs: Ms,
+      nWithout: z.number().int().nonnegative(),
+    })
+    .nullable()
+    .optional(),
 });
 export type LatencyStats = z.infer<typeof LatencyStats>;
 
@@ -314,6 +331,8 @@ export const LatencySample = z.object({
   resolutionMs: z.union([z.literal(200), z.literal(1000)]),
   /** Local clock: the fill first seen by polling the hook, minus the moment the signed swap was handed to the RPC. */
   clientMs: z.number().int().nullable(),
+  /** The fill was traced again after the run: the watch gave up while its endpoint still served the order as pending. */
+  retraced: z.boolean().optional(),
 });
 export type LatencySample = z.infer<typeof LatencySample>;
 
@@ -380,6 +399,8 @@ export const LatencyResult = z.object({
     bothFilled: z.number().int().nonnegative(),
     sameLasnaBlock: z.number().int().nonnegative(),
     sameBatch: z.number().int().nonnegative(),
+    /** Pairs whose two orders the clearing contract saw in different Lasna blocks. */
+    split: z.array(z.string()).optional(),
   }),
   bursts: z.array(
     z.object({
@@ -390,7 +411,16 @@ export const LatencyResult = z.object({
       crossChainBatches: z.number().int().nonnegative(),
     }),
   ),
-  lasna: z.object({ seenToClearBlocks: BlockStats }),
+  lasna: z.object({
+    seenToClearBlocks: BlockStats,
+    /**
+     * Lasna block interval over the run, from header timestamps (whole seconds): what one Lasna block is in time. Lasna
+     * header times serve only this interval, never a latency.
+     */
+    blockSec: z
+      .object({ fromBlock: z.number().int(), toBlock: z.number().int(), intervals: z.number().int().positive(), medianSec: z.number(), meanSec: z.number() })
+      .optional(),
+  }),
   client: z.object({
     n: z.number().int().nonnegative(),
     p50Ms: Ms,

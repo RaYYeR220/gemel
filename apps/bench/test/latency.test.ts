@@ -171,7 +171,7 @@ describe('summary', () => {
     expect(r.samples.find((s) => s.key === 'B-0-u')!.path).toBe('unichain-solo');
     expect(r.samples.find((s) => s.key === 'A-0')!.path).toBe('unichain-netted');
     expect(r.samples.find((s) => s.key === 'B-0-b')!.phase).toBe('B');
-    expect(r.pairs).toEqual({ sent: 1, bothFilled: 1, sameLasnaBlock: 0, sameBatch: 0 });
+    expect(r.pairs).toEqual({ sent: 1, bothFilled: 1, sameLasnaBlock: 0, sameBatch: 0, split: ['B-0'] });
     expect(r.paths['unichain-netted'].resolutionMs).toBe(1000);
     expect(r.examples['unichain-netted'].map((e) => e.lasnaTx)).toEqual([tx(2003)]);
   });
@@ -193,6 +193,31 @@ describe('render', () => {
     const cut = renderLatencyDoc({ ...r, sent: 3, inputs: { planned: 5, rcFloorLreact: '4' }, lreact: { ...r.lreact, endWei: '3208524600000000000' } }, { resultPath: 'r', script: 's' });
     expect(cut).toContain('3 of the 5 planned orders were sent. The runner sends no further group once the clearing contract holds under 4 lREACT; it held 3.2085 lREACT at the end.');
     expect(renderLatencyDoc(r, { resultPath: 'results/latency.json', script: 'x' })).toBe(renderLatencyDoc(r, { resultPath: 'results/latency.json', script: 'x' }));
+  });
+});
+
+describe('tails', () => {
+  it('summary_tailFromOneBatch', () => {
+    // 40 quick fills in their own batches, and one burst batch of 3 slow ones that carries the p95 alone.
+    const quick = Array.from({ length: 40 }, (_, i) => row(`A-${i}`, 'A', trace('base', i + 1, { cross: true })));
+    const slow = [41, 42, 43].map((id) =>
+      row(`C-0-b${id}`, 'C', trace('base', id, { cross: true, batchId: 900n, latencyMs: 7_200, settle: { settleId: 9n, tx: tx(9), block: 177n + BigInt(id), tsMs: 1_000_000 + id * 10_000 + 7_200 } }), 'C-0'),
+    );
+    const retraced = { ...row('B-1-u', 'B', trace('unichain', 50, { cross: true, batchId: 60n }), 'B-1'), retrace: true as const };
+    const pairMate = row('B-1-b', 'B', trace('base', 51, { cross: true, batchId: 61n }), 'B-1');
+    const r = summarize([...quick, ...slow, retraced, pairMate], [], { ...META, inputs: { watchTimeoutMs: 120_000 } });
+    const t = r.paths['base-netted'].tail!;
+    expect(t).toMatchObject({ batchId: 900, group: 'C-0', orderIds: ['41', '42', '43'], latencyMs: 7_200 });
+    expect(t.nWithout).toBe(41);
+    expect(t.p95WithoutMs).toBe(percentile([...Array.from({ length: 40 }, (_, i) => 2_000 + (i + 1) * 100), 7_100].sort((a, b) => a - b), 95));
+    expect(r.pairs.split).toEqual(['B-1']);
+    expect(r.samples.find((s) => s.key === 'B-1-u')!.retraced).toBe(true);
+    const md = renderLatencyDoc(LatencyResult.parse(r), { resultPath: 'r', script: 's' });
+    expect(md).toContain('is one batch (batch 900, the Base half of burst C-0): 3 orders, #41–#43');
+    expect(md).toContain(`Without that batch: p95 ${sec(t.p95WithoutMs)} (n 41).`);
+    expect(md).toContain('Seen in different Lasna blocks: B-1.');
+    expect(md).toContain('1 fills (1 on Unichain) were still served as pending by the public read endpoint when the watch (120 s) gave up');
+    expect(md).toMatch(/only \d+(–\d+)? samples lie above it/);
   });
 });
 

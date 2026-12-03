@@ -33,6 +33,7 @@ import { renderLatencyDoc } from './render.ts';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const CHAIN_KEYS: readonly ChainKey[] = ['base', 'unichain'];
 const POLL_MS = 500;
+const WATCH_TIMEOUT_MS = 120_000;
 const LREACT = 10n ** 18n;
 
 const args = process.argv.slice(2);
@@ -150,7 +151,7 @@ async function run(gemel: Gemel) {
       jsonl: at(paths.jsonl),
       rcFloorWei: floorWei,
       ...(checkEvery ? { checkEvery } : {}),
-      watch: { timeoutMs: 120_000, pollMs: POLL_MS },
+      watch: { timeoutMs: WATCH_TIMEOUT_MS, pollMs: POLL_MS },
       log: (l) => console.log(l),
     });
     console.log(`sent ${report.sent}, skipped ${report.skipped} already recorded`);
@@ -178,6 +179,30 @@ async function run(gemel: Gemel) {
     console.log(`full run (${full} orders) at this rate: ${(per * full).toFixed(2)} lREACT; the clearing contract holds ${formatEther(after.rc.balance)}`);
   }
   if (stopped) throw stopped;
+}
+
+/**
+ * What one Lasna block is in time over the run: header timestamps of every block from the first order seen to the last
+ * batch cleared, fetched in JSON-RPC batches of 50. Header times are whole seconds and trail the origin chains, so they
+ * serve this interval only, never a latency.
+ */
+async function lasnaInterval(from: bigint, to: bigint): Promise<SummaryMeta['lasnaBlockSec']> {
+  if (to <= from) return undefined;
+  const lasna = createPublicClient({ chain: CHAINS.lasna, transport: http(readRpcUrl('lasna'), { batch: { batchSize: 50 } }) });
+  const ts: number[] = [];
+  for (let b = from; b <= to; b += 50n) {
+    const last = b + 49n < to ? b + 49n : to;
+    const blocks = await Promise.all(Array.from({ length: Number(last - b) + 1 }, (_, i) => lasna.getBlock({ blockNumber: b + BigInt(i) })));
+    ts.push(...blocks.map((x) => Number(x.timestamp)));
+  }
+  const gaps = ts.slice(1).map((t, i) => t - ts[i]).sort((a, b) => a - b);
+  return {
+    fromBlock: Number(from),
+    toBlock: Number(to),
+    intervals: gaps.length,
+    medianSec: gaps[Math.ceil(gaps.length / 2) - 1],
+    meanSec: Math.round(((ts[ts.length - 1] - ts[0]) / gaps.length) * 1000) / 1000,
+  };
 }
 
 /** Re-traces orders left pending or incomplete; a new line replaces the old one for that key. */
@@ -211,7 +236,11 @@ const METHOD = [
 ].join(' ');
 
 const CONTEXT = {
-  keeper: { ms: 784, source: 'Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper on Base Sepolia' },
+  keeper: {
+    ms: 784,
+    source:
+      'Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper, measured by another team with a different method, not on this setup',
+  },
   legacyBlockSec: 7,
   text: [
     'A keeper that polls one chain and acts on it is faster on raw latency.',
@@ -227,10 +256,12 @@ async function summarizeAll(gemel: Gemel) {
   const seen = rows.flatMap((r) => (r.trace?.seen ? [r.trace.seen.lasnaBlock] : []));
   const cleared = rows.flatMap((r) => (r.trace?.batch ? [r.trace.batch.lasnaBlock] : []));
   let moves: MoveTrace[] = [];
+  let lasnaBlockSec: SummaryMeta['lasnaBlockSec'];
   if (seen.length) {
     const lo = seen.reduce((a, b) => (a < b ? a : b));
     const hi = [...cleared, ...seen].reduce((a, b) => (a > b ? a : b)) + 300n;
     moves = (await gemel.inventoryMoves(20)).filter((m) => m.requestedLasnaBlock >= lo && m.requestedLasnaBlock <= hi);
+    lasnaBlockSec = await lasnaInterval(lo, hi - 300n);
   }
   const lr: LreactRecord | undefined = existsSync(at(paths.lreact)) ? JSON.parse(readFileSync(at(paths.lreact), 'utf8')) : undefined;
   const pilotLr: LreactRecord | undefined =
@@ -251,6 +282,7 @@ async function summarizeAll(gemel: Gemel) {
       pilot,
       scenario: pilot ? PILOT : fullCfg,
       planned: (pilot ? buildPilot(0) : buildScenario(0, fullCfg)).length,
+      watchTimeoutMs: WATCH_TIMEOUT_MS,
       rcFloorLreact: formatEther(lr?.floorWei ? BigInt(lr.floorWei) : floorWei),
       checkEvery: checkEvery ?? 20,
       sizes: { buy: SIZES.buy.toString(), sell: SIZES.sell.toString() },
@@ -274,6 +306,7 @@ async function summarizeAll(gemel: Gemel) {
         : null,
     },
     method: METHOD,
+    ...(lasnaBlockSec ? { lasnaBlockSec } : {}),
     context: CONTEXT,
   };
   const result = LatencyResult.parse(summarize(rows, moves, meta));
