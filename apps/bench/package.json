@@ -9,7 +9,8 @@
     "bench:latency": "tsx src/latency/cli.ts",
     "verify:onchain": "tsx src/verify-onchain.ts",
     "render": "tsx src/render/render.ts",
-    "proof:check": "tsx src/render/check-links.ts"
+    "proof:check": "tsx src/render/check-links.ts",
+    "replay": "tsx src/replay/run.ts"
   },
   "dependencies": { "@gemel/sdk": "workspace:*", "viem": "^2.21.0", "zod": "^3.23.8" },
   "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.6.0", "vitest": "^2.1.0", "@types/node": "^22.0.0" }
