@@ -40,6 +40,17 @@ const pilot = args.includes('--pilot');
 const summarizeOnly = args.includes('--summarize');
 const floorArg = args.indexOf('--floor');
 const floorWei = floorArg >= 0 ? parseEther(args[floorArg + 1]) : 3n * LREACT;
+const intArg = (name: string): number | undefined => {
+  const i = args.indexOf(name);
+  if (i < 0) return undefined;
+  const n = Number(args[i + 1]);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} takes a whole number`);
+  return n;
+};
+// --solo <n> sizes phase A to a budget; --check-every <n> reads the clearing contract that often (default 20 orders).
+const soloArg = intArg('--solo');
+const checkEvery = intArg('--check-every');
+const fullCfg = soloArg === undefined ? FULL : { ...FULL, solo: { ...FULL.solo, count: soloArg } };
 
 const paths = pilot
   ? { jsonl: 'results/raw/latency-pilot.jsonl', lreact: 'results/raw/latency-pilot-lreact.json', out: 'results/latency-pilot.json', doc: null }
@@ -126,9 +137,9 @@ function latencyClient(gemel: Gemel): LatencyClient {
 
 async function run(gemel: Gemel) {
   // Sized for the checks; the schedule itself starts once approvals and the idle check are done.
-  await preflight(gemel, pilot ? buildPilot(0) : buildScenario(0));
+  await preflight(gemel, pilot ? buildPilot(0) : buildScenario(0, fullCfg));
   const before = await idleBalance(gemel);
-  const plan = pilot ? buildPilot(Date.now()) : buildScenario(Date.now());
+  const plan = pilot ? buildPilot(Date.now()) : buildScenario(Date.now(), fullCfg);
   console.log(`clearing contract ${formatEther(before.rc.balance)} lREACT, debt ${before.rc.debt}; ${plan.length} orders planned`);
   let stopped: unknown;
   try {
@@ -136,6 +147,7 @@ async function run(gemel: Gemel) {
       pilot,
       jsonl: at(paths.jsonl),
       rcFloorWei: floorWei,
+      ...(checkEvery ? { checkEvery } : {}),
       watch: { timeoutMs: 120_000, pollMs: POLL_MS },
       log: (l) => console.log(l),
     });
@@ -155,7 +167,7 @@ async function run(gemel: Gemel) {
   const per = placed ? lreact(spent) / placed : 0;
   console.log(`lREACT: ${formatEther(BigInt(rec.startWei))} → ${formatEther(after.rc.balance)}, spent ${formatEther(spent)} over ${placed} orders = ${per.toFixed(4)} per order`);
   if (pilot) {
-    const full = buildScenario(0).length;
+    const full = buildScenario(0, fullCfg).length;
     console.log(`full run (${full} orders) at this rate: ${(per * full).toFixed(2)} lREACT; the clearing contract holds ${formatEther(after.rc.balance)}`);
   }
   if (stopped) throw stopped;
@@ -185,6 +197,8 @@ const METHOD = [
   "Latency is the settle block's timestamp minus the origin block's timestamp, both on the order's own chain: Base blocks carry timestampMs (200 ms blocks), Unichain blocks whole seconds (1 s resolution). Lasna timestamps never enter a number; the Reactive legs are counted in Lasna blocks.",
   'Only complete fills are samples: refunded, reclaimed, stuck, pending and incompletely traced orders, and swaps that never placed an order, are counted and listed separately.',
   'The path comes from the batch that paid the order, not from how it was sent: netted means the same clearing also paid the other chain.',
+  'Orders were sent as solo orders alternating chains, as Base/Unichain pairs of opposite sides timed so both origin blocks seal together (Unichain 50 ms after a second boundary, Base 700 ms later), and as bursts on both chains with the same timing; sides alternate everywhere so the trader recirculates inventory. Every order is a market order protected by a minimum fill under its own quote.',
+  'There is no inventory-drain phase: the moves reported are the ones the clearing contract made on its own during the run. The pilot orders that sized the run are not among the samples.',
   'Percentiles are nearest rank; p99 is given from 100 samples up.',
   `Client time is the local clock from handing the signed swap to the RPC until polling the hook (every ${POLL_MS} ms) saw it paid, so it includes the RPC round trips and up to one polling interval.`,
 ].join(' ');
@@ -228,7 +242,9 @@ async function summarizeAll(gemel: Gemel) {
       ordersSha256: createHash('sha256').update(raw.split('\r\n').join('\n')).digest('hex'),
       script: relative(root, fileURLToPath(import.meta.url)).split('\\').join('/'),
       pilot,
-      scenario: pilot ? PILOT : FULL,
+      scenario: pilot ? PILOT : fullCfg,
+      rcFloorLreact: formatEther(floorWei),
+      checkEvery: checkEvery ?? 20,
       sizes: { buy: SIZES.buy.toString(), sell: SIZES.sell.toString() },
       slippageBps: SLIPPAGE_BPS,
       marketOrders: true,
