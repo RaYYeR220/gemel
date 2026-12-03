@@ -1,0 +1,195 @@
+{
+  "schema": "gemel.safety/1",
+  "generatedAt": "2026-12-03T11:52:08.169Z",
+  "gitSha": "c5f5128e265ac205f9926bb8d2ab57da5569b3b1",
+  "inputs": {
+    "gitShaMeaning": "code version that wrote this file",
+    "forgeCommand": "FOUNDRY_FUZZ_RUNS=10000 forge test --json",
+    "forgeCommandMeaning": "the command that produced results/raw/forge-tests.json, with the fuzz runs the capture itself reports",
+    "forgeRaw": "results/raw/forge-tests.json",
+    "trader": "0xEE96Bb6E05271a68701801516C63b5f3Be93c71B",
+    "revertGas": "300000",
+    "deployment": {
+      "rc": "0xe0009D871A554a3B170250BD05209E4dA2aB1089",
+      "base": "0xf99E6D4348E0029550Ad48De4A625A33cAf06888",
+      "unichain": "0xB2679f9C9E63043024e69B3CE914ba0CDf772888"
+    },
+    "poolSwapTest": {
+      "base": "0x8b5bcc363dde2614281ad875bad385e0a785d3b9",
+      "unichain": "0x9140a78c1a137c7ff1c151ec8231272af78a99a4"
+    },
+    "rpc": {
+      "base": "https://base-sepolia-rpc.publicnode.com",
+      "baseSend": "https://sepolia.base.org",
+      "unichain": "https://sepolia.unichain.org",
+      "unichainSend": "https://sepolia.unichain.org"
+    },
+    "script": "apps/bench/src/safety.ts",
+    "patchedFrom": "the recorded controls; no transactions were sent"
+  },
+  "forge": {
+    "suites": 17,
+    "tests": 257,
+    "passed": 257,
+    "failed": 0,
+    "fuzzRuns": 10000,
+    "invariantRuns": 256,
+    "invariantDepth": 64
+  },
+  "live": [
+    {
+      "name": "reclaimTooEarly",
+      "chain": "base",
+      "txHash": "0x0de0432115048eb5767827f6c2d8e32a08e9d389c9e6f106e7b7b4f8df32a7ec",
+      "expect": "revert",
+      "error": "TooEarly",
+      "observed": "reverted with TooEarly; order #145 (placed in 0x2983e01be714dad61ef4f881ab77f7a330bb50ca3b75870defb6cc10ed221afc) was not reclaimed (status 1)",
+      "ok": true,
+      "block": 66879207,
+      "link": "https://sepolia.basescan.org/tx/0x0de0432115048eb5767827f6c2d8e32a08e9d389c9e6f106e7b7b4f8df32a7ec",
+      "replay": "block",
+      "orderId": "145",
+      "label": "a resting limit order cannot be reclaimed before its reclaim time"
+    },
+    {
+      "name": "limitNeverViolated",
+      "chain": "unichain",
+      "txHash": "0x893a881d080bd46d759401a676bdb740859e7cb6c2033ba357a7b35ce32bf699",
+      "expect": "refund",
+      "observed": "rested, then refunded by the clearing contract's callback after 135 s; the input came back in full (order #137, limit 230671303671294 gETH wei against a quote of 115335651835647; a resting order is refunded by the next clearing after its deadline, here run by the order in 0x3e623926b4f0c4739777af8a6dbfcb8a71c9a56548fa40fd37624e15d7468f25; USDC 3.548635 before and 3.448635 after, the difference being that order's own 0.1 USDC)",
+      "ok": true,
+      "block": 69445284,
+      "link": "https://sepolia.uniscan.xyz/tx/0x893a881d080bd46d759401a676bdb740859e7cb6c2033ba357a7b35ce32bf699",
+      "orderId": "137",
+      "label": "a resting limit that cannot be met is refunded with its input intact",
+      "refund": {
+        "settleTx": "0x2e36217d46f07b20719e405fd688d76e4a4d3548ebc01ac1c3b90517f736d293",
+        "settleId": "212",
+        "batchId": "188",
+        "lasnaTx": "0xd7f0f3ee03dbc995249f90c97a5e7358d1bf05c66a9a51660247dcf144e51e6a",
+        "lasnaBlock": "9851236"
+      }
+    },
+    {
+      "name": "exactOutputRejected",
+      "chain": "base",
+      "txHash": "0x575f9bcaaf73353b586b5b8484c3c4f809e1cf119e92e7a68117ff857836e8ad",
+      "expect": "revert",
+      "error": "ExactOutputNotSupported",
+      "observed": "reverted with ExactOutputNotSupported",
+      "ok": true,
+      "block": 66879906,
+      "link": "https://sepolia.basescan.org/tx/0x575f9bcaaf73353b586b5b8484c3c4f809e1cf119e92e7a68117ff857836e8ad",
+      "replay": "block",
+      "label": "an exact-output swap is refused by the hook"
+    },
+    {
+      "name": "missingHookDataRejected",
+      "chain": "base",
+      "txHash": "0x0ec923d4ceaf00a8db1ce62a8bc5f49f391d3071be67f167574deae25c8854ab",
+      "expect": "revert",
+      "error": "MissingHookData",
+      "observed": "reverted with MissingHookData",
+      "ok": true,
+      "block": 66879910,
+      "link": "https://sepolia.basescan.org/tx/0x0ec923d4ceaf00a8db1ce62a8bc5f49f391d3071be67f167574deae25c8854ab",
+      "replay": "block",
+      "label": "a swap with no order data is refused by the hook"
+    },
+    {
+      "name": "exactOutputRejected",
+      "chain": "unichain",
+      "txHash": "0x2c00de059c2cbddf56196d31c61d183afb8174f2960866b5f361f140cbd4dba3",
+      "expect": "revert",
+      "error": "ExactOutputNotSupported",
+      "observed": "reverted with ExactOutputNotSupported",
+      "ok": true,
+      "block": 69445425,
+      "link": "https://sepolia.uniscan.xyz/tx/0x2c00de059c2cbddf56196d31c61d183afb8174f2960866b5f361f140cbd4dba3",
+      "replay": "block",
+      "label": "an exact-output swap is refused by the hook"
+    },
+    {
+      "name": "missingHookDataRejected",
+      "chain": "unichain",
+      "txHash": "0x3c59c06a2bf46c244c68ef802007d8d2dfa8d15a34d46c5535e3cc0d01b0fa9a",
+      "expect": "revert",
+      "error": "MissingHookData",
+      "observed": "reverted with MissingHookData",
+      "ok": true,
+      "block": 69445430,
+      "link": "https://sepolia.uniscan.xyz/tx/0x3c59c06a2bf46c244c68ef802007d8d2dfa8d15a34d46c5535e3cc0d01b0fa9a",
+      "replay": "block",
+      "label": "a swap with no order data is refused by the hook"
+    },
+    {
+      "name": "belowMinimumRejected",
+      "chain": "base",
+      "txHash": "0xefb31cdbbe1197182f546f8ab7dcff167196fe2249508cf37be98c5dbefa9730",
+      "expect": "revert",
+      "error": "OrderTooSmall",
+      "observed": "reverted with OrderTooSmall",
+      "ok": true,
+      "block": 66879965,
+      "link": "https://sepolia.basescan.org/tx/0xefb31cdbbe1197182f546f8ab7dcff167196fe2249508cf37be98c5dbefa9730",
+      "replay": "block",
+      "label": "an order below the minimum size is refused by the hook"
+    },
+    {
+      "name": "unpayableRecipientRejected",
+      "chain": "base",
+      "txHash": "0x57ef31e7317fef4b5074004236d1df6394f1822d4073af2a610a7065df3a6fce",
+      "expect": "revert",
+      "error": "UnpayableRecipient",
+      "observed": "reverted with UnpayableRecipient",
+      "ok": true,
+      "block": 66879969,
+      "link": "https://sepolia.basescan.org/tx/0x57ef31e7317fef4b5074004236d1df6394f1822d4073af2a610a7065df3a6fce",
+      "replay": "block",
+      "label": "an order whose payout address is the USDC token itself is refused"
+    },
+    {
+      "name": "belowMinimumRejected",
+      "chain": "unichain",
+      "txHash": "0x0a907962b750764c68b13950bacf87f9f60058c5a4d1c5266de53fc5488e5536",
+      "expect": "revert",
+      "error": "OrderTooSmall",
+      "observed": "reverted with OrderTooSmall",
+      "ok": true,
+      "block": 69445436,
+      "link": "https://sepolia.uniscan.xyz/tx/0x0a907962b750764c68b13950bacf87f9f60058c5a4d1c5266de53fc5488e5536",
+      "replay": "block",
+      "label": "an order below the minimum size is refused by the hook"
+    },
+    {
+      "name": "unpayableRecipientRejected",
+      "chain": "unichain",
+      "txHash": "0xb29079cdbb8b7d3d05edbeb2b2700b3c0c7a3c895a54ffcd248fa66a9b5dbbd7",
+      "expect": "revert",
+      "error": "UnpayableRecipient",
+      "observed": "reverted with UnpayableRecipient",
+      "ok": true,
+      "block": 69445439,
+      "link": "https://sepolia.uniscan.xyz/tx/0xb29079cdbb8b7d3d05edbeb2b2700b3c0c7a3c895a54ffcd248fa66a9b5dbbd7",
+      "replay": "block",
+      "label": "an order whose payout address is the USDC token itself is refused"
+    }
+  ],
+  "units": {
+    "gETH": "wei (18 dp)",
+    "USDC": "raw units (6 dp); 1000000 = 1 USDC",
+    "gas": "gas units"
+  },
+  "scoreboardNote": "Counts every order since deployment on both hooks (not only the controls). 2 of 311 orders are neither filled, refunded nor reclaimed: 2 of them were resting limit orders (0 open) at the time of this read, and a resting limit is refunded by the next clearing after its deadline, so it stays in this gap until another order arrives.",
+  "scoreboard": {
+    "orders": 311,
+    "filled": 305,
+    "refunded": 4,
+    "reclaimed": 0,
+    "skipped": 0,
+    "stuckOrders": 0,
+    "stuckCallbacks": 0,
+    "clearFailed": 0,
+    "batches": 199
+  }
+}

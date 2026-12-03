@@ -1,0 +1,53 @@
+{
+  "before": {
+    "reserves": {
+      "base": "12137740251276988",
+      "quote": "20985312"
+    },
+    "custody": {
+      "base": {
+        "base": "5422168088539737",
+        "quote": "11655834"
+      },
+      "unichain": {
+        "base": "6715572162737251",
+        "quote": "9329478"
+      }
+    },
+    "deficit": {
+      "base": {
+        "base": "0",
+        "quote": "0"
+      },
+      "unichain": {
+        "base": "0",
+        "quote": "0"
+      }
+    },
+    "midPriceX96": "136980004113502079053",
+    "rcBalance": "10671894300000000000"
+  },
+  "plan": {
+    "chunks": 8,
+    "buyUsdc": "890000",
+    "sellGeth": "514769035773045",
+    "totalUsdc": "7120000",
+    "totalGeth": "4118152286184360",
+    "gEth": {
+      "total": "12137740251276988",
+      "watermark": "3034435062819247",
+      "unichainBefore": "6715572162737251",
+      "unichainAfter": "2609774333411442",
+      "needed": "3681137099918005"
+    },
+    "usdc": {
+      "total": "20985312",
+      "watermark": "5246328",
+      "baseBefore": "11655834",
+      "baseAfter": "4557194",
+      "needed": "6409507"
+    }
+  },
+  "startLasnaBlock": "9851484",
+  "lreactStartWei": "10671894300000000000"
+}
