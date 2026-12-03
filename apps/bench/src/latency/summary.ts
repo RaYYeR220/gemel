@@ -33,6 +33,26 @@ const asc = (xs: number[]) => [...xs].sort((a, b) => a - b);
 const pct = (xs: number[], p: number) => (xs.length ? percentile(asc(xs), p) : null);
 const blockStats = (xs: number[]) => ({ p50: pct(xs, 50), p95: pct(xs, 95), max: xs.length ? Math.max(...xs) : null });
 
+/** The p95 tail, when all of it is one batch: which orders, and the percentile without that batch. */
+function tailOf(samples: LatencySample[], p95: number | null): LatencyStats['tail'] {
+  if (p95 === null) return null;
+  const batches = new Set(samples.filter((s) => s.latencyMs >= p95).map((s) => s.batchId));
+  if (batches.size !== 1) return null;
+  const [batchId] = batches;
+  const inBatch = samples.filter((s) => s.batchId === batchId);
+  const rest = samples.filter((s) => s.batchId !== batchId).map((s) => s.latencyMs);
+  const groups = new Set(inBatch.map((s) => s.group ?? null));
+  return {
+    batchId,
+    group: groups.size === 1 ? [...groups][0] : null,
+    orderIds: inBatch.map((s) => s.orderId).sort((a, b) => Number(BigInt(a) - BigInt(b))),
+    latencyMs: Math.max(...inBatch.map((s) => s.latencyMs)),
+    settleBlocks: Math.max(...inBatch.map((s) => s.settleBlocksAfterOrigin)),
+    p95WithoutMs: pct(rest, 95),
+    nWithout: rest.length,
+  };
+}
+
 function stats(samples: LatencySample[], resolutionMs: 200 | 1000): LatencyStats {
   const ms = asc(samples.map((s) => s.latencyMs));
   return {
@@ -82,6 +102,7 @@ function sampleOf(row: OrderRow, t: OrderTrace, latencyMs: number): LatencySampl
     clientMs: row.sentAtMs !== undefined && t.observedAtMs !== undefined ? Math.round(t.observedAtMs - row.sentAtMs) : null,
   };
   if (row.group) s.group = row.group;
+  if (row.retrace) s.retraced = true;
   return s;
 }
 
@@ -124,6 +145,8 @@ export interface SummaryMeta {
   lreact: LatencyResult['lreact'];
   method: string;
   context: LatencyResult['context'];
+  /** Lasna block interval over the run, measured by the caller from block headers. */
+  lasnaBlockSec?: NonNullable<LatencyResult['lasna']['blockSec']>;
 }
 
 /**
@@ -155,7 +178,11 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
   samples.sort((a, b) => a.originTsMs - b.originTsMs);
 
   const paths = Object.fromEntries(
-    PATHS.map((p) => [p, stats(samples.filter((s) => s.path === p), RESOLUTION[p.startsWith('base') ? 'base' : 'unichain'])]),
+    PATHS.map((p) => {
+      const mine = samples.filter((s) => s.path === p);
+      const st = stats(mine, RESOLUTION[p.startsWith('base') ? 'base' : 'unichain']);
+      return [p, { ...st, tail: tailOf(mine, st.p95Ms) }];
+    }),
   ) as LatencyResult['paths'];
   const byPhase = PHASES.flatMap((phase) =>
     CHAINS.flatMap((chain) => {
@@ -166,7 +193,7 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
 
   const groups = new Map<string, OrderRow[]>();
   for (const r of rows) if (r.group) groups.set(r.group, [...(groups.get(r.group) ?? []), r]);
-  const pairs = { sent: 0, bothFilled: 0, sameLasnaBlock: 0, sameBatch: 0 };
+  const pairs = { sent: 0, bothFilled: 0, sameLasnaBlock: 0, sameBatch: 0, split: [] as string[] };
   const bursts: LatencyResult['bursts'] = [];
   for (const [group, members] of groups) {
     const filled = members.filter((m) => m.trace && latencySample(m.trace) !== undefined).map((m) => m.trace!);
@@ -175,6 +202,7 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
       if (filled.length === 2) {
         pairs.bothFilled++;
         if (filled[0].seen!.lasnaBlock === filled[1].seen!.lasnaBlock) pairs.sameLasnaBlock++;
+        else pairs.split.push(group);
         if (filled[0].batch!.batchId === filled[1].batch!.batchId) pairs.sameBatch++;
       }
     } else if (members[0].phase === 'C') {
@@ -191,6 +219,7 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
   }
 
   const clientOf = (xs: LatencySample[]) => xs.map((s) => s.clientMs).filter((x): x is number => x !== null);
+  pairs.split.sort((a, b) => Number(a.split('-').pop()) - Number(b.split('-').pop()));
   const client = clientOf(samples);
   const clientChain = (chain: ChainKey) => {
     const ms = clientOf(samples.filter((s) => s.chain === chain));
@@ -218,7 +247,10 @@ export function summarize(rows: OrderRow[], moves: MoveTrace[], meta: SummaryMet
     byPhase,
     pairs,
     bursts,
-    lasna: { seenToClearBlocks: blockStats(samples.map((s) => s.seenToClearBlocks)) },
+    lasna: {
+      seenToClearBlocks: blockStats(samples.map((s) => s.seenToClearBlocks)),
+      ...(meta.lasnaBlockSec ? { blockSec: meta.lasnaBlockSec } : {}),
+    },
     client: {
       n: client.length,
       p50Ms: pct(client, 50),

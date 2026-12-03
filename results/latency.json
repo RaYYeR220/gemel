@@ -1,7 +1,7 @@
 {
   "schema": "gemel.latency/1",
-  "generatedAt": "2026-12-03T10:54:33.701Z",
-  "gitSha": "2115b3740d724e4f3f6089e35913405e4636646e",
+  "generatedAt": "2026-12-03T13:06:13.932Z",
+  "gitSha": "c9b910606dc91f01caa33c03e65bd7500e3b8f9a",
   "inputs": {
     "gitShaMeaning": "code version that wrote this file",
     "orders": "results/raw/latency-orders.jsonl",
@@ -26,6 +26,7 @@
       "startMs": 5000
     },
     "planned": 230,
+    "watchTimeoutMs": 120000,
     "rcFloorLreact": "4",
     "checkEvery": 20,
     "sizes": {
@@ -92,7 +93,8 @@
         "p50": 1,
         "p95": 1,
         "max": 1
-      }
+      },
+      "tail": null
     },
     "base-netted": {
       "n": 47,
@@ -111,6 +113,21 @@
         "p50": 1,
         "p95": 1,
         "max": 1
+      },
+      "tail": {
+        "batchId": 177,
+        "group": "C-0",
+        "orderIds": [
+          "123",
+          "124",
+          "125",
+          "126",
+          "127"
+        ],
+        "latencyMs": 7200,
+        "settleBlocks": 36,
+        "p95WithoutMs": 2800,
+        "nWithout": 42
       }
     },
     "unichain-solo": {
@@ -130,7 +147,8 @@
         "p50": 1,
         "p95": 1,
         "max": 1
-      }
+      },
+      "tail": null
     },
     "unichain-netted": {
       "n": 47,
@@ -149,6 +167,21 @@
         "p50": 1,
         "p95": 1,
         "max": 1
+      },
+      "tail": {
+        "batchId": 177,
+        "group": "C-0",
+        "orderIds": [
+          "114",
+          "115",
+          "116",
+          "117",
+          "118"
+        ],
+        "latencyMs": 5000,
+        "settleBlocks": 5,
+        "p95WithoutMs": 4000,
+        "nWithout": 42
       }
     }
   },
@@ -284,7 +317,12 @@
     "sent": 30,
     "bothFilled": 30,
     "sameLasnaBlock": 27,
-    "sameBatch": 27
+    "sameBatch": 27,
+    "split": [
+      "B-4",
+      "B-6",
+      "B-22"
+    ]
   },
   "bursts": [
     {
@@ -321,6 +359,13 @@
       "p50": 1,
       "p95": 1,
       "max": 1
+    },
+    "blockSec": {
+      "fromBlock": 9847369,
+      "toBlock": 9848045,
+      "intervals": 676,
+      "medianSec": 1,
+      "meanSec": 1.092
     }
   },
   "client": {
@@ -2376,7 +2421,8 @@
       "skips": 0,
       "latencyMs": 3000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "A-64",
@@ -2616,7 +2662,8 @@
       "skips": 0,
       "latencyMs": 3000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "A-72",
@@ -3606,7 +3653,8 @@
       "skips": 0,
       "latencyMs": 3000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "A-106",
@@ -3726,7 +3774,8 @@
       "skips": 0,
       "latencyMs": 4000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "A-110",
@@ -4491,7 +4540,8 @@
       "skips": 0,
       "latencyMs": 4000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "B-7-b",
@@ -5917,7 +5967,8 @@
       "skips": 0,
       "latencyMs": 5000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "C-0-u4",
@@ -6537,7 +6588,8 @@
       "skips": 0,
       "latencyMs": 4000,
       "resolutionMs": 1000,
-      "clientMs": null
+      "clientMs": null,
+      "retraced": true
     },
     {
       "key": "C-2-u1",
@@ -7148,7 +7200,7 @@
   "context": {
     "keeper": {
       "ms": 784,
-      "source": "Kairos, Reactive Omni buildathon (dorahacks.io/buidl/51561): a polling keeper on Base Sepolia"
+      "source": "a polling keeper, measured by another team with a different method, not on this setup"
     },
     "legacyBlockSec": 7,
     "text": "A keeper that polls one chain and acts on it is faster on raw latency. Gemel does not claim to beat it: what it measures is the full loop across two chains, where orders placed on Base and on Unichain clear in one batch at one price and are paid on their own chains, with no off-chain process. On legacy Reactive, with blocks about 7 s apart, every batch interval would add at least 6 s to the loop measured here."

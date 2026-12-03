@@ -1,147 +1,149 @@
-# Security notes: the demo signer
+# Security
 
-The `/app` page has five buttons that send real testnet orders without a wallet. A server-side key signs them. This
-page covers what that key can do and what stops it from being drained.
+Gemel runs on testnets only: Reactive Lasna, Base Sepolia and Unichain Sepolia. gETH is a test token and the USDC is Circle's testnet USDC. Nothing here describes a real-value deployment, and Gemel has had no external audit.
 
-## The key
+This page covers the contracts: what they trust, what they guarantee, what the owner can do, what our review found and what we changed. The live deployment runs commit `0762492`.
 
-- The key lives in one environment variable, `GEMEL_DEMO_KEY`, on the server. Only
-  `apps/web/lib/server/demo/signer.ts` reads it. That module starts with `import 'server-only'`, so a build fails if
-  any browser code imports it.
-- The key signs locally (viem `privateKeyToAccount`) and never leaves the process. Error messages name the variable,
-  never its value. Responses carry only an error code. The server log gets an error's name and first line, with
-  anything key-shaped masked.
-- A unit test (`demo_keyNeverInClientCode`, `demo_keyNeverInBuiltClientChunks`) checks that no client component
-  references the variable or the server modules, and that the built client chunks do not contain the variable name or
-  the key.
-- The key is a testnet-only demo key. It holds a few USDC and a little gETH and ETH per chain, and nothing else.
+## Scope
 
-## What a click can spend
-
-Sizes are fixed: a buy takes 0.2 USDC and a sell 0.00012 gETH. A burst sends five orders of each on the two chains.
-The "Empty Base's gETH" button sends one Base buy sized from the pool. It is the smallest buy that takes Base under the
-clearing contract's inventory watermark (a quarter of the gETH inventory), plus 10%. Nothing is sent in any of these
-cases:
-
-- The buy would cost more than `DEMO_DRAIN_MAX_USDC`, or more than the signer holds.
-- The clearing contract's gETH move slot holds the next move back: a move is still under way, or moves are paused after
-  a failed one.
-
-The button then shows Base's inventory, the reason, and the last inventory move. A deposit waiting to land also delays
-a move; no view exposes that, so the copy says so instead of claiming the move starts at once.
-
-## Limits
-
-| Variable | Default | Meaning |
+| contract | chain | role |
 |---|---|---|
-| `DEMO_IP_PER_MIN` | 6 | Clicks per visitor in any 60 s |
-| `DEMO_IP_PER_DAY` | 30 | Clicks per visitor per UTC day |
-| `DEMO_IP_ORDERS_PER_DAY` | 20 | Orders per visitor per UTC day; a burst counts as 10 |
-| `DEMO_DAILY_CAP` | 60 | Orders across all visitors per UTC day; a burst counts as 10 |
-| `DEMO_RC_FLOOR_LREACT` | 3 | The clearing contract's lREACT balance below which nothing is sent |
-| `DEMO_DRAIN_MAX_USDC` | 6 | The largest buy "Empty Base's gETH" may send |
+| `GemelHook` | Base Sepolia, Unichain Sepolia | Uniswap v4 hook. Takes exact-input swaps as orders held in ERC-6909 claims. Pays fills, refunds and LP payouts, and runs gETH teleports and USDC bridging when the clearing contract calls back. |
+| `GemelClearing` + `ClearingEngine` | Reactive Lasna | The single book for both chains. Clears batches at one price against one x·y=k curve, keeps the LP shares, resends lost callbacks, reconciles refused items and moves inventory. |
+| `Operations`, `LpOps`, `Outbox`, `Book`, `Ledger`, `BatchMath` | Reactive Lasna | Libraries of the clearing contract. |
+| `GemelToken` (gETH) | Base Sepolia, Unichain Sepolia | Test base asset. The hook mints and burns it to teleport inventory. |
 
-The visitor is identified by `x-real-ip`, or else the first `x-forwarded-for` entry. An IPv6 address counts by its
-/64, so one subscriber's prefix is one visitor. These headers are trusted because the host sets them: on Vercel, the
-platform overwrites `x-real-ip` and `x-forwarded-for` with the client's address, so a client cannot choose its own.
-Behind a host that passes these headers through from the client, the per-visitor limits would not hold. The global
-daily cap and the on-chain checks still would.
+Out of scope: Uniswap v4 core, OpenZeppelin, Reactive Network's system contract and callback proxies, Circle's CCTP v2 contracts and Forwarding Service, and the web app, SDK and demo signer.
 
-The limits are kept in memory, **per server instance**. A host that runs several instances at once multiplies them by
-the instance count, and a cold start resets them. The clearing contract's lREACT floor and the signer's own balances are
-on-chain checks, so they hold across instances.
+## Threat model
 
-A click counts against the limits once it passes its checks. Its orders are given back in two cases only: the click
-broadcast nothing, or the send endpoint definitively refused every broadcast it made. Anything that may have reached the
-chain counts as consumed. That includes a broadcast that timed out or got a gateway error. The click itself always
-counts.
+**Actors.** Traders, LPs, anyone calling a public function, Circle's forwarder (which can mint USDC to a hook), Reactive Network (which delivers origin logs and callbacks) and the owner.
 
-## Checks before anything is broadcast
+**Trusted.** Reactive Network delivers every subscribed log once and delivers callbacks only as the clearing contract requests them. The callback proxy authenticates the contract that requested a callback. The Uniswap v4 PoolManager holds custody. Circle mints what was burned.
 
-1. The click and order limits. A refusal answers `429` with `Retry-After`.
-2. The service guard. It refuses in any of these cases, answering `503 {reason}`, and the buttons show that reason:
-   - its reads did not answer within 8 s, or by 4 s before the click's end, whichever is sooner;
-   - the reads are stale;
-   - the pool is paused;
-   - the clearing contract owes Reactive, or is under its lREACT floor;
-   - a hook on a chain the click sends on owes its callback proxy. A hook's debt only delays its own fills.
-3. The action's plan: the side and size of each order. A drain the policy would not act on answers `409`.
-4. The signer's funds. The signer needs at least 0.0005 ETH on each chain it sends on. It also needs at least 0.5 USDC
-   or 0.0003 gETH in each input its orders take, or the orders' total if that is larger.
-5. The limits again, then the click is counted, all within the same tick.
-6. Inside the signer lock, the funds are checked again, against balances read afresh less what this instance has
-   broadcast and not seen confirmed. A broadcast stops counting 3 s after its receipt, or after 150 s without one. On
-   one server instance, two clicks at once cannot both spend the same USDC.
+**Not trusted.**
+- Anything a trader or LP supplies: recipient, amounts, limits and deadlines.
+- The order in which callbacks arrive.
+- CCTP transfers into a hook from third parties.
+- The origin chains' clocks beyond a 60-second margin (`RECLAIM_MARGIN = 60` in `ClearingState.sol`).
 
-Requests that a browser marks as coming from another site are refused.
+**Authentication.** Each hook callback must come from the chain's Reactive callback proxy, and its first argument must be the clearing contract's address. The proxy writes that argument into the payload itself. The clearing contract reacts only to:
+- logs from the configured hook on each configured chain,
+- Circle mints addressed to that hook,
+- Reactive's own Cron.
 
-## Nonces
+Every callback is idempotent by its id, so a resend only repeats the acknowledgement.
 
-The demo keeps no nonce count of its own. Each chain has one lock, and a click does this inside it:
+## What the tests guarantee
 
-1. Read the nonce `n`: the pending transaction count from the chain's send endpoint (`sepolia.base.org`,
-   `sepolia.unichain.org`). That endpoint faces the sequencer and counts what it has pooled.
-2. Check the funds afresh.
-3. Sign `n` (a burst signs `n` to `n + 4`) and broadcast.
-4. Keep holding the lock until the endpoint's pending count reaches one past the highest nonce whose broadcast was not
-   refused: `n + 1` for a swap, `n + 5` for a burst. The count is polled every 150 ms for at most 2.5 s, and never past
-   the click's end. A burst polls both chains at once, holding both locks, until 1.75 s before the click's end.
+The Foundry suite covers unit tests, fuzzing, stateful invariant campaigns, gas worst cases, and an in-process loop that runs both chains and the clearing contract together. After every reaction in that loop it checks:
 
-A count that cannot be read is no nonce: the click answers `503 busy` with `Retry-After`, nothing is signed, and its
-orders are given back.
+1. **Books balance.** Across both chains, inventory minus deficits plus inventory in flight equals the curve's reserves minus reserve debt.
+2. **No payout beyond custody.** A settlement pays only from free custody plus the inputs of the fills it pays in the same call. Inventory moves and LP payouts use free custody only.
+3. **Limits hold.** No fill pays less than the trader's `minOut`, and every order in a batch trades at one price.
+4. **k never falls on trading.** Rounding stays in the pool. Only LP flows, inventory moves and undone fills may lower k.
+5. **Every order ends exactly once**: filled, refunded or reclaimed. A reclaimed order can never also be paid, because the hook's order status decides.
+6. **gETH supply is conserved by teleports.** The burn and the mint each happen once per id, and the mint happens only after an acknowledged burn.
+7. **Bounded work.** Every reaction stays within a 750k gas budget, under Reactive's 900k cap. A reaction never reverts on a log from a configured source. Cron stops once nothing waits.
+8. **LP shares are valued only while no settlement is open**, so no fill used in a valuation can be undone later.
 
-If the count does not move in that time, the lock is released anyway. The next click, on this instance or any other,
-reads the count again. So a transaction that was dropped has its nonce used again, and one that was pooled is skipped.
+<!-- gemel:safety -->
+Foundry: 257 of 257 tests pass across 17 suites (0 failed); 10000 fuzz runs per test, invariants 256 runs of depth 64.
 
-Every demo transaction on a chain carries the same pinned fees:
+Live controls on the deployed pools, 10 transactions:
 
-| Chain | Tip | Fee cap |
+| result | control | chains |
 |---|---|---|
-| Base | 0.002 gwei | 0.1 gwei |
-| Unichain | 0.002 gwei | 0.05 gwei |
+| ✓ | a resting limit order cannot be reclaimed before its reclaim time | Base |
+| ✓ | a resting limit that cannot be met is refunded with its input intact | Unichain |
+| ✓ | an exact-output swap is refused by the hook | Base and Unichain |
+| ✓ | a swap with no order data is refused by the hook | Base and Unichain |
+| ✓ | an order below the minimum size is refused by the hook | Base and Unichain |
+| ✓ | an order whose payout address is the USDC token itself is refused | Base and Unichain |
 
-The caps are far above the testnets' base fees (0.005 and 0.0005 gwei when they were set). Because the fees never
-change, a transaction signed again at a nonce the pool already holds can never replace the pooled one: a replacement
-must pay more. That happens when the count lags behind the pool. The endpoint then answers `replacement transaction
-underpriced`, a refusal. The pooled transaction stands, and the click is refunded.
-No transaction is signed again within a click, and no broadcast is repeated.
+Every order since deployment on both hooks: 311 placed, 305 filled, 4 refunded, 0 reclaimed, 0 skipped; 0 stuck orders, 0 stuck callbacks, 0 failed clearings, over 199 batches. The other 2 were resting limit orders at the time of this read; the first clearing after a limit's deadline refunds it.
+<!-- /gemel:safety -->
 
-A burst takes the Base lock and then the Unichain lock, always in that order.
+## Admin powers
 
-A failed broadcast is sorted as follows:
+Each contract has one owner and no timelock. No admin path moves pool custody to an arbitrary address.
 
-- **Refused** (not sent): only the validation errors a node returns before a transaction enters its pool. These are
-  insufficient funds, intrinsic gas too low, a fee cap below the block's base fee, a gas limit above the block's, an
-  invalid sender, `nonce too low` and `replacement transaction underpriced`.
-- **Accepted:** `already known`, because the pool holds the transaction.
-- **Unknown:** everything else, including a broadcast with no answer within 4.5 s. It counts as sent and is returned
-  with its hash.
+**Clearing contract (`GemelClearing`)**
+- `configureChain`: binds a chain index to its hook and CCTP messenger and subscribes to their events. Once per index.
+- `setUsdc`: sets the USDC a chain's CCTP messenger mints. Once per chain.
+- `setBatchBlocks`: sets the batch length, from 1 to `MAX_BATCH_BLOCKS = 10` Reactive blocks. The deployment uses 1.
+- `setPaused`: pauses or unpauses trading. While paused, every waiting and resting order is refunded. Unpausing is refused while the pool owes reserve debt or a reserve is empty with shares out.
+- `setBridgeFee`: sets the CCTP fee offer, at most `MAX_BRIDGE_FEE_BPS = 100` (1%) plus a flat amount. It cannot change while a USDC move is under way.
+- `retryStuck`: sends a callback marked Stuck once more, unchanged. Hooks act once per id, so nothing is paid twice.
+- `abortMove`: writes off an inventory move that never landed. A late landing is credited back.
+- `clearShortfall`: forgets a recorded shortfall. This is inventory-policy bookkeeping only; no funds move.
+- While the pool owes reserve debt, deposits from the owner's address repay the debt instead of minting shares.
 
-The broadcast is sent exactly once, to exactly one endpoint: no request retry, and no second endpoint. A second attempt
-of a transaction that already reached the pool can come back `nonce too low` (if it was mined in between). That would
-read as a refusal and refund an order that was sent. A second endpoint can answer for a different pool. One attempt
-keeps the answer, or its absence, true.
+**Hook (`GemelHook`)**
+- `pause` / `unpause`: stops and restarts new swaps and deposits. Reclaims, withdraw requests and callbacks keep working.
+- `setRemoteHook`: binds the other chain's hook, which is the mint recipient for every USDC move. Once.
 
-## Time limit per click
+**gETH (`GemelToken`)**
+- `setHook`: binds the hook that may mint and burn. Once.
+- `ownerMint`: mints for seeding, capped at `OWNER_MINT_CAP = 1,000` gETH over the token's lifetime. gETH minted this way and sold into the pool takes the pool's USDC like any other gETH.
 
-Each click has 18 s from its arrival.
+## Findings and what we did
 
-- **Reads and lock.** Every step before a broadcast must end by 4 s before the click's end: the guard's reads, the
-  quote, the wait for the signer lock (at most 8 s), the pending-count read, the fresh balance read and signing. A
-  burst's steps end 1.75 s earlier still, for its timing. A click that misses this answers `503 busy` with
-  `Retry-After`; it broadcast nothing, so its orders are given back.
-- **Requests.** Every request the demo signer makes to an endpoint gives up after 4 s. Reads are tried once more; the
-  broadcast is not.
-- **Broadcast.** A broadcast is waited for for at most 4.5 s.
-- **Receipts.** The pending-count poll stops at the click's end (for a burst, 1.75 s before it), and the receipt wait
-  stops at the click's end. An order whose receipt has
-  not come by then is returned as pending, with its transaction hash linked on the page.
-- **Endpoint outcomes.** A broadcast with no clear answer answers `502` with its hash. A transaction that confirmed
-  without placing an order answers `502` with its hash. A broadcast the endpoint refused answers `502`, and nothing was
-  sent.
-- **Bursts.** A burst returns every transaction it handed to an endpoint: as an order, as pending, or as failed.
+These findings come from our own review of `contracts/src` at commit `da17bb1`. Each one has a reproducing test. Fixes are in commits `982c650` and `0762492`, and the live deployment runs `0762492`.
 
-When a drain is refused, the last inventory move is waited for for at most 4 s. The answer then goes out without it.
+| id | finding | severity | status |
+|---|---|---|---|
+| F1 | Public gETH faucet | High | Fixed: faucet removed |
+| F2 | Unpayable recipients | Medium | Fixed: refused at placement |
+| F3 | Fee-free cross-chain netting | Medium | Design property |
+| F4 | Dust LP exits | Medium | Fixed: refused, one waiting exit per LP |
+| F5 | Queue flooding | Medium | Operational limits |
+| F6 | Fill not bound to order content | Low | Known limit |
+| F7 | Resting-set squatting | Low | Known limit |
+| F8 | Cross-chain share authority | Low | Known limit |
 
-The longest a click can take is the 14 s by which every step before a broadcast must end, plus the 4.5 s broadcast cap:
-18.5 s, inside the route's 30 s.
+**F1. The public gETH faucet made gETH free, so the pool's USDC could be drained.** Anyone could claim gETH from any number of addresses and sell it into the pool for the LPs' USDC.
+*Fixed in [`982c650`]({{REPO_URL}}/commit/982c650).* The faucet is gone. gETH now comes from two places only: the hook's teleport mint, which needs an acknowledged burn on the other chain, and the capped owner mint. Testers get gETH by buying it in the pool with Circle's testnet USDC. Tests: `test_noPublicMint`, `test_ownerMint_capped` (`contracts/test/GemelToken.t.sol`).
+
+**F2. Anyone could pause the pool with a recipient that cannot be paid.** Circle's USDC refuses transfers to blacklisted addresses, including its own. A sell order to such a recipient, paired in one batch with the sender's own crossing buy, would leave the pool owing gETH and pause trading until the owner repaid.
+*Fixed in [`982c650`]({{REPO_URL}}/commit/982c650) and [`0762492`]({{REPO_URL}}/commit/0762492).* The hook refuses at placement (`UnpayableRecipient`) any recipient that is the USDC or gETH contract, or that USDC reports blacklisted. A deposit from a blacklisted LP is refused as well. `0762492` adds the same check on the LP who requests a withdrawal, since the payout goes to the requester. Tests: `test_F2_*` in `contracts/test/audit/AuditRegressions.t.sol`.
+*Known limit:* an address blacklisted after its order was placed is not caught. Its payout fails, the order is skipped and reversed, and if that batch already paid others from the order's input, the chain owes that input until inventory arrives.
+
+**F3. Cross-chain netted volume pays no fee, but moving the inventory it shifts costs the pool.** A sell on one chain and a buy on the other net against each other at the batch price, with no LP fee, following the CoW convention that the surplus goes to traders. Netting still shifts inventory between the chains.
+*Design property.* LPs fund rebalancing: when a chain falls below its watermark, the clearing contract moves inventory back, and a USDC move pays Circle's CCTP fee out of the pool. Moves happen only below the watermark (a quarter of an asset's inventory across both chains, `Operations.sol`), not after every netted trade. The fee of the live USDC move is in [PROOF.md](../PROOF.md#inventory-moves).
+
+**F4. Dust LP exits could hold back real ones.** Tiny withdraw requests were valid. They queued in order, held back larger exits and spent the clearing contract's Reactive gas.
+*Fixed in [`982c650`]({{REPO_URL}}/commit/982c650).* An exit whose two legs are both under `MIN_LP_BASE` (0.001 gETH) and `MIN_LP_QUOTE` (1 USDC) is refused unless it redeems the LP's whole balance. Each LP may have one waiting exit; a second is refused while the first waits. `0762492` shares these minimums with the hook's deposit minimum (`GemelTypes.sol`). Tests: `test_exit_dustRefusedUnlessWholeBalance`, `test_exit_oneWaitingPerLp` (`contracts/test/GemelClearing.ops.t.sol`) and `test_F4_oneShareExitSpamNoLongerStarvesARealExit` (`contracts/test/audit/AuditRegressions.t.sol`).
+
+**F5. Order floods.** A clearing takes at most `MAX_OPEN_PER_CLEAR = 10` queued orders, oldest first, and a market order is refunded after `MARKET_MAX_WAIT = 30` seconds. A flood of minimum-size orders (`MIN_BUY_IN` = 0.1 USDC, `MIN_SELL_IN` = 0.0001 gETH) could push other market orders past that window, and every order spends the clearing contract's Reactive balance.
+*Operational limits.* The live demo has daily and per-visitor caps (`DEMO_DAILY_CAP`, `DEMO_IP_PER_MIN`, `DEMO_IP_PER_DAY`) and refuses to send while the clearing contract's balance is under `DEMO_RC_FLOOR_LREACT`. We watch the balance and top it up. There is no per-sender cap on-chain.
+
+**F6. A settlement names the order id, not the order's content.** If an origin-chain reorganisation reassigned order ids after Reactive read them, a fill could pay the order that now holds the id.
+*Known limit.* On these OP-stack chains, that takes a reorg of the unsafe head after the clearing contract has read the order.
+
+**F7. The resting book is small.** It holds `MAX_RESTING = 4` limit orders (`Book.sol`). Four far-from-market limit orders fill it. Until they expire, within `LIMIT_MAX_TTL = 3600` seconds, a new limit order that does not cross at once is refunded.
+*Known limit.*
+
+**F8. Shares are keyed by address alone.** A withdraw request is accepted from the same address on either chain.
+*Known limit.* See "The same address is paid on both chains" below.
+
+### Checked, no change needed
+
+- **Callback authentication end to end**, including a callback that another Reactive contract requests to the clearing contract itself. The payload rewrite breaks the decoding of any forged log.
+- **Storage layout.** The clearing contract and its delegate-called engine share an identical layout.
+- **Event sources.** No event source the clearing contract acts on can be spoofed. A third-party CCTP transfer into a hook can only add to the pool.
+- **Repository.** No secrets in the repository history.
+
+## Known limits
+
+- **Reserve debt needs the owner.** If an undone fill needs more than a reserve holds, the pool pauses itself until the owner repays the debt and restores the market ratio.
+- **The same address is paid on both chains.** If a withdrawal is larger than the requested chain holds, the rest is paid on the other chain, to the same address. A contract wallet that does not control the same address on both chains should withdraw only what the requested chain holds.
+- **A payout refused after placement.** See F2: a recipient blacklisted after placing an order leaves its chain owing that input until inventory arrives.
+- **A pending deposit can delay rebalancing.** A steady stream of small deposits can delay watermark moves. Moves forced by a shortfall still run.
+- **Reactive running costs.** Every order and LP request costs the clearing contract Reactive gas. If its balance runs out, nothing new is processed until it is topped up. Traders can still reclaim inputs directly on the hook after the timeout.
+- **No owner withdrawal of lREACT or ETH.** The clearing contract's lREACT and each hook's ETH reserve at its callback proxy can be spent only on Reactive fees. The owner has no function that takes them back.
+- **Sequencer ordering across batches.** Inside a batch, order position buys nothing. A sequencer that delays or censors an order can still push it into a later batch.
+
+## The public demo signer
+
+The judge demo signs testnet orders server-side with one shared key, behind per-visitor and daily limits. How the key, limits, checks, nonces and the per-click time limit work: [docs/demo-signer.md](demo-signer.md).

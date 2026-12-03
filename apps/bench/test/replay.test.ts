@@ -369,5 +369,12 @@ describe('replay result', () => {
       if (Math.sign(start) !== Math.sign(perTrade)) expect(r.claims.traderCost).toContain(`At the ${s.depth} level the edge is definition-sensitive`);
     }
     expect(r.controlWins.length).toBeGreaterThan(0);
+    // The swaps left out below the hook's minimum are disclosed with their count and share of volume.
+    expect(r.notes?.[0]).toContain(
+      `${r.n.dropped.toLocaleString('en-US')} of the tape's ${(r.n.replayed + r.n.dropped).toLocaleString('en-US')} swaps`,
+    );
+    expect(r.notes?.[0]).toContain(`${(r.n.droppedVolumeShare * 100).toFixed(3)}% of the tape's volume`);
+    // Written from a clean tree: the recorded commit holds the code that produced it.
+    expect(r.inputs.gitDirty).toBe(false);
   });
 });

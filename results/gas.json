@@ -1,0 +1,157 @@
+{
+  "schema": "gemel.gas/1",
+  "generatedAt": "2026-12-03T13:19:02.389Z",
+  "gitSha": "a69cebe0c7e2de8ed500df692cbc0277b785ca2d",
+  "gitShaMeaning": "code version that wrote this file; the Gas tests ran against the contracts at this commit, the live transactions are of the v2 deployment",
+  "cap": 900000,
+  "harness": {
+    "command": "forge test --match-contract Gas -vv --json",
+    "budget": 750000,
+    "tests": 7,
+    "passed": 7,
+    "figures": [
+      {
+        "test": "test_everyLoopReaction_under750k",
+        "label": "heaviest: clearing",
+        "gas": 482295
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_deficitVariant",
+        "label": "(b) clearing with debts and closed entries",
+        "gas": 747432
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) deposit matures",
+        "gas": 242382
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) LP payout sent",
+        "gas": 146548
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) teleportOut planned",
+        "gas": 145257
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) bridgeUsdcOut planned",
+        "gas": 166204
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) teleportIn sent",
+        "gas": 90037
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) absorbUsdc sent",
+        "gas": 112156
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) WithdrawRequested",
+        "gas": 314945
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) LiquidityDeposited",
+        "gas": 142207
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) MintAndWithdraw",
+        "gas": 53259
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+        "label": "(e) heaviest LP or inventory job",
+        "gas": 314945
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_mostSettlements",
+        "label": "(a') clearing, every order filled, 13 + 1 items in 2 settlements",
+        "gas": 605222
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_orderStreakHeaviestClearing",
+        "label": "(c) order-streak check + heaviest clearing",
+        "gas": 737680
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_resendFourSettlements",
+        "label": "(d) resend step, 4 settlements, 48 items",
+        "gas": 375128
+      },
+      {
+        "test": "test_worstCaseReaction_under750k_shortBothAssets",
+        "label": "(a) clearing, short on both assets, cleared twice, 2 settlements",
+        "gas": 713721
+      }
+    ],
+    "worstClearing": {
+      "test": "test_worstCaseReaction_under750k_deficitVariant",
+      "label": "(b) clearing with debts and closed entries",
+      "gas": 747432
+    },
+    "deficitVariant": {
+      "test": "test_worstCaseReaction_under750k_deficitVariant",
+      "label": "(b) clearing with debts and closed entries",
+      "gas": 747432
+    },
+    "heaviestOpsJob": {
+      "test": "test_worstCaseReaction_under750k_heaviestOpsJob",
+      "label": "(e) heaviest LP or inventory job",
+      "gas": 314945
+    },
+    "heaviestLoopReaction": {
+      "test": "test_everyLoopReaction_under750k",
+      "label": "heaviest: clearing",
+      "gas": 482295
+    },
+    "resendSettlements": {
+      "test": "test_worstCaseReaction_under750k_resendFourSettlements",
+      "label": "(d) resend step, 4 settlements, 48 items",
+      "gas": 375128
+    }
+  },
+  "live": {
+    "deployment": "v2 (commit 0762492)",
+    "batchId": 18,
+    "filled": 14,
+    "waiting": 0,
+    "clearing": {
+      "available": true,
+      "what": "batch 18 clearing reaction (BatchCleared)",
+      "chain": "lasna",
+      "tx": "0x8de33e629ed8f323fc896cab1dd3911a5d0510a169310989b51d0dfcd7fbc6b6",
+      "block": 9840355,
+      "gasUsed": 621409
+    },
+    "settles": [
+      {
+        "available": true,
+        "what": "Base settle callback, 12 items",
+        "chain": "base",
+        "tx": "0x1c95db6476225ed036d1362362209ef3969cc77c405836cc632a9c361748b39a",
+        "block": 66820914,
+        "gasUsed": 531339
+      },
+      {
+        "available": true,
+        "what": "Unichain settle callback, 2 items",
+        "chain": "unichain",
+        "tx": "0xe55d77a8186de416979861452c5a03eff63d3c95dd7b06121a35844e56ecbbb8",
+        "block": 69433624,
+        "gasUsed": 201091
+      }
+    ]
+  },
+  "notes": [
+    "Harness figures are gas of whole transactions in a Foundry test (intrinsic gas included, contracts cold) against a system contract that charges per callback request as Lasna does; each shape is the heaviest job a tick can be asked to do.",
+    "The live figure is the gasUsed of the batch-18 clearing reaction receipt on Lasna, read now; batch 18 is the fullest clearing the v2 deployment has seen (10 queued plus 4 resting orders), placed on purpose (contracts/deployments/spike.md, \"The fullest clearing\"). It is the worst batch so far, not the worst possible one.",
+    "Settle callbacks run on Base and Unichain under their own gas limits, not Reactive's cap; their gasUsed is read from the receipts."
+  ]
+}
