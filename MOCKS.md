@@ -18,6 +18,7 @@ Gemel runs on public testnets with real infrastructure wherever a testnet has it
 These scripts trade so that something can be measured. None of them is part of Gemel, and Gemel's loop needs none of them to run.
 
 - **The latency runner** (`apps/bench/src/latency/`) sends solo orders, timed cross-chain pairs and bursts from the bench key, then traces each one. Every order is a real swap through the route above.
+- **The inventory-move run** (`apps/bench/src/moves.ts`) sends netted cross-chain pairs from two test accounts. Custody drifts between the chains while the curve barely moves, and the clearing contract then moves inventory on its own. **The LP round trip** (`apps/bench/src/lp.ts`) and **the negative controls** (`apps/bench/src/safety.ts`) act as an LP and as a trader from the bench key.
 - **The replay's arbitrageur** (`contracts/test/replay/ArbMath.sol`) trades the two control pools back toward each other in the replay.
 - **The control slice's noise and arbitrage scripts** trade the plain pools in the live comparison: noise orders open a gap, and the arbitrage closes it.
 - **The live demo** at {{LIVE_URL}}/app signs on the server with one demo key (`GEMEL_DEMO_KEY`), within the caps set by `DEMO_DAILY_CAP`, `DEMO_IP_PER_MIN`, `DEMO_IP_PER_DAY`, `DEMO_RC_FLOOR_LREACT` and `DEMO_DRAIN_MAX_USDC`. Visitors don't sign anything. Their clicks become orders from that key.

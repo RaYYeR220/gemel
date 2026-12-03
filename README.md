@@ -80,12 +80,12 @@ flowchart LR
   RC -- "4 settle" --> HU
   TB -- "5 deposit" --> HB
   HB -- "5 LiquidityDeposited" --> RC
-  RC -. "6 LP payout" .-> HU
-  RC -. "7 teleportOut: burn gETH" .-> HB
-  RC -. "7 teleportIn: mint gETH" .-> HU
-  HB -. "8 burn USDC" .-> CCTP
-  CCTP -. "8 forwarded mint" .-> HU
-  CCTP -. "8 MintAndWithdraw" .-> RC
+  RC -- "6 LP payout" --> HU
+  RC -- "7 teleportOut: burn gETH" --> HB
+  RC -- "7 teleportIn: mint gETH" --> HU
+  HB -- "8 burn USDC" --> CCTP
+  CCTP -- "8 forwarded mint" --> HU
+  CCTP -- "8 MintAndWithdraw" --> RC
 ```
 
 1. A trader swaps into the Gemel pool on Base Sepolia or Unichain Sepolia. The hook is an async v4 hook: it takes the input as ERC-6909 claims, runs no AMM math and emits `OrderPlaced`.
@@ -94,7 +94,7 @@ flowchart LR
 4. It pays each fill on the order's own chain with a settle callback. The hook pays from custody.
 5. After each batch it checks custody per chain. If a chain is short, it moves inventory there: gETH by teleport, USDC over CCTP v2.
 
-Solid arrows ran live on the current deployment. Dotted ones are built and tested, and ran live on earlier deployments. Every arrow's transactions are in [docs/architecture.md](docs/architecture.md).
+Every arrow ran live on the current deployment, and [docs/architecture.md](docs/architecture.md) links its transactions.
 
 ## Try it
 
@@ -163,7 +163,32 @@ Reads need no key. Writes (`swap`, `lp`, `reclaim`) sign with `GEMEL_TRADER_KEY`
 | Unichain | gETH | [`0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b`](https://sepolia.uniscan.xyz/address/0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b) |
 <!-- /gemel:proof-addresses -->
 
-[PROOF.md](PROOF.md) lists full loops with their transactions: the order, the Lasna reaction, the Lasna clearing and the settle. It also has the inventory moves and the negative controls. `pnpm proof:check` re-reads every receipt and every address from public RPCs.
+Inventory that moved between the chains on its own, burn to landing:
+
+<!-- gemel:proof-moves -->
+| move | direction | amount | burn tx | Lasna plan tx | landing tx | burn to landing | trigger to landing (upper bound) | CCTP fee |
+|---|---|---|---|---|---|---|---|---|
+| gETH teleport | Base → Unichain | 0.004988 gETH | [0x9a3bff53…](https://sepolia.basescan.org/tx/0x9a3bff53bfeb54b4699eae43091f5237d6ffc0d049bacd39166ca7e699f36d2d) | [0xb4f72c44…](https://lasna.reactscan.net/tx/0xb4f72c44b45ff724f80381934fdb5690b68bebb256ce25279d4c18cc35e71be8) | [0xef2c5822…](https://sepolia.uniscan.xyz/tx/0xef2c58220151f5efe6155d1b5ffdc36f659b83b7198ac1151c003a1c4e13642a) | 6.60 s | 7.00 s | – |
+| USDC over CCTP v2 | Unichain → Base | 8.579986 USDC | [0x722fdfef…](https://sepolia.uniscan.xyz/tx/0x722fdfef70781758f82339b211d78d61739e5707288cb615a2ce7329e6b4aa81) | [0x35211739…](https://lasna.reactscan.net/tx/0x35211739af4aa7ee8d6cf9fb53c02cf1d88de0d4bf40153c43f9567b2bdcfb3d) | [0x9f9de8c3…](https://sepolia.basescan.org/tx/0x9f9de8c347b39dd4c44a2d5c5078a087ff086a48125a4aa3a5b3483b86056451) | 8.00 s | 10.80 s | 0.071715 USDC |
+
+the triggering batch is the latest batch with an order on the receiving chain cleared before the move was planned; trigger to landing counts from that batch's settlement on the receiving chain, so it is an upper bound on trigger to landing (the crossing may have come in an earlier batch). burn to landing is the directly observed figure.
+
+burn to landing spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (its block-time resolution) and any clock offset between the chains.
+<!-- /gemel:proof-moves -->
+
+An LP round trip across the chains: deposit on one, every share withdrawn on the other:
+
+<!-- gemel:proof-lp -->
+| step | chain | transaction | detail |
+|---|---|---|---|
+| deposit | Base | [0x224b6a1a…](https://sepolia.basescan.org/tx/0x224b6a1aa80adaa4558acd78db9699b5aab05dc47c47cce482aec2822b62053e) | 1.7 USDC and 0.001025 gETH |
+| shares minted | Lasna | [0xf07d4fe0…](https://lasna.reactscan.net/tx/0xf07d4fe0f5deabbb95570fc3f90092a52187da1d947163df7c88333495c843ef) | 9.90 s after the deposit was handed to the RPC (local clock, polled every 500 ms) |
+| withdraw request | Unichain | [0x19a345af…](https://sepolia.uniscan.xyz/tx/0x19a345af02eb8f5bad389bc9e47926e9b04bd39526c25f4a9be4751e1c3a3164) | all shares |
+| valued, shares burned | Lasna | [0x8828c6bd…](https://lasna.reactscan.net/tx/0x8828c6bd1ffb8d2f3fd11c2bee3f13822f5016f3efa534fc9009dd1307a67984) | Lasna block 9853565 |
+| payout (paid) | Unichain | [0x728dc37f…](https://sepolia.uniscan.xyz/tx/0x728dc37f967eb68f10a80b17cb4aa672b00cd6856c66a58bdd2be3a1fd36b371) | 3.00 s after the request; 1.699999 USDC and 0.001025 gETH |
+<!-- /gemel:proof-lp -->
+
+[PROOF.md](PROOF.md) lists full loops with their transactions: the order, the Lasna reaction, the Lasna clearing and the settle. It also has the inventory moves, the LP round trip and the negative controls. `pnpm proof:check` re-reads every receipt and every address from public RPCs.
 
 <!-- gemel:safety -->
 Foundry: 257 of 257 tests pass across 17 suites (0 failed); 10000 fuzz runs per test, invariants 256 runs of depth 64.
@@ -232,7 +257,8 @@ Keys are read from the environment only. Export them from your own key store and
 
 - **A polling keeper is faster at raw latency.** Gemel does not claim to beat one. It runs the full loop across two chains at one price, with no off-chain process.
 - **Fills land ~2–4 s after the order.** A plain pool fills in the same block.
-- **CCTP moves take 6–8 s.** USDC inventory reaches the other chain that much later than gETH does.
+- **Inventory moves take 6–8 s.** That is burn to landing, for a gETH teleport and for a USDC move over CCTP alike (measured above). An order that waits for inventory waits that long.
+- **An expired limit order is refunded at the next clearing, not on a timer.** Resting orders don't keep Reactive's Cron running, so the refund comes with the first clearing after the deadline, once another order arrives.
 - **Fees.** Gemel's curve charges 0.30% (`FEE_PIPS = 3000`). The real Base and Unichain WETH/USDC pools charge 0.05%, so on fees alone they are cheaper for traders today. The replay numbers above give the size.
 - **LPs earned slightly less than the control in the replay.** Volume that nets inside a batch pays no LP fee: its surplus goes to traders.
 - **A sequencer can still delay or censor an order into a later batch.** Batching removes ordering games inside a batch, not across batches.

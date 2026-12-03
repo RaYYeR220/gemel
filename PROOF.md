@@ -94,41 +94,9 @@ the triggering batch is the latest batch with an order on the receiving chain cl
 burn to landing spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (its block-time resolution) and any clock offset between the chains.
 <!-- /gemel:proof-moves -->
 
-Both lanes also ran live on an earlier deployment (commit `84f8cb3`, recorded in `contracts/deployments/spike.md`):
-
-| lane | step | transaction |
-|---|---|---|
-| gETH teleport | move planned on Lasna | [0xd4f3c128…](https://lasna.reactscan.net/tx/0xd4f3c128870e61d22ade9f0a147aa076f78d5df5cd7484d8c47fc41bbf814f18) |
-| gETH teleport | `teleportOut` on Base: burn | [0xed7d7916…](https://sepolia.basescan.org/tx/0xed7d7916c8cb37fc2e0b9da705fdef1e15f6782a831fb562ea0e822c98279007) |
-| gETH teleport | `teleportIn` on Unichain: mint | [0x28773d66…](https://sepolia.uniscan.xyz/tx/0x28773d66d8ea295d03f03e86cebad02c8a7f20127b5703d4fa6c5a3b8fe7d74d) |
-| USDC over CCTP v2 | move planned on Lasna | [0xf5a833cb…](https://lasna.reactscan.net/tx/0xf5a833cb071d882b5d6da9554a8cc5dd43da5aecf1046c6788839eadedf26d80) |
-| USDC over CCTP v2 | `bridgeUsdcOut` on Base: CCTP burn | [0xffa8a445…](https://sepolia.basescan.org/tx/0xffa8a445d31a1e0deab31bcb60e7dccfd79bcb34bc452ac0b67ad35610b2be0e) |
-| USDC over CCTP v2 | Circle's forwarded mint into the Unichain hook | [0x84811e54…](https://sepolia.uniscan.xyz/tx/0x84811e5437c8e5b157469321aa20cb5876e88560dedb461df85f30be14738137) |
-| USDC over CCTP v2 | Lasna reaction to `MintAndWithdraw` | [0xf8ebb843…](https://lasna.reactscan.net/tx/0xf8ebb843b0509a335796e0615017397162c8211b96c99a7528627277a5216e34) |
-| USDC over CCTP v2 | `absorbUsdc` requested on Lasna | [0xc22e99d5…](https://lasna.reactscan.net/tx/0xc22e99d54424a751e1a2d9ff1b146d9125a3831f48b2567742201f4b2dd20064) |
-| USDC over CCTP v2 | `absorbUsdc` on Unichain | [0x4a47307d…](https://sepolia.uniscan.xyz/tx/0x4a47307d7a355420bee22f81d72031f50fa93d421b206fc57c0c977bd87a97ee) |
-
 ## LP deposit and exit
 
-The live deployment's seed deposits, one per chain, and the reactions that minted their shares:
-
-| step | transaction |
-|---|---|
-| deposit on Base | [0xb767c1eb…](https://sepolia.basescan.org/tx/0xb767c1eb34cd045570d7a9b93408034ecc1dba5df94e1dbd81e74c069ba660dc) |
-| shares minted on Lasna | [0x68eb88b2…](https://lasna.reactscan.net/tx/0x68eb88b2b9cf51da7f14e2c0d7bc317eb5f29b8fc59ee6470e01b126610c44a1) |
-| deposit on Unichain | [0x4278d572…](https://sepolia.uniscan.xyz/tx/0x4278d5720d7cc04a0290802982636da34fbe2458469db08bf560c3b4fbf01bd8) |
-| shares minted on Lasna | [0x486b9b6f…](https://lasna.reactscan.net/tx/0x486b9b6fbbb2cdd35a657414e5c803481ac2abbc80024ffae7543a8fdd9428d5) |
-
-A full exit, on the previous deployment (commit `da17bb1`), before the current one replaced it. The request was made on Unichain and valued on Lasna. Unichain paid what it held and Base paid the rest, to the same address:
-
-| step | transaction |
-|---|---|
-| `requestWithdraw` on Unichain | [0x8d879dad…](https://sepolia.uniscan.xyz/tx/0x8d879dad56e86a03e9bd9480b98f04faf3c7f7dfce6b543117cc86e5600ea74f) |
-| valued, shares burned on Lasna | [0x919f91d6…](https://lasna.reactscan.net/tx/0x919f91d6a4add1327d1b8698e4cd31833cc9f4d514ac9800a0d715c91db0eaff) |
-| paid on Unichain | [0xa382fadc…](https://sepolia.uniscan.xyz/tx/0xa382fadcfc1c65f0b3d9205e7e00757b9f0e69f39e39cad23f1a25cbca33ea5e) |
-| paid on Base | [0xbe25a169…](https://sepolia.basescan.org/tx/0xbe25a1699c0def57f871f6c53a9cbc7d73d05d552b1ba8ada173a13199976dd1) |
-
-A full round trip on the current deployment: deposit, shares at maturity, withdraw request, valuation on Lasna, payout.
+A full round trip on the current deployment: a deposit on Base, its shares at maturity, a request on Unichain to withdraw every share, the valuation on Lasna, and the payout.
 
 <!-- gemel:proof-lp -->
 | step | chain | transaction | detail |
@@ -139,6 +107,15 @@ A full round trip on the current deployment: deposit, shares at maturity, withdr
 | valued, shares burned | Lasna | [0x8828c6bd…](https://lasna.reactscan.net/tx/0x8828c6bd1ffb8d2f3fd11c2bee3f13822f5016f3efa534fc9009dd1307a67984) | Lasna block 9853565 |
 | payout (paid) | Unichain | [0x728dc37f…](https://sepolia.uniscan.xyz/tx/0x728dc37f967eb68f10a80b17cb4aa672b00cd6856c66a58bdd2be3a1fd36b371) | 3.00 s after the request; 1.699999 USDC and 0.001025 gETH |
 <!-- /gemel:proof-lp -->
+
+The live deployment's seed deposits, one per chain, and the reactions that minted their shares:
+
+| step | transaction |
+|---|---|
+| deposit on Base | [0xb767c1eb…](https://sepolia.basescan.org/tx/0xb767c1eb34cd045570d7a9b93408034ecc1dba5df94e1dbd81e74c069ba660dc) |
+| shares minted on Lasna | [0x68eb88b2…](https://lasna.reactscan.net/tx/0x68eb88b2b9cf51da7f14e2c0d7bc317eb5f29b8fc59ee6470e01b126610c44a1) |
+| deposit on Unichain | [0x4278d572…](https://sepolia.uniscan.xyz/tx/0x4278d5720d7cc04a0290802982636da34fbe2458469db08bf560c3b4fbf01bd8) |
+| shares minted on Lasna | [0x486b9b6f…](https://lasna.reactscan.net/tx/0x486b9b6fbbb2cdd35a657414e5c803481ac2abbc80024ffae7543a8fdd9428d5) |
 
 ## Negative controls
 
@@ -160,3 +137,30 @@ Transactions that must fail or be refunded, and are:
 <!-- /gemel:proof-negatives -->
 
 Every refusal also has a test in the Foundry suite. The review findings behind them are in [docs/security.md](docs/security.md).
+
+## Earlier deployments
+
+The same paths ran on earlier deployments of the contracts too, and `proof:check` verifies these transactions as well.
+
+Both inventory lanes, on the preview deployment (commit `84f8cb3`, recorded in `contracts/deployments/spike.md`):
+
+| lane | step | transaction |
+|---|---|---|
+| gETH teleport | move planned on Lasna | [0xd4f3c128…](https://lasna.reactscan.net/tx/0xd4f3c128870e61d22ade9f0a147aa076f78d5df5cd7484d8c47fc41bbf814f18) |
+| gETH teleport | `teleportOut` on Base: burn | [0xed7d7916…](https://sepolia.basescan.org/tx/0xed7d7916c8cb37fc2e0b9da705fdef1e15f6782a831fb562ea0e822c98279007) |
+| gETH teleport | `teleportIn` on Unichain: mint | [0x28773d66…](https://sepolia.uniscan.xyz/tx/0x28773d66d8ea295d03f03e86cebad02c8a7f20127b5703d4fa6c5a3b8fe7d74d) |
+| USDC over CCTP v2 | move planned on Lasna | [0xf5a833cb…](https://lasna.reactscan.net/tx/0xf5a833cb071d882b5d6da9554a8cc5dd43da5aecf1046c6788839eadedf26d80) |
+| USDC over CCTP v2 | `bridgeUsdcOut` on Base: CCTP burn | [0xffa8a445…](https://sepolia.basescan.org/tx/0xffa8a445d31a1e0deab31bcb60e7dccfd79bcb34bc452ac0b67ad35610b2be0e) |
+| USDC over CCTP v2 | Circle's forwarded mint into the Unichain hook | [0x84811e54…](https://sepolia.uniscan.xyz/tx/0x84811e5437c8e5b157469321aa20cb5876e88560dedb461df85f30be14738137) |
+| USDC over CCTP v2 | Lasna reaction to `MintAndWithdraw` | [0xf8ebb843…](https://lasna.reactscan.net/tx/0xf8ebb843b0509a335796e0615017397162c8211b96c99a7528627277a5216e34) |
+| USDC over CCTP v2 | `absorbUsdc` requested on Lasna | [0xc22e99d5…](https://lasna.reactscan.net/tx/0xc22e99d54424a751e1a2d9ff1b146d9125a3831f48b2567742201f4b2dd20064) |
+| USDC over CCTP v2 | `absorbUsdc` on Unichain | [0x4a47307d…](https://sepolia.uniscan.xyz/tx/0x4a47307d7a355420bee22f81d72031f50fa93d421b206fc57c0c977bd87a97ee) |
+
+A full exit split across both chains, on the previous deployment (commit `da17bb1`). The request was made on Unichain and valued on Lasna. Unichain paid what it held and Base paid the rest, to the same address:
+
+| step | transaction |
+|---|---|
+| `requestWithdraw` on Unichain | [0x8d879dad…](https://sepolia.uniscan.xyz/tx/0x8d879dad56e86a03e9bd9480b98f04faf3c7f7dfce6b543117cc86e5600ea74f) |
+| valued, shares burned on Lasna | [0x919f91d6…](https://lasna.reactscan.net/tx/0x919f91d6a4add1327d1b8698e4cd31833cc9f4d514ac9800a0d715c91db0eaff) |
+| paid on Unichain | [0xa382fadc…](https://sepolia.uniscan.xyz/tx/0xa382fadcfc1c65f0b3d9205e7e00757b9f0e69f39e39cad23f1a25cbca33ea5e) |
+| paid on Base | [0xbe25a169…](https://sepolia.basescan.org/tx/0xbe25a1699c0def57f871f6c53a9cbc7d73d05d552b1ba8ada173a13199976dd1) |

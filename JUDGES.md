@@ -59,7 +59,7 @@ You need Node 20 and pnpm, but not Foundry.
 
 Open **[PROOF.md](PROOF.md)**.
 
-What you should see: complete loops for each path, each with four links: the order on its chain, the Lasna reaction (`OrderSeen`), the Lasna clearing (`BatchCleared`) and the settle callback, plus the time from order to settle. It also lists every contract address, the inventory moves and the negative controls (reverts and refunds). `pnpm proof:check` re-reads every one of those receipts and addresses.
+What you should see: complete loops for each path, each with four links: the order on its chain, the Lasna reaction (`OrderSeen`), the Lasna clearing (`BatchCleared`) and the settle callback, plus the time from order to settle. It also lists every contract address, the gETH teleport and the USDC move over CCTP the clearing contract made on its own, an LP round trip (deposit on Base, withdraw on Unichain), and the negative controls (reverts and refunds). `pnpm proof:check` re-reads every one of those receipts and addresses.
 
 ## 6. What we claim, and what we don't
 
