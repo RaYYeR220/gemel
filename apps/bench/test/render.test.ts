@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LatencyResult, OmniAbResult, RealGapResult, ReplayResult } from '@gemel/sdk';
-import { BLOCKS, NOT_MEASURED, latencyTableOf, type Ctx } from '../src/render/blocks.ts';
+import { BLOCKS, NOT_MEASURED, latencyTableOf, maxGapTradeChainOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
 import { checkRefs, extractProof, proofCheck, type Chain } from '../src/render/check-links.ts';
 import { loadResults } from '../src/render/inputs.ts';
@@ -108,6 +108,40 @@ describe('blocks', () => {
     const unichainRow = out.split('\n').find((r) => r.startsWith('| Unichain, batch of Unichain'))!;
     expect(unichainRow).not.toContain('basescan');
     expect(unichainRow).toMatch(/\d\.\d\d s \|$/);
+  });
+
+  it('proofLoops_everyExample: one row per example, each with its OrderSeen reaction from the sample', () => {
+    const rows = BLOCKS['proof-loops'](ctx())!.split('\n').slice(2);
+    const examples = Object.values(latency.examples).flat();
+    expect(rows).toHaveLength(examples.length);
+    const e = latency.examples['base-solo'][0];
+    const s = latency.samples.find((x) => x.chain === 'base' && x.orderId === e.orderId)!;
+    const row = rows.find((r) => r.includes(`| #${e.orderId} |`) && r.startsWith('| Base, batch of Base'))!;
+    expect(row).toContain(`https://lasna.reactscan.net/tx/${s.seenLasnaTx}`);
+    expect(row).toContain(`https://lasna.reactscan.net/tx/${e.lasnaTx}`);
+    expect(row.indexOf(s.seenLasnaTx)).toBeLessThan(row.indexOf(e.lasnaTx));
+  });
+
+  it('realGapMax: the widest second, dearer chain first, prices and gap from the file, the swap linked on its chain', () => {
+    const m = realGap.maxGap;
+    const out = BLOCKS['real-gap-max']({ ...ctx(), maxGapTradeChain: 'base' })!;
+    const usd = (e8: number) => `$${(e8 / 1e8).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const [hi, lo] = m.uniPriceE8 >= m.basePriceE8 ? [usd(m.uniPriceE8), usd(m.basePriceE8)] : [usd(m.basePriceE8), usd(m.uniPriceE8)];
+    expect(out).toContain(`ETH traded at ${hi} on`);
+    expect(out).toContain(`paid ${lo}: a ${m.gapBps.toFixed(2)} bps gap between two pools of the same pair`);
+    expect(out).toContain(new Date(m.ts * 1000).toISOString().slice(11, 19) + ' UTC');
+    expect(out).toContain(`(https://basescan.org/tx/${m.tradeTx})`);
+    expect(BLOCKS['real-gap-max'](ctx())).not.toContain('basescan');
+    const flipped = structuredClone(realGap);
+    [flipped.maxGap.basePriceE8, flipped.maxGap.uniPriceE8] = [Math.max(m.basePriceE8, m.uniPriceE8), Math.min(m.basePriceE8, m.uniPriceE8)];
+    expect(BLOCKS['real-gap-max'](ctx({ realGap: flipped }))).toMatch(/on Base while Unichain paid/);
+    expect(BLOCKS['real-gap-max'](ctx({ realGap: undefined }))).toBeNull();
+  });
+
+  it('maxGapTradeChainOf: reads the chain of the swap from the tape the result names', () => {
+    expect(maxGapTradeChainOf(REPO_ROOT, realGap)).toBe('base');
+    expect(maxGapTradeChainOf(REPO_ROOT, undefined)).toBeUndefined();
+    expect(maxGapTradeChainOf(REPO_ROOT, { ...realGap, inputs: { tape: 'data/no-such-tape.json' } })).toBeUndefined();
   });
 
   it('proofAddresses_linksAddresses', () => {

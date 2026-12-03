@@ -10,7 +10,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderLatencyDoc } from '../latency/render.ts';
-import { BLOCKS, NOT_MEASURED, loadDeployments, type Ctx } from './blocks.ts';
+import { BLOCKS, NOT_MEASURED, loadDeployments, maxGapTradeChainOf, type Ctx } from './blocks.ts';
 import { loadResults } from './inputs.ts';
 
 export const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -53,7 +53,8 @@ export function renderText(text: string, ctx: Ctx, file: string, missing: Set<st
 
 export async function render(opts: RenderOptions): Promise<RenderOutcome> {
   const root = opts.root ?? REPO_ROOT;
-  const ctx: Ctx = { results: loadResults(root), deployments: loadDeployments(root) };
+  const results = loadResults(root);
+  const ctx: Ctx = { results, deployments: loadDeployments(root), maxGapTradeChain: maxGapTradeChainOf(root, results.realGap) };
   const missing = new Set<string>();
   const writes = new Map<string, string>();
 

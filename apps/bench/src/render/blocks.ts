@@ -2,8 +2,8 @@
 // a results file; the sentences are fixed and only their numbers move.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult, type ReplayResult } from '@gemel/sdk';
-import { LABEL, chainOf, sec } from '../latency/render.ts';
+import { explorerAddress, type ChainKey, type LatencyPath, type LatencyResult, type RealGapResult, type ReplayResult } from '@gemel/sdk';
+import { LABEL, chainOf, link, sec } from '../latency/render.ts';
 import { PATHS, percentile } from '../latency/summary.ts';
 import { type Results, RESULT_FILES } from './inputs.ts';
 
@@ -17,6 +17,8 @@ export interface Deployments {
 export interface Ctx {
   results: Results;
   deployments: Deployments;
+  /** The chain of the mainnet swap behind real-gap.json's widest second, looked up in the tape that file names. */
+  maxGapTradeChain?: ChainKey;
 }
 /** A block renders to Markdown, or to `null` when its input is not there yet. */
 export type Block = (ctx: Ctx) => string | null;
@@ -27,6 +29,14 @@ export function loadDeployments(root: string): Deployments {
     return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>) : undefined;
   };
   return { base: read('84532.json'), unichain: read('1301.json'), lasna: read('lasna.json') };
+}
+
+/** The chain of the swap behind the widest second, from the tape `realGap.inputs.tape` names; unknown when it is absent. */
+export function maxGapTradeChainOf(root: string, g: RealGapResult | undefined): ChainKey | undefined {
+  const tape = g?.inputs.tape;
+  if (!g || typeof tape !== 'string' || !existsSync(join(root, tape))) return undefined;
+  const { trades } = JSON.parse(readFileSync(join(root, tape), 'utf8')) as { trades?: { tx: string; chain: ChainKey }[] };
+  return trades?.find((t) => t.tx.toLowerCase() === g.maxGap.tradeTx.toLowerCase())?.chain;
 }
 
 /** Seconds without trailing zeros: 2400 → "2.4". */
@@ -83,6 +93,28 @@ const realGap: Block = ({ results: { realGap: g } }) => {
   if (!g) return null;
   const h = hoursNum(g.window);
   return `Today's real Base and Unichain WETH/USDC pools averaged ${bps(g.twGapBps)} bps apart over ${h} hour${h === 1 ? '' : 's'} (${utc(g.window.fromSec)} to ${utc(g.window.toSec)}).`;
+};
+
+const MAINNET_TX: Record<ChainKey, string> = { base: 'https://basescan.org/tx/', unichain: 'https://uniscan.xyz/tx/' };
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** 165634127735 (E8) becomes "$1,656.34". */
+const dollars = (e8: number): string => `$${(e8 / 1e8).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The widest second of the real tape, dearer chain first; the swap behind it is linked when the tape names its chain. */
+const realGapMax: Block = ({ results: { realGap: g }, maxGapTradeChain }) => {
+  if (!g) return null;
+  const m = g.maxGap;
+  const d = new Date(m.ts * 1000);
+  const when = `${d.toISOString().slice(11, 19)} UTC on ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  const uniDearer = m.uniPriceE8 >= m.basePriceE8;
+  const hi = uniDearer ? { name: 'Unichain', e8: m.uniPriceE8 } : { name: 'Base', e8: m.basePriceE8 };
+  const lo = uniDearer ? { name: 'Base', e8: m.basePriceE8 } : { name: 'Unichain', e8: m.uniPriceE8 };
+  const h = hoursNum(g.window);
+  const swap = maxGapTradeChain ? ` ([the swap behind it](${MAINNET_TX[maxGapTradeChain]}${m.tradeTx}))` : '';
+  return (
+    `At ${when}, ETH traded at ${dollars(hi.e8)} on ${hi.name} while ${lo.name} paid ${dollars(lo.e8)}: a ${bps(m.gapBps)} bps gap ` +
+    `between two pools of the same pair, the widest second in ${h} hour${h === 1 ? '' : 's'} of real mainnet swaps${swap}.`
+  );
 };
 
 const scenarioOf = (r: ReplayResult, depth: string, feePips: number) =>
@@ -164,19 +196,24 @@ const proofAddresses: Block = ({ deployments: d }) => {
   return ['| network | contract | address |', '|---|---|---|', ...rows].join('\n');
 };
 
-/** One full loop per path: the order, the Lasna clearing, the settle, and the time between order and settle. */
+/** Every example loop of every path: the order, its Lasna reaction (OrderSeen, from the order's sample), the Lasna
+ *  clearing, the settle, and the time between order and settle. */
 const proofLoops: Block = ({ results: { latency: l } }) => {
   if (!l) return null;
   const rows: string[] = [];
   for (const p of PATHS as readonly LatencyPath[]) {
-    const e = l.examples[p][0];
-    if (!e) continue;
     const c = chainOf(p);
-    const tx = (h: `0x${string}`) => `[\`${h}\`](${explorerTx(c, h)})`;
-    rows.push(`| ${LABEL[p]} | #${e.orderId} | ${tx(e.originTx)} | [\`${e.lasnaTx}\`](${explorerTx('lasna', e.lasnaTx)}) | ${tx(e.settleTx)} | ${sec(e.latencyMs)} |`);
+    for (const e of l.examples[p]) {
+      const seen = l.samples.find((x) => x.chain === c && x.orderId === e.orderId)?.seenLasnaTx;
+      rows.push(`| ${LABEL[p]} | #${e.orderId} | ${link(c, e.originTx)} | ${seen ? link('lasna', seen) : '–'} | ${link('lasna', e.lasnaTx)} | ${link(c, e.settleTx)} | ${sec(e.latencyMs)} |`);
+    }
   }
   if (!rows.length) return null;
-  return ['| path | order | origin tx | Lasna clearing tx | settle tx | origin to settle |', '|---|---|---|---|---|---|', ...rows].join('\n');
+  return [
+    '| path | order | origin tx | Lasna reaction (OrderSeen) | Lasna clearing (BatchCleared) | settle tx | origin to settle |',
+    '|---|---|---|---|---|---|---|',
+    ...rows,
+  ].join('\n');
 };
 
 export const BLOCKS: Record<string, Block> = {
@@ -184,6 +221,7 @@ export const BLOCKS: Record<string, Block> = {
   'latency-headline': latencyHeadline,
   'latency-table': latencyTable,
   'real-gap': realGap,
+  'real-gap-max': realGapMax,
   'replay-table': replayTable,
   'control-slice': pending('controlSlice'),
   'omni-ab': omniAb,
