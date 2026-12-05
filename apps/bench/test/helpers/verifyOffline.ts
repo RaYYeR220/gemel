@@ -4,6 +4,6 @@ import { main } from '../../src/verify-onchain.ts';
 import { verifySetup } from './verifyReplay.ts';
 
 const { transports, deployment } = verifySetup();
-const code = await main([], { transports, deployment, out: () => {} });
+const code = await main([], { transports, deployment, control: null, out: () => {} });
 console.log(`exit ${code}`);
 process.exit(code);
