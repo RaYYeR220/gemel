@@ -775,10 +775,10 @@ describe('control', () => {
     expect(body.note).not.toBe(CONTROL_NOT_DEPLOYED);
     expect(fake.signed).toHaveLength(0);
     expect(d.limiter.ordersToday(d.now())).toBe(0);
-    const button = (await demoButtons(d)).buttons.control;
-    expect(button.ok).toBe(false);
-    // The committed deployment record has the control pools, so the real check no longer says "not deployed".
-    expect(controlAvailability()).toEqual({ ok: false, note: d.control().note });
+    expect((await demoButtons(d)).buttons.control).toEqual({ ok: false, reason: 'not-deployed', note: d.control().note });
+    // With no control record the note says so; the real record now has the plain pools, and the button stays off.
+    expect(controlAvailability(() => { throw new Error('no control record'); })).toEqual({ ok: false, note: CONTROL_NOT_DEPLOYED });
+    expect(controlAvailability()).toEqual({ ok: false, note: 'plain pools are deployed; the demo does not drive them yet' });
   });
 });
 

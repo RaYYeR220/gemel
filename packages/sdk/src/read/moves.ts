@@ -101,16 +101,21 @@ async function moveTrace(ctx: ReadContext, planned: Log, refs: Record<ChainKey, 
   return move;
 }
 
-/** The `limit` most recent inventory moves, newest first, each joined to its burn and its landing. */
-export async function inventoryMoves(ctx: ReadContext, limit: number): Promise<MoveTrace[]> {
+/**
+ * The `limit` most recent inventory moves, newest first, each joined to its burn and its landing. With
+ * `lookbackBlocks`, only moves planned within that many Lasna blocks of the head are looked for.
+ */
+export async function inventoryMoves(ctx: ReadContext, limit: number, opts: { lookbackBlocks?: bigint } = {}): Promise<MoveTrace[]> {
   if (limit <= 0) return [];
   const lasna = ctx.clients.lasna;
   const rc = ctx.deployment.lasna.rc;
   const head = await latestBlock(lasna);
+  const deploy = ctx.deployment.lasna.deployBlock;
+  const oldest = opts.lookbackBlocks !== undefined && head - opts.lookbackBlocks > deploy ? head - opts.lookbackBlocks : deploy;
   const isMove = (l: Log) => decode(gemelClearingAbi, l)?.eventName === 'InventoryMove';
   const logs = await scanBackward(
     lasna,
-    { address: rc, topics: [[rcEvent('InventoryMove'), rcEvent('MoveAborted')]], fromBlock: ctx.deployment.lasna.deployBlock, toBlock: head },
+    { address: rc, topics: [[rcEvent('InventoryMove'), rcEvent('MoveAborted')]], fromBlock: oldest, toBlock: head },
     { maxRange: rangeOf(ctx, 'lasna'), enough: (l) => l.filter(isMove).length >= limit },
   );
   const aborted = new Set(eventsIn(gemelClearingAbi, rc, 'MoveAborted', logs).map((l) => `${l.decoded.args.asset}:${l.decoded.args.id}`));

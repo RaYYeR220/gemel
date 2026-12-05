@@ -3,7 +3,7 @@ import { createPublicClient, http, type PublicClient } from 'viem';
 import { CHAINS, gemelClearingAbi, loadDeployment, readRpcUrl, type ChainKey, type GemelStatus, type Holdings, type Side } from '@gemel/sdk';
 import type { GuardReason } from '@/lib/dto';
 import { cached } from '@/lib/server/cache';
-import { getGemel } from '@/lib/server/gemel';
+import { readStatus } from '@/lib/server/reads';
 import { demoConfig } from './limits.ts';
 import { getDemoSigner } from './signer.ts';
 
@@ -95,8 +95,8 @@ export function evaluateGuard(input: GuardInput, chain: ChainKey | 'both', spend
 const HOLDINGS_TTL_MS = 2_000;
 
 export async function demoStatus(): Promise<{ status: GemelStatus; stale: boolean; asOfMs: number }> {
-  // The same entry the state route serves, so a click reads no more than the page already does.
-  const r = await cached('state', 1000, () => getGemel().status());
+  // The same shared entry the state route serves, so a click reads no more than the page already does.
+  const r = await readStatus();
   return { status: r.value, stale: r.stale, asOfMs: r.asOfMs };
 }
 

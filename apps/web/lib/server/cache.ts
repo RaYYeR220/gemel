@@ -1,3 +1,6 @@
+import { after } from 'next/server';
+import { logReadFailure } from './log';
+
 export interface Cached<T> {
   value: T;
   /** When the value was read from the chain. */
@@ -50,27 +53,68 @@ function withTimeout<T>(key: string, p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
+const resets: (() => void)[] = [];
+/** Other per-process caches register here, so `resetCache` forgets them too. */
+export const onReset = (fn: () => void): void => void resets.push(fn);
+
 /** Test hook: forget everything. */
 export function resetCache(): void {
   store.clear();
   inflight.clear();
   negatives.clear();
+  tracked.clear();
+  for (const r of resets) r();
+}
+
+const tracked = new Set<Promise<unknown>>();
+/** Background work other caches start, so `settleRefreshes` waits for it too. */
+export function track(p: Promise<unknown>): void {
+  const q = p.then(
+    () => undefined,
+    () => undefined,
+  );
+  tracked.add(q);
+  void q.finally(() => tracked.delete(q));
 }
 
 /** Test hook: wait for every refresh in flight to finish. */
 export async function settleRefreshes(): Promise<void> {
-  for (let i = 0; i < 100 && inflight.size; i++) await Promise.allSettled([...inflight.values()]);
+  for (let i = 0; i < 100 && (inflight.size || tracked.size); i++) await Promise.allSettled([...inflight.values(), ...tracked]);
+}
+
+/**
+ * Keeps the function alive until `p` settles. On Vercel, work still running after the response is frozen until the
+ * next request (a background refresh then "hangs" and times out); `after` hands it to `waitUntil`. Outside a request
+ * (tests, scripts) there is nothing to keep alive.
+ */
+export function keepAlive(p: Promise<unknown> | undefined): void {
+  if (!p) return;
+  try {
+    after(
+      p.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  } catch {
+    // Not in a request scope.
+  }
 }
 
 /** One read of `key` at a time: the value is stored on success, the stored entry flagged on failure. */
-function refresh<T>(key: string, ttlMs: number | ((value: T) => number), fn: () => Promise<T>): Promise<Cached<T>> {
+function refresh<T>(
+  key: string,
+  ttlMs: number | ((value: T) => number),
+  fn: () => Promise<T>,
+  timeoutMs: number = cacheConfig.refreshTimeoutMs,
+): Promise<Cached<T>> {
   let pending = inflight.get(key) as Promise<Cached<T>> | undefined;
   if (!pending) {
     pending = (async (): Promise<Cached<T>> => {
       try {
         // Through an async wrapper, so even a synchronous throw settles after the entry below is registered. A read
         // that hangs is given up after the timeout; its late answer, if any, is dropped.
-        const value = await withTimeout(key, (async () => fn())(), cacheConfig.refreshTimeoutMs);
+        const value = await withTimeout(key, (async () => fn())(), timeoutMs);
         const asOfMs = clock.now();
         const ttl = typeof ttlMs === 'function' ? ttlMs(value) : ttlMs;
         store.delete(key);
@@ -94,24 +138,28 @@ function refresh<T>(key: string, ttlMs: number | ((value: T) => number), fn: () 
  * `fn`'s value, reused for `ttlMs` (a function of the value lets terminal results live longer). Once the TTL has
  * passed, the last value is answered at once and one refresh runs in the background; the answer is flagged `stale`
  * when that value is older than `graceMs` or the latest refresh failed. With no value yet the caller waits for the read
- * (concurrent callers share it); if it fails, `NoData` is thrown.
+ * (concurrent callers share it); if it fails, `NoData` is thrown. A failed background refresh is logged (redacted).
+ * `timeoutMs` overrides `cacheConfig.refreshTimeoutMs` for a read known to be slow.
  */
 export async function cached<T>(
   key: string,
   ttlMs: number | ((value: T) => number),
   fn: () => Promise<T>,
   graceMs: number = GRACE_MS,
+  timeoutMs?: number,
 ): Promise<Cached<T>> {
   const hit = store.get(key);
   const now = clock.now();
   if (hit && now < hit.expiresMs && !hit.failed) return { value: hit.value as T, asOfMs: hit.asOfMs, stale: false };
   if (hit) {
-    refresh(key, ttlMs, fn).catch(() => undefined);
+    const p = refresh(key, ttlMs, fn, timeoutMs);
+    p.catch((err) => logReadFailure(`refresh ${key}`, err, clock.now()));
+    keepAlive(p);
     const stale = hit.failed === true || now - hit.asOfMs > graceMs;
     return { value: hit.value as T, asOfMs: hit.asOfMs, stale, ...(stale ? { staleSinceMs: hit.asOfMs } : {}) };
   }
   try {
-    return await refresh(key, ttlMs, fn);
+    return await refresh(key, ttlMs, fn, timeoutMs);
   } catch (err) {
     throw new NoData(key, err);
   }

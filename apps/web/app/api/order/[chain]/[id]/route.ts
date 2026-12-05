@@ -3,6 +3,7 @@ import { orderTraceDTO } from '@/lib/dto';
 import { NoData, cached, isKnownMissing, rememberMissing } from '@/lib/server/cache';
 import { BadParam, errorResponse, fail, ok } from '@/lib/server/http';
 import { getGemel } from '@/lib/server/gemel';
+import { readScoreboard } from '@/lib/server/reads';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,7 +25,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ chain: string;
     if (isKnownMissing(key)) return fail(404, 'not-found');
 
     // An id beyond anything placed cannot exist: answer without a trace read. If the count is unavailable, trace.
-    const board = await cached('scoreboard', 15_000, () => getGemel().scoreboard()).catch(() => undefined);
+    const board = await readScoreboard().catch(() => undefined);
     if (board && id > BigInt(board.value.orders) + ID_SLACK) return fail(404, 'not-found');
 
     // Filled, refunded and reclaimed orders never change again; anything else is read afresh.
@@ -50,6 +51,6 @@ export async function GET(_req: Request, ctx: { params: Promise<{ chain: string;
       ...(r.staleSinceMs !== undefined ? { staleSinceMs: r.staleSinceMs } : {}),
     });
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, 'order');
   }
 }
