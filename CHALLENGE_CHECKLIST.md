@@ -34,5 +34,5 @@ Each judging criterion and each line of the track brief, with the exact place to
 | Public open-source repository | https://github.com/RaYYeR220/gemel ([MIT](LICENSE)) |
 | Deployed contract addresses | [PROOF.md](PROOF.md#contracts) |
 | Transaction hashes showing the full loop, origin event to callback | [PROOF.md](PROOF.md#full-loops) |
-| Demo video | {{VIDEO_URL}} |
+| Demo video | https://youtu.be/8F6ViHEl-Cw |
 | Runs on Reactive Lasna with Base Sepolia and Unichain Sepolia | [PROOF.md](PROOF.md#contracts) |

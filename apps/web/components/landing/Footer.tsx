@@ -4,7 +4,7 @@ import { Mark, REPO_URL } from './Nav';
 import s from './Landing.module.css';
 
 /** Replaced with the video's address when it is published. */
-const VIDEO_URL = '{{VIDEO_URL}}';
+const VIDEO_URL = 'https://youtu.be/8F6ViHEl-Cw';
 
 export interface Contract {
   net: 'lasna' | 'base' | 'unichain';

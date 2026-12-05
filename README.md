@@ -313,7 +313,7 @@ What is real and what is a test stand-in: [MOCKS.md](MOCKS.md). What we do not c
 
 ## Video
 
-{{VIDEO_URL}}
+https://youtu.be/8F6ViHEl-Cw
 
 ## License
 
