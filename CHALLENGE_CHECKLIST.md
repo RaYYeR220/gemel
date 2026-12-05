@@ -31,7 +31,7 @@ Each judging criterion and each line of the track brief, with the exact place to
 
 | requirement | where |
 |---|---|
-| Public open-source repository | {{REPO_URL}} ([MIT](LICENSE)) |
+| Public open-source repository | https://github.com/RaYYeR220/gemel ([MIT](LICENSE)) |
 | Deployed contract addresses | [PROOF.md](PROOF.md#contracts) |
 | Transaction hashes showing the full loop, origin event to callback | [PROOF.md](PROOF.md#full-loops) |
 | Demo video | {{VIDEO_URL}} |

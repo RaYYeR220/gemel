@@ -142,7 +142,7 @@ _not measured yet_
 ### From a terminal, with no keys
 
 ```sh
-git clone {{REPO_URL}} gemel && cd gemel
+git clone https://github.com/RaYYeR220/gemel gemel && cd gemel
 pnpm i
 pnpm verify:onchain
 ```
@@ -247,7 +247,7 @@ This comparison is modeled on real prices, not measured live. [CLAIMS.md](CLAIMS
 You need Node 20 (`.nvmrc`), pnpm and [Foundry](https://getfoundry.sh). The contracts' dependencies are git submodules.
 
 ```sh
-git clone --recurse-submodules {{REPO_URL}} gemel && cd gemel
+git clone --recurse-submodules https://github.com/RaYYeR220/gemel gemel && cd gemel
 pnpm i
 (cd contracts && forge test)   # unit, fuzz, invariant, end-to-end loop, gas worst cases
 pnpm test                      # SDK and bench

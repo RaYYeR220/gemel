@@ -31,7 +31,7 @@ If you have a minute more, **Empty Base's gETH** sends a Base buy sized to take 
 ## 3. Check the chain yourself, with no keys
 
 ```sh
-git clone {{REPO_URL}} gemel && cd gemel
+git clone https://github.com/RaYYeR220/gemel gemel && cd gemel
 pnpm i
 pnpm verify:onchain
 ```
