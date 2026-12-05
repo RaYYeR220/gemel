@@ -8,7 +8,7 @@ One Uniswap v4 pool on Base and Unichain, cleared by one reactive contract. A sw
 
 ## 1. One swap, one full loop
 
-Open **{{LIVE_URL}}/app** and click **Swap on Base**.
+Open **https://gemel-lilac.vercel.app/app** and click **Swap on Base**.
 
 What you should see: a small buy goes in on Base Sepolia, and its timeline fills in four transactions, each linked to its explorer:
 - the swap on Base, where the hook takes the input and emits `OrderPlaced`;

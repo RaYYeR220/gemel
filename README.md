@@ -143,7 +143,7 @@ Every arrow ran live on the current deployment. [docs/architecture.md](docs/arch
 
 ## Try it
 
-### In the browser: {{LIVE_URL}}/app
+### In the browser: https://gemel-lilac.vercel.app/app
 
 Four buttons send real testnet orders from a server-side demo signer. You need no wallet and no faucet, and every transaction, order id and address links to its explorer. A fifth button, the plain-pool control, stays disabled: the demo signer has no path to send on the plain pools. It points to the plain-pool side-by-side recorded live, above.
 
