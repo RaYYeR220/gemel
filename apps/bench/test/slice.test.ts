@@ -7,6 +7,7 @@ const H = (n: number) => `0x${n.toString(16).padStart(64, '0')}` as `0x${string}
 
 const pair = (index: number, over: Partial<ControlSlicePair['control']> = {}): ControlSlicePair => ({
   index,
+  controlSellBaseIn: '172711',
   sizes: { buyQuoteIn: '300000', sellBaseIn: '172711', refPriceX96: PRICE.toString(), gemelBuyBaseOut: '1', gemelSellQuoteOut: '1', controlBuyBaseOut: '1', controlSellQuoteOut: '1' },
   gemel: { base: { orderId: '1', originTx: H(1), settleTx: H(2), latencyMs: 3000 }, uni: { orderId: '2', originTx: H(3), settleTx: H(4), latencyMs: 4000 }, batchId: '5', priceX96: PRICE.toString(), costBps: [30, 31] },
   control: { baseTx: H(5), uniTx: H(6), costBps: [300, 310], gapBpsAfter: 560, arb: { txs: [H(7), H(8)], profitQuote: '1000', gapBpsAfter: 59 }, ...over },

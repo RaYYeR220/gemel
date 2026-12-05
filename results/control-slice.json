@@ -1,9 +1,9 @@
 {
   "schema": "gemel.controlslice/1",
   "generatedAt": "2026-12-05T03:30:54.775Z",
-  "gitSha": "542688d3d3b802f2f0c5cf98c8d1b83cd4284976",
+  "gitSha": "eaebfe00ffe5aa5de97397363d263f8a669c9a57",
   "inputs": {
-    "gitShaMeaning": "code version that wrote this file",
+    "gitShaMeaning": "base commit; the script was uncommitted at run time",
     "pairsRequested": 10,
     "pairsRun": 9,
     "stoppedEarly": "lREACT budget spent (1233672200000000000 of 1220000000000000000 wei): stopped before pair 9",
@@ -49,8 +49,104 @@
       "unichain": "https://sepolia.unichain.org",
       "unichainSend": "https://sepolia.unichain.org"
     },
-    "script": "apps/bench/src/control/slice.ts"
+    "script": "apps/bench/src/control/slice.ts",
+    "annotated": "discarded-pair detail, pilots, notes and analysis were added afterwards by src/control/annotate.ts from the chains and the run log; no transaction was sent",
+    "controlPools": {
+      "base": {
+        "poolId": "0x7c7b49e4cd4f372fa2ede1545f99698fe4791936df42d76c37fb9df6edd9dc83",
+        "record": "contracts/deployments/control/84532.json",
+        "initialSqrtPriceX96": "1900751655021958441020492255928351",
+        "deployBlock": "67592966",
+        "depthProvenance": "half of the clearing contract's reserves read at deploy time (0.012050585708784287 gETH, 20.937102 USDC in total), price = their ratio"
+      },
+      "unichain": {
+        "poolId": "0xf43bd42bce10c8c2acb466a2b0c26e0df376049d4cffdcb26f5c5ea7c6beb6ce",
+        "record": "contracts/deployments/control/1301.json",
+        "initialSqrtPriceX96": "1900751655021958441020492255928351",
+        "deployBlock": "69588062",
+        "depthProvenance": "half of the clearing contract's reserves read at deploy time (0.012050585708784287 gETH, 20.937102 USDC in total), price = their ratio"
+      }
+    },
+    "referenceTiming": {
+      "gemel": "clearing-contract status() read at the start of each pair, before the orders were quoted and signed, about 2 to 4 s before they were sent",
+      "control": "each control pool's slot0 read after the Gemel pair finished, right before the control legs were sent"
+    }
   },
+  "notes": [
+    "Best case for Gemel: one trader sent an equal-notional opposite pair. The two orders netted inside the batch (gemelBuyBaseOut equals sellBaseIn to the wei), the curve never moved and no LP fee was charged, so Gemel's cost is 0 bps by construction. One-sided flow moves Gemel's curve too: in results/replay.json only 2.1% of Gemel's volume was matched and the same-fee edge over two plain pools is 0.68 bps (first-swap depth).",
+    "Size against depth: 0.3 USDC against about 10.47 USDC of virtual quote per control pool is 2.9% of each pool, and 1.4% of Gemel's 20.94 USDC. The control cost of about 312 bps is about 30 bps of fee plus about 282 bps of price impact; the 1186 bps gap after a pair has the same cause (two legs moving two thin pools in opposite directions). A trade a tenth the size would show a far smaller control cost and gap.",
+    "Selection: a pair is kept only when both Gemel legs cleared together (same batch and price on both hooks). With the Unichain send at a second boundary + 50 ms and Base 700 ms later, 5 of 9 pairs co-cleared. The discarded pairs are listed with their own Gemel fills and costs and their control legs (control costs are the same size as in kept pairs, so dropping them does not change the control numbers). Pairs 0, 1 and 6 split across two batches: each leg then traded against the curve alone, the first paying fee plus about 140 bps of impact and the second getting the moved mid back, so the pair's legs sum to about two fees. Pair 8 was dropped at run time because one order had not yet been seen filled; a later trace shows both orders filled in batch 225 at 0 bps, so it would have qualified (6 kept); it stays out as recorded, a conservative choice.",
+    "Target 8 kept pairs, 5 kept: not met. The run stopped on the lREACT budget (about 1.5 lREACT for the whole slice including pilots).",
+    "Loss to the arbitrage step (before fees earned on the trader's swaps): the arbitrageur kept 0.0166 USDC per pair, about 7.9 bps of the two pools' combined quote-side reserves (20.94 USDC). Gemel's equivalent is zero only because this pair netted, not in general.",
+    "The pairs are not independent: the pools were never reset between pairs, and the control cost drifts from 311.72 to 312.27 bps (mean of the two legs) from the first kept pair to the last.",
+    "No order left pending by a discarded pair cleared in a kept pair's batch: the traces of every discarded order show batches different from the kept pairs'.",
+    "Cost is measured against each venue's own mid before sending and includes the fee; the Gemel mid is the clearing contract's reserve ratio, the control mid is the pool's own price."
+  ],
+  "targetKept": 8,
+  "keptMet": false,
+  "stoppedBecause": "lREACT budget (1233672200000000000 of 1220000000000000000 wei spent when the run stopped before pair 9 of 10 requested)",
+  "pilots": [
+    {
+      "label": "pilot A",
+      "gemelOrders": {
+        "base": "180",
+        "unichain": "172"
+      },
+      "excludedBecause": "a read on a trailing node failed after the Gemel pair, before any control leg; no control swap was sent"
+    },
+    {
+      "label": "pilot B",
+      "gemelOrders": {
+        "base": "181",
+        "unichain": "173"
+      },
+      "excludedBecause": "run before the recorded slice to measure lREACT per order; on the same pools, so its control legs are the first swaps in the pools' history",
+      "kept": true,
+      "gemelCostBps": [
+        0,
+        0
+      ],
+      "controlCostBps": [
+        316.662882,
+        306.966666
+      ],
+      "controlGapBpsAfter": 1125.638,
+      "arbProfitQuote": "14909",
+      "controlBuyTx": "0x67671df831ece4a7ec73dbf7eca28a23c929163a0deb8bb2453211172ce6265e",
+      "controlSellTx": "0x04f751f0a3e14e4b50918d4743b2dc087735d2380d538f6219f09b824a7f44ee"
+    }
+  ],
+  "analysis": {
+    "controlVirtualQuotePerPoolRaw": "10468550",
+    "gemelQuoteReserveRaw": "20937102",
+    "tradeShareOfControlPoolPct": 2.8657263899967043,
+    "tradeShareOfGemelPct": 1.4328630581252362,
+    "controlCostSplitBps": {
+      "fee": 30,
+      "priceImpactApprox": 281.7191155
+    },
+    "controlCostDriftBps": {
+      "firstKeptPairLegs": [
+        316.561219,
+        306.877012
+      ],
+      "lastKeptPairLegs": [
+        317.13046,
+        307.411952
+      ]
+    },
+    "lpLoss": {
+      "definition": "arbitrage step only, before fees earned on the trader's swaps",
+      "perPairQuoteRaw": 16620.6,
+      "bpsOfCombinedQuoteReserves": 7.93834867292987
+    },
+    "replayReference": {
+      "file": "results/replay.json",
+      "nettedShareOfGemelVolumePct": 2.1,
+      "sameFeeEdgeBpsFirstSwapDepth": 0.68
+    }
+  },
+  "gitDirty": true,
   "pairs": [
     {
       "index": 2,
@@ -63,6 +159,7 @@
         "controlBuyBaseOut": "167251372596788",
         "controlSellQuoteOut": "289920"
       },
+      "controlSellBaseIn": "173064316598759",
       "gemel": {
         "base": {
           "orderId": "184",
@@ -112,6 +209,7 @@
         "controlBuyBaseOut": "167382179592381",
         "controlSellQuoteOut": "289917"
       },
+      "controlSellBaseIn": "173201576723856",
       "gemel": {
         "base": {
           "orderId": "185",
@@ -161,6 +259,7 @@
         "controlBuyBaseOut": "167513190592052",
         "controlSellQuoteOut": "289914"
       },
+      "controlSellBaseIn": "173339053178153",
       "gemel": {
         "base": {
           "orderId": "186",
@@ -210,6 +309,7 @@
         "controlBuyBaseOut": "167644406072494",
         "controlSellQuoteOut": "289911"
       },
+      "controlSellBaseIn": "173476746471595",
       "gemel": {
         "base": {
           "orderId": "187",
@@ -259,6 +359,7 @@
         "controlBuyBaseOut": "167907452389885",
         "controlSellQuoteOut": "289904"
       },
+      "controlSellBaseIn": "173752785623700",
       "gemel": {
         "base": {
           "orderId": "189",
@@ -301,19 +402,139 @@
   "discarded": [
     {
       "index": 0,
-      "reason": "hooks disagree on the last batch (Base 215, Unichain 214): the legs did not clear together"
+      "reason": "hooks disagree on the last batch (Base 215, Unichain 214): the legs did not clear together",
+      "gemel": {
+        "base": {
+          "orderId": "182",
+          "outcome": "filled",
+          "batchId": "215",
+          "amountOut": "174581935337786",
+          "costBps": -109.607241
+        },
+        "uni": {
+          "orderId": "174",
+          "outcome": "filled",
+          "batchId": "214",
+          "amountOut": "294887",
+          "costBps": 170.433333
+        },
+        "buyQuoteIn": "300000",
+        "sellBaseIn": "172668390908889"
+      },
+      "control": {
+        "buyBaseOut": "166990368718459",
+        "sellBaseIn": "172790443304344",
+        "sellQuoteOut": "289927",
+        "costBps": [
+          316.33446,
+          306.642975
+        ],
+        "gapBpsAfter": 1184.256,
+        "arbProfitQuote": "16594",
+        "gapBpsAfterArb": 60.089
+      }
     },
     {
       "index": 1,
-      "reason": "hooks disagree on the last batch (Base 217, Unichain 216): the legs did not clear together"
+      "reason": "hooks disagree on the last batch (Base 217, Unichain 216): the legs did not clear together",
+      "gemel": {
+        "base": {
+          "orderId": "183",
+          "outcome": "filled",
+          "batchId": "217",
+          "amountOut": "174511010978869",
+          "costBps": -109.574088
+        },
+        "uni": {
+          "orderId": "175",
+          "outcome": "filled",
+          "batchId": "216",
+          "amountOut": "294888",
+          "costBps": 170.4
+        },
+        "buyQuoteIn": "300000",
+        "sellBaseIn": "172598822488768"
+      },
+      "control": {
+        "buyBaseOut": "167120769130061",
+        "sellBaseIn": "172927272294509",
+        "sellQuoteOut": "289924",
+        "costBps": [
+          316.447772,
+          306.743277
+        ],
+        "gapBpsAfter": 1184.694,
+        "arbProfitQuote": "16600",
+        "gapBpsAfterArb": 60.089
+      }
     },
     {
       "index": 6,
-      "reason": "gemel orders ended filled/pending; hooks disagree on the last batch (Base 223, Unichain 222): the legs did not clear together"
+      "reason": "gemel orders ended filled/pending; hooks disagree on the last batch (Base 223, Unichain 222): the legs did not clear together",
+      "gemel": {
+        "base": {
+          "orderId": "188",
+          "outcome": "filled",
+          "batchId": "223",
+          "amountOut": "174440149792486",
+          "costBps": -109.540957
+        },
+        "uni": {
+          "orderId": "180",
+          "outcome": "filled",
+          "batchId": "222",
+          "amountOut": "294889",
+          "costBps": 170.366666
+        },
+        "buyQuoteIn": "300000",
+        "sellBaseIn": "172529315685938"
+      },
+      "control": {
+        "buyBaseOut": "167775826511883",
+        "sellBaseIn": "173614657115726",
+        "sellQuoteOut": "289908",
+        "costBps": [
+          317.016343,
+          307.278217
+        ],
+        "gapBpsAfter": 1186.891,
+        "arbProfitQuote": "16632",
+        "gapBpsAfterArb": 60.089
+      }
     },
     {
       "index": 8,
-      "reason": "gemel orders ended filled/pending"
+      "reason": "gemel orders ended filled/pending",
+      "gemel": {
+        "base": {
+          "orderId": "190",
+          "outcome": "filled",
+          "batchId": "225",
+          "amountOut": "172459870423080",
+          "costBps": 0
+        },
+        "uni": {
+          "orderId": "182",
+          "outcome": "filled",
+          "batchId": "225",
+          "amountOut": "300000",
+          "costBps": 0
+        },
+        "buyQuoteIn": "300000",
+        "sellBaseIn": "172459870423080"
+      },
+      "control": {
+        "buyBaseOut": "168039284187663",
+        "sellBaseIn": "173891132510280",
+        "sellQuoteOut": "289901",
+        "costBps": [
+          317.244712,
+          307.512254
+        ],
+        "gapBpsAfter": 1187.773,
+        "arbProfitQuote": "16645",
+        "gapBpsAfterArb": 60.089
+      }
     }
   ],
   "summary": {

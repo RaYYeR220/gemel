@@ -1021,6 +1021,8 @@ export const ControlSlicePair = z
   .object({
     index: z.number().int().nonnegative(),
     sizes: SlicePairSizes,
+    /** gETH wei the control's Unichain leg sold (sized at the mean of the two pools' prices). */
+    controlSellBaseIn: RawAmount,
     gemel: z
       .object({
         base: OrderTraceLite,
@@ -1053,16 +1055,62 @@ export const ControlSlicePair = z
   .strict();
 export type ControlSlicePair = z.infer<typeof ControlSlicePair>;
 
+const DiscardedLeg = z
+  .object({
+    orderId: z.string().regex(/^\d+$/),
+    outcome: z.string(),
+    batchId: RawAmount.nullable(),
+    amountOut: RawAmount,
+    /** Against the sell size's implied mid; null when the order did not fill. */
+    costBps: z.number().nullable(),
+  })
+  .strict();
+
+/** A pair that ran and was dropped, with what both venues did anyway. */
+export const DiscardedPair = z
+  .object({
+    index: z.number().int().nonnegative(),
+    reason: z.string(),
+    gemel: z.object({ base: DiscardedLeg, uni: DiscardedLeg, buyQuoteIn: RawAmount, sellBaseIn: RawAmount }).strict(),
+    /** Recovered from the control pools' own Swap events; null when the control legs did not run. */
+    control: z
+      .object({
+        buyBaseOut: RawAmount,
+        sellBaseIn: RawAmount,
+        sellQuoteOut: RawAmount,
+        costBps: CostBpsPair,
+        gapBpsAfter: z.number(),
+        arbProfitQuote: RawAmount.nullable(),
+        gapBpsAfterArb: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type DiscardedPair = z.infer<typeof DiscardedPair>;
+
 export const ControlSliceResult = z
   .object({
     schema: z.literal('gemel.controlslice/1'),
     generatedAt: z.string(),
     gitSha: z.string(),
     inputs: z.record(z.unknown()),
+    /** What the slice does and does not show, in words. */
+    notes: z.array(z.string()),
+    /** Kept pairs wanted, whether that was met, and why the run stopped. */
+    targetKept: z.number().int().positive(),
+    keptMet: z.boolean(),
+    stoppedBecause: z.string(),
+    /** Pairs run on the same pools before the recorded run and left out of it. */
+    pilots: z.array(z.record(z.unknown())),
+    /** Depth, cost split, drift and LP-loss scale, derived from the data above. */
+    analysis: z.record(z.unknown()),
+    /** The working tree had uncommitted changes when the run was made. */
+    gitDirty: z.boolean(),
     /** Pairs that stand: Gemel's two hooks agreed on one batch and one price, and no one else touched the pools. */
     pairs: z.array(ControlSlicePair),
     /** Pairs that were run and then dropped, with the reason. */
-    discarded: z.array(z.object({ index: z.number().int().nonnegative(), reason: z.string() }).strict()),
+    discarded: z.array(DiscardedPair),
     summary: z
       .object({
         keptPairs: z.number().int().nonnegative(),
