@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
-import { RealGapResult, ReplayResult, loadDeployment } from '@gemel/sdk';
+import { ControlSliceResult, RealGapResult, ReplayResult, loadDeployment } from '@gemel/sdk';
 import { AppView } from '@/components/app/AppView';
 import { DemoPanel } from '@/components/app/DemoPanel';
 import type { LatencyResult } from '@/components/app/LatencyPanel';
-import { ProofPanel, type ContractList, type ControlSlice } from '@/components/app/ProofPanel';
+import { ProofPanel, type ContractList } from '@/components/app/ProofPanel';
 import { demoConfig } from '@/lib/server/demo/limits';
 import { readResult, type ResultName } from '@/lib/server/results';
 
@@ -47,6 +47,7 @@ function contracts(): ContractList {
 export default function AppPage() {
   const replay = ReplayResult.safeParse(result('replay'));
   const realGap = RealGapResult.safeParse(result('real-gap'));
+  const slice = ControlSliceResult.safeParse(result('control-slice'));
   return (
     <AppView
       latency={result('latency') as LatencyResult | null}
@@ -56,7 +57,7 @@ export default function AppPage() {
         <ProofPanel
           replay={replay.success ? replay.data : null}
           realGap={realGap.success ? realGap.data : null}
-          controlSlice={result('control-slice') as ControlSlice | null}
+          controlSlice={slice.success ? slice.data : null}
           contracts={contracts()}
         />
       }

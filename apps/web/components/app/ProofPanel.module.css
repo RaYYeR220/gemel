@@ -170,3 +170,12 @@
     border-top: var(--rule);
   }
 }
+
+.caveats {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}

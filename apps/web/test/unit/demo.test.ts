@@ -237,10 +237,8 @@ function deps(
       ...(over.moveGate ? { moveGate: over.moveGate } : {}),
     }),
     lastMove: async () => MOVE,
-    control: () =>
-      controlAvailability(() => {
-        throw new Error('control pools: not deployed');
-      }),
+    // The plain pools are deployed (contracts/deployments/control); the demo signer still has no path to send on them.
+    control: () => controlAvailability(() => ({})),
     now,
     sleep,
     timeout,
@@ -767,16 +765,20 @@ describe('drain', () => {
 });
 
 describe('control', () => {
-  it('control_disabledUntilPlainPoolsExist', async () => {
+  it('control_deployedButNoSendPath_stillDisabled', async () => {
     const { d, fake } = deps();
     const res = await handleDemo('control', '1.2.3.4', d);
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'not-deployed', note: CONTROL_NOT_DEPLOYED });
+    const body = (await res.json()) as { error: string; note: string };
+    expect(body.error).toBe('not-deployed');
+    expect(body.note).toBe(d.control().note);
+    expect(body.note).not.toBe(CONTROL_NOT_DEPLOYED);
     expect(fake.signed).toHaveLength(0);
     expect(d.limiter.ordersToday(d.now())).toBe(0);
-    expect((await demoButtons(d)).buttons.control).toEqual({ ok: false, reason: 'not-deployed', note: 'plain pools not deployed yet' });
-    // The real deployment record has no control pools yet either.
-    expect(controlAvailability()).toEqual({ ok: false, note: CONTROL_NOT_DEPLOYED });
+    const button = (await demoButtons(d)).buttons.control;
+    expect(button.ok).toBe(false);
+    // The committed deployment record has the control pools, so the real check no longer says "not deployed".
+    expect(controlAvailability()).toEqual({ ok: false, note: d.control().note });
   });
 });
 

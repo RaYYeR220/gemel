@@ -158,3 +158,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.off a {
+  color: inherit;
+  text-decoration: underline;
+}

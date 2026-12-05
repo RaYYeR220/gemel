@@ -10,8 +10,9 @@ export function DemoTeaser() {
         </h2>
         <p className={s.intro}>
           The live exchange signs real testnet orders from a demo wallet, no wallet of yours needed: a swap on Base, a swap
-          on Unichain, a burst across both, one that empties Base&rsquo;s gETH so inventory has to move, and the same swap
-          on two plain pools to compare. Follow each one from the swap to the callback, with every transaction linked.
+          on Unichain, a burst across both, and one that empties Base&rsquo;s gETH so inventory has to move. Follow each
+          one from the swap to the callback, with every transaction linked. The plain-pool comparison is recorded live, not
+          sent on click, and it is linked in the exchange with its transactions.
         </p>
       </div>
       <a className={s.demoBtn} href="/app">

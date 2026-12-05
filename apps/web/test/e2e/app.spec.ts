@@ -143,3 +143,16 @@ test('app_mobile_noHorizontalScroll', async ({ page }) => {
   }));
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
 });
+
+test('app_plainPoolSlice_bestCaseCaveatAndLinks', async ({ page }) => {
+  await page.goto('/app');
+  const slice = page.getByTestId('control-slice');
+  await expect(slice).toContainText('Same trades on two plain pools, recorded live');
+  await expect(page.getByTestId('control-slice-caveat')).toContainText("Gemel's best case");
+  await expect(page.getByTestId('control-slice-caveat')).toContainText('did not clear together and are excluded');
+  await expect(slice).toContainText('not a comparison of LP returns');
+  await expect(slice.locator('a[data-tx]')).toHaveCount(6);
+  await expect(slice.locator('a[data-addr][data-chain="unichain"]')).toHaveCount(1);
+  await expect(slice.locator('a[data-addr][data-chain="base"]')).toHaveCount(1);
+  await expect(page.getByTestId('control-slice-not-measured')).toHaveCount(0);
+});

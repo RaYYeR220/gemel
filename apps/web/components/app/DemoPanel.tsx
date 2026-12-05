@@ -73,7 +73,7 @@ function sends(action: DemoAction, b: DemoButtonDTO | undefined, capUsdc?: strin
       if (b?.needUsdc) return `Buys gETH with ${formatUnits6(b.needUsdc)} USDC on Base, enough to take Base under a quarter of the pool's gETH and start a move.`;
       return "One Base buy sized to take Base under a quarter of the pool's gETH and start a move.";
     case 'control':
-      return 'The same 0.2 USDC buy on a plain v4 pool, then one arbitrage step against it.';
+      return 'Not sent from here: the demo signer has no path to the plain pools.';
   }
 }
 
@@ -367,7 +367,11 @@ export function DemoPanel() {
               <p id={`demo-${action}-what`} className={styles.what}>
                 {sends(action, b, s?.limits.capUsdc)}
               </p>
-              {b && !b.ok && b.reason ? (
+              {action === 'control' ? (
+                <p className={styles.off} data-reason="recorded" data-testid="demo-control-recorded">
+                  Recorded live on testnet — <a href="#plain-pools">see the side-by-side</a>.
+                </p>
+              ) : b && !b.ok && b.reason ? (
                 <p className={styles.off} data-reason={b.reason}>
                   Off: {b.note ?? REASON[b.reason]}.
                 </p>

@@ -21,7 +21,7 @@ function demoStatus(patch: (s: Status) => void = () => {}): Status {
       'swap-unichain': { ok: true, side: 'buy' },
       burst: { ok: true, buyChain: 'base' },
       'drain-base': { ok: true, overCap: true, limitedBy: 'cap', needUsdc: '8211000' },
-      control: { ok: false, reason: 'not-deployed', note: 'plain pools not deployed yet' },
+      control: { ok: false, reason: 'not-deployed', note: 'plain pools are deployed; the demo does not drive them yet' },
     },
     limits: { perMinute: 6, perDay: 30, perDayOrders: 20, dailyCap: 60, capUsdc: '6000000' },
     asOfMs: Date.now(),
@@ -43,7 +43,10 @@ test('demo_panel_fiveButtonsAndControlOff', async ({ page }) => {
   const panel = page.getByTestId('demo-panel');
   await expect(panel.getByRole('button')).toHaveText(LABELS);
   await expect(panel.getByRole('button', { name: 'Same swap on the plain pools' })).toBeDisabled();
-  await expect(panel.locator('[data-action="control"] [data-reason="not-deployed"]')).toContainText('plain pools not deployed yet');
+  const recorded = panel.locator('[data-action="control"]').getByTestId('demo-control-recorded');
+  await expect(recorded).toContainText('Recorded live on testnet');
+  await expect(recorded.getByRole('link', { name: 'see the side-by-side' })).toHaveAttribute('href', '#plain-pools');
+  await expect(page.locator('#plain-pools')).toBeAttached();
   await expect(panel.getByRole('button', { name: 'Swap on Base' })).toBeEnabled();
   await expect(panel.locator('[data-action="swap-base"]')).toContainText('Sells 0.00012 gETH');
   await expect(panel.locator('[data-action="drain-base"]')).toContainText('over the demo');

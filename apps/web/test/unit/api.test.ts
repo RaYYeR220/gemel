@@ -188,10 +188,13 @@ describe('results', () => {
     expect(await res.json()).toEqual({ error: 'unknown' });
   });
 
-  it('results_knownButMissing_notMeasured', async () => {
+  it('results_controlSlice_servedFromTheSyncedFile', async () => {
     const res = await getResult(req('/x'), params({ name: 'control-slice' }));
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'not-measured' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { schema: string; keptMet: boolean; summary: { keptPairs: number } };
+    expect(body.schema).toBe('gemel.controlslice/1');
+    expect(body.summary.keptPairs).toBeGreaterThan(0);
+    expect(body.keptMet).toBe(false);
   });
 
   it('results_synced_servedWithMaxAge', async () => {
