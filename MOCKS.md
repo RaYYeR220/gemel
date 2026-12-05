@@ -11,7 +11,7 @@ Gemel runs on public testnets with real infrastructure wherever a testnet has it
 | Swap route | **real**: Uniswap's Universal Router on both chains | Orders go in as `V4_SWAP` with `SWAP_EXACT_IN_SINGLE` and `SETTLE_ALL`, on Base Sepolia and on Unichain Sepolia alike. The demo, the CLI and the latency runs all use this route, not `PoolSwapTest`. The route check is recorded in `results/raw/swap-route.json`. |
 | USDC | **real**: Circle's testnet USDC | The pool's quote side on both chains is Circle's own testnet USDC. It moves between chains over Circle's CCTP v2 (Fast finality) through Circle's Forwarding Service, which mints on the destination. No relayer of ours runs. Anyone can get it from [faucet.circle.com](https://faucet.circle.com). |
 | gETH | **stand-in**: our test token, `GemelToken` | The pool's base side. Each hook can burn it on one chain and mint it on the other. That burn-and-mint is the fast lane that moves base inventory between chains under the clearing contract's control. No ETH bridge between these testnets lets a hook move inventory like that. Supply comes only from those teleports and a seeding mint the owner may use up to `OWNER_MINT_CAP = 1,000` gETH over the token's lifetime. There is no public faucet: testers buy gETH in the pool with testnet USDC. Its price reflects only this pool's own trading. |
-| Control pools | **not deployed** | A live comparison would use two plain Uniswap v4 pools of the same pair, one per chain, without a hook. They are not deployed, and `pnpm verify:onchain` reports that as a skipped check. The comparison is the replay against two plain pools (below). |
+| Control pools | **real**: two plain Uniswap v4 pools of the same pair, one per chain, no hook, 0.30% fee | Each holds half of Gemel's reserves at deploy time (`contracts/deployments/control/`). One recorded slice traded on them next to Gemel (`results/control-slice.json`); the demo has no path to trade on them. The typical-flow comparison is the replay against two plain pools (below). |
 
 ## Market participants we wrote
 
@@ -19,6 +19,7 @@ These scripts trade so that something can be measured. None of them is part of G
 
 - **The latency runner** (`apps/bench/src/latency/`) sends solo orders, timed cross-chain pairs and bursts from the bench key, then traces each one. Every order is a real swap through the route above.
 - **The inventory-move run** (`apps/bench/src/moves.ts`) sends netted cross-chain pairs from two test accounts. Custody drifts between the chains while the curve barely moves, and the clearing contract then moves inventory on its own. **The LP round trip** (`apps/bench/src/lp.ts`) and **the negative controls** (`apps/bench/src/safety.ts`) act as an LP and as a trader from the bench key.
+- **The slice runner** (`apps/bench/src/control/slice.ts`) sends the same trades to Gemel and to the plain pools from one bench key, then one arbitrage step on the plain pools.
 - **The replay's arbitrageur** (`contracts/test/replay/ArbMath.sol`) trades the two control pools back toward each other in the replay.
 - **The live demo** at {{LIVE_URL}}/app signs on the server with one demo key (`GEMEL_DEMO_KEY`), within the caps set by `DEMO_DAILY_CAP`, `DEMO_IP_PER_MIN`, `DEMO_IP_PER_DAY`, `DEMO_RC_FLOOR_LREACT` and `DEMO_DRAIN_MAX_USDC`. Visitors don't sign anything. Their clicks become orders from that key.
 

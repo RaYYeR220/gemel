@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { explorerAddress, explorerTx, type ChainKey, type LatencyPath, type LatencyResult, type RealGapResult, type ReplayResult } from '@gemel/sdk';
 import { LABEL, chainOf, link, sec } from '../latency/render.ts';
 import { PATHS, percentile } from '../latency/summary.ts';
-import { type Results, RESULT_FILES } from './inputs.ts';
+import { type Results } from './inputs.ts';
+import { controlSlice, controlSliceTxs } from './control-blocks.ts';
 import { archLpFootnote, archMovesFootnotes, proofLp, proofMoves, proofNegatives, safety } from './proof-blocks.ts';
 
 export const NOT_MEASURED = '_not measured yet_';
@@ -221,14 +222,6 @@ const omniAb: Block = ({ results: { omniAb: o } }) => {
   return `Batching every ${h.toDtSec} s instead of every ${h.fromDtSec} s raises LP loss to arbitrage ${h.ratio.toFixed(2)}× ($${usd(h.fromUsdPerDayPer1M)} → $${usd(h.toUsdPerDayPer1M)} per $1M per day; simulated on real 1-second ETH prices; the closed-form model (Milionis et al. 2023) says ${o.model.ratio7to1.analytic.toFixed(2)}×).`;
 };
 
-/** Present-but-unrendered results: named, with their provenance, until their own renderer lands. */
-const pending =
-  (key: 'controlSlice'): Block =>
-  ({ results }) => {
-    const r = results[key];
-    return r ? `Measured: \`${RESULT_FILES[key]}\` (generated ${r.generatedAt}, code ${r.gitSha.slice(0, 7)}).` : null;
-  };
-
 const num = (n: number): string => n.toLocaleString('en-US');
 
 /** One clearing per reaction: the worst clearing the tests measure and the worst live batch, against Reactive's cap. */
@@ -317,7 +310,8 @@ export const BLOCKS: Record<string, Block> = {
   'real-gap': realGap,
   'real-gap-max': realGapMax,
   'replay-table': replayTable,
-  'control-slice': pending('controlSlice'),
+  'control-slice': controlSlice,
+  'control-slice-txs': controlSliceTxs,
   'omni-ab': omniAb,
   safety,
   gas,

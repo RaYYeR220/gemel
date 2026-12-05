@@ -96,6 +96,6 @@ The worst clearing measured in tests uses 747,432 gas and the worst live batch s
 | USDC | Circle's testnet USDC on both chains | `MockUSDC` |
 | CCTP v2 | Circle's TokenMessengerV2 and Forwarding Service | `MockTokenMessenger` |
 | gETH | `GemelToken`, our test token | the same contract |
-| Control pools | not deployed: a live comparison would use two plain v4 pools without a hook, and `pnpm verify:onchain` reports them as skipped | `contracts/test/replay/ControlMarket.sol` in the replay, the comparison the docs use |
+| Control pools | two plain v4 pools without a hook, deployed on both chains (`contracts/deployments/control/`); one recorded side-by-side slice traded on them, see [PROOF.md](../PROOF.md#plain-pools-side-by-side) | `contracts/test/replay/ControlMarket.sol` in the replay, the typical-flow comparison the docs use |
 
 See [MOCKS.md](../MOCKS.md) for what is real and what is a test stand-in across the project.

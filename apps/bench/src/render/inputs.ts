@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { GasResult, LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
+import { ControlSliceResult, GasResult, LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
 
 /** Results whose producers are still landing: only the envelope is checked here. */
 export const OpaqueResult = z.object({ schema: z.string(), generatedAt: z.string(), gitSha: z.string() }).passthrough();
@@ -14,7 +14,7 @@ export interface Results {
   replay?: ReplayResult;
   realGap?: RealGapResult;
   omniAb?: OmniAbResult;
-  controlSlice?: OpaqueResult;
+  controlSlice?: ControlSliceResult;
   safety?: SafetyResult;
   moves?: MovesResult;
   lp?: LpResult;
@@ -38,7 +38,7 @@ const SCHEMAS = {
   replay: ReplayResult,
   realGap: RealGapResult,
   omniAb: OmniAbResult,
-  controlSlice: OpaqueResult,
+  controlSlice: ControlSliceResult,
   safety: SafetyResult,
   moves: MovesResult,
   lp: LpResult,

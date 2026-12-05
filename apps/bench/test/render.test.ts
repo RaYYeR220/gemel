@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
+import { ControlSliceResult, LatencyResult, LpResult, MovesResult, OmniAbResult, RealGapResult, ReplayResult, SafetyResult } from '@gemel/sdk';
 import { BLOCKS, NOT_MEASURED, latencyTableOf, maxGapTradeChainOf, type Ctx } from '../src/render/blocks.ts';
 import { REPO_ROOT, render } from '../src/render/render.ts';
 import { checkRefs, extractProof, proofCheck, type Chain } from '../src/render/check-links.ts';
@@ -276,6 +276,12 @@ describe('proof:check', () => {
     expect(extractProof(`| bare ${H(9)} |`).problems[0]).toMatch(/no explorer link/);
   });
 
+  it('extractProof lets a marked pool id stand without a link, and still reads linked txs on that line', () => {
+    const r = extractProof(`| \`${H(9)}\` <!-- pool id --> | [x](https://sepolia.basescan.org/tx/${H(8)}) |`);
+    expect(r.problems).toEqual([]);
+    expect(r.txs.map((x) => x.hash)).toEqual([H(8)]);
+  });
+
   const chain = (status: Record<string, 'success' | 'reverted' | null>, code: Record<string, boolean>): Chain => ({
     receiptStatus: async (_n, h) => {
       if (!(h in status)) throw new Error('rpc down');
@@ -433,5 +439,64 @@ describe('safety, moves and LP blocks', () => {
     expect(out.split('\n')).toHaveLength(1);
     const unpaid = { ...lp, payouts: lp.payouts.map((p) => ({ ...p, payTx: undefined })) };
     expect(BLOCKS['arch-lp-footnote'](ctx({ lp: unpaid }))).toBeNull();
+  });
+});
+
+describe('control-slice block', () => {
+  const slice = ControlSliceResult.parse(JSON.parse(readFileSync(join(REPO_ROOT, 'results/control-slice.json'), 'utf8')));
+  const a = slice.analysis as { controlVirtualQuotePerPoolRaw: string; tradeShareOfControlPoolPct: number; lpLoss: { perPairQuoteRaw: number; bpsOfCombinedQuoteReserves: number } };
+  const run = slice.inputs.pairsRun as number;
+
+  it('controlSlice_numbersFromTheFile: every figure of the reviewed framing is derived from the JSON', () => {
+    expect(BLOCKS['control-slice'](ctx())).toBeNull();
+    const out = BLOCKS['control-slice'](ctx({ controlSlice: slice }))!;
+    const para = out.split('\n')[0];
+    expect(para).toContain(`${slice.summary.keptPairs} pairs of equal-size opposite cross-chain orders (one trader, ${Number(slice.pairs[0].sizes.buyQuoteIn) / 1e6} USDC each way)`);
+    expect(para).toContain(`about ${Math.round(Number(a.controlVirtualQuotePerPoolRaw) / 1e6)} USDC each, so each trade moved its pool about ${Math.round(a.tradeShareOfControlPoolPct)}%`);
+    expect(para).toContain(`cost about ${Math.round(slice.summary.controlCostBpsMean!)} bps`);
+    expect(para).toContain(`a gap of about ${(Math.round(slice.summary.controlGapBpsMean! / 10) * 10).toLocaleString('en-US')} bps`);
+    expect(para).toContain(`(${slice.summary.discardedPairs} of ${run} attempted pairs did not clear together and are excluded)`);
+    expect(para).toContain("Gemel's best case");
+    expect(para).toMatch(/about 2% of volume nets, and Gemel's edge over equally split pools at the same fee is under 1 bps\./);
+    expect(slice.summary.gemelCostBpsMean).toBe(0);
+    expect(para).toContain('at the mid with no price impact and no fee');
+  });
+
+  it('controlSlice_honestCaveats: missed target, LP-loss scope, dropped pair, both pools and PoolManagers linked', () => {
+    const out = BLOCKS['control-slice'](ctx({ controlSlice: slice }))!;
+    expect(slice.keptMet).toBe(false);
+    expect(out).toContain(`aimed for ${slice.targetKept} kept pairs and kept ${slice.summary.keptPairs}`);
+    expect(out).toContain(`${(a.lpLoss.perPairQuoteRaw / 1e6).toFixed(4)} USDC per pair`);
+    expect(out).toContain(`${a.lpLoss.bpsOfCombinedQuoteReserves.toFixed(1)} bps`);
+    expect(out).toContain('the arbitrage step only');
+    expect(out).toContain('not a comparison of LP returns');
+    expect(out).toContain('pair 8');
+    const pools = slice.inputs.controlPools as Record<string, { poolId: string }>;
+    expect(out).toContain(pools.base.poolId);
+    expect(out).toContain(pools.unichain.poolId);
+    expect(out).toContain('https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408');
+    expect(out).toContain('https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC');
+    expect(out).toContain(slice.pairs[0].control.baseTx);
+  });
+
+  it('controlSlice_followsTheData: a met target drops the shortfall line; Gemel with a cost is not called free', () => {
+    const met = structuredClone(slice);
+    met.keptMet = true;
+    expect(BLOCKS['control-slice'](ctx({ controlSlice: met }))).not.toContain('aimed for');
+    const paid = structuredClone(slice);
+    paid.pairs[0].gemel.costBps = [30, 31];
+    expect(BLOCKS['control-slice'](ctx({ controlSlice: paid }))).not.toContain('no price impact and no fee');
+  });
+
+  it('controlSliceTxs_everyKeptPairLinked: one row per pair, chains right, arbitrage buys on the cheaper (Unichain) pool', () => {
+    const out = BLOCKS['control-slice-txs'](ctx({ controlSlice: slice }))!;
+    expect(out.split('\n')).toHaveLength(2 + slice.pairs.length);
+    for (const p of slice.pairs) {
+      const row = out.split('\n').find((r) => r.startsWith(`| ${p.index} |`))!;
+      expect(row).toContain(`https://sepolia.basescan.org/tx/${p.control.baseTx}`);
+      expect(row).toContain(`https://sepolia.uniscan.xyz/tx/${p.control.uniTx}`);
+      expect(row).toContain(`https://sepolia.uniscan.xyz/tx/${p.control.arb!.txs[0]}`);
+      expect(row).toContain(`https://sepolia.basescan.org/tx/${p.control.arb!.txs[1]}`);
+    }
   });
 });

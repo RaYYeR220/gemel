@@ -62,6 +62,28 @@ On fees alone, today's 0.05% Base and Unichain pools are ~24.36 bps cheaper than
 Gemel LPs earned slightly less than the control's: 0.116 vs 0.119 bps vs hold over the 3 hours.
 <!-- /gemel:replay-table -->
 
+### Same trades on two plain pools, recorded live
+
+<!-- gemel:control-slice -->
+In a live side-by-side on Base and Unichain Sepolia, 5 pairs of equal-size opposite cross-chain orders (one trader, 0.3 USDC each way) netted inside Gemel at the mid with no price impact and no fee, while the same trades on two plain Uniswap v4 pools holding the same total depth (about 10 USDC each, so each trade moved its pool about 3%) cost about 312 bps and opened a gap of about 1,190 bps until an arbitrageur closed it. This is Gemel's best case, since it needs opposite flow arriving together (4 of 9 attempted pairs did not clear together and are excluded); on replayed real flow only about 2% of volume nets, and Gemel's edge over equally split pools at the same fee is under 1 bps.
+
+- The run aimed for 8 kept pairs and kept 5: it stopped when its lREACT budget ran out. 5 pairs show the effect; they are not a distribution.
+- Plain-pool LPs lost about 0.0166 USDC per pair to the arbitrage step (7.9 bps of the two pools' combined quote-side reserves). That counts the arbitrage step only, before the fees the pools earned on the trader's swaps, and Gemel's own equivalent is zero only because these pairs netted. It is not a comparison of LP returns.
+- The pairs are not independent: the pools were never reset between them, and the plain pools' cost drifted from 311.72 to 312.27 bps from the first kept pair to the last. 2 pilot pairs ran on the same pools before the recorded run and are left out.
+- One discarded pair (pair 8) was dropped at run time before both orders had been seen filled; a later trace shows both filled in one batch at 0 bps. It stays out as recorded, the conservative choice.
+
+The two plain pools, no hook, 0.30% fee, each holding half of Gemel's reserves at deploy time:
+
+| plain pool on | pool id | PoolManager |
+|---|---|---|
+| Base | `0x7c7b49e4cd4f372fa2ede1545f99698fe4791936df42d76c37fb9df6edd9dc83` <!-- pool id --> | [`0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408`](https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408) |
+| Unichain | `0xf43bd42bce10c8c2acb466a2b0c26e0df376049d4cffdcb26f5c5ea7c6beb6ce` <!-- pool id --> | [`0x00B036B58a818B1BC34d502D3fE730Db729e62AC`](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) |
+
+One recorded pair (pair 2): Gemel orders on Base [0xdc542702…](https://sepolia.basescan.org/tx/0xdc54270295ac08f06d4b0fc502a7d4d1b38f044b9fdbbfc20e184820d6990ed8) → [0xf094405a…](https://sepolia.basescan.org/tx/0xf094405acd8f2b296523aa4d360c8dd2665f829d4287475c0acdc9a9d2ff0e05) and on Unichain [0x95d84636…](https://sepolia.uniscan.xyz/tx/0x95d84636511b4a4d5b6c79d3b652ea83ae49c0cf67bd493a84ef693854003684) → [0x5e6bb014…](https://sepolia.uniscan.xyz/tx/0x5e6bb014876f896c16cfc0bce6a6a955c5eaa06404aa3f7c4d515cd37c55b63f); the same trades on the plain pools [0x5244d771…](https://sepolia.basescan.org/tx/0x5244d7719d0777640d418d28a994c57251f1a3361950ca642c3594cff0de271f) and [0x19825fb0…](https://sepolia.uniscan.xyz/tx/0x19825fb0402db94afe78904255b5ab1de83b476f3fe7d60c00eebd1ac27438c9); the arbitrage [0x09bc0ea1…](https://sepolia.uniscan.xyz/tx/0x09bc0ea188ec2d7355cd8b98a6b5cb4dd31512b61b0d49c8c062f9f81b19675c), [0x3d687a5e…](https://sepolia.basescan.org/tx/0x3d687a5ee46522131c6d27f25d02859ce634bc5498a290aab7e81c53736d34b0). Every kept pair is listed in [PROOF.md](PROOF.md#plain-pools-side-by-side).
+<!-- /gemel:control-slice -->
+
+Method, caveats and every transaction: [PROOF.md](PROOF.md#plain-pools-side-by-side). It was recorded once; the app does not send it again.
+
 The replay runs the contracts at the deployed commit in Foundry over a tape of real Base and Unichain mainnet WETH/USDC swaps, scaled down. The control is two plain pools with the same total depth. What is real and what is scaled is in [MOCKS.md](MOCKS.md), and the evidence tier of each claim is in [CLAIMS.md](CLAIMS.md).
 
 ## How it works
@@ -123,7 +145,7 @@ Every arrow ran live on the current deployment. [docs/architecture.md](docs/arch
 
 ### In the browser: {{LIVE_URL}}/app
 
-Four buttons send real testnet orders from a server-side demo signer. You need no wallet and no faucet, and every transaction, order id and address links to its explorer. A fifth button, the plain-pool control, says the plain pools are not deployed.
+Four buttons send real testnet orders from a server-side demo signer. You need no wallet and no faucet, and every transaction, order id and address links to its explorer. A fifth button, the plain-pool control, stays disabled: the demo signer has no path to send on the plain pools. It points to the plain-pool side-by-side recorded live, above.
 
 | button | what it sends | what you see |
 |---|---|---|
@@ -131,13 +153,7 @@ Four buttons send real testnet orders from a server-side demo signer. You need n
 | **Swap on Unichain** | the same on Unichain | the same loop on Unichain |
 | **Burst across both chains** | orders on both chains, timed to reach Reactive together | orders from both chains cleared together at one price that both chains record, with how much crossed inside the batch and how much the curve took |
 | **Empty Base's gETH** | a Base buy sized to take Base under its inventory watermark | the fill, then the clearing contract moving gETH from Unichain to Base on its own |
-| **Same swap on the plain pools** | nothing: the plain pools are not deployed | a note saying so. The replay above is the comparison |
-
-If the plain pools are deployed and measured, the live comparison appears here:
-
-<!-- gemel:control-slice -->
-_not measured yet_
-<!-- /gemel:control-slice -->
+| **Same swap on the plain pools** (disabled) | nothing: the plain-pool comparison is recorded, not live | a note linking the recorded side-by-side above |
 
 ### From a terminal, with no keys
 

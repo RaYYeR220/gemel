@@ -24,7 +24,7 @@ Click **Burst across both chains**.
 
 What you should see: orders sent on Base and Unichain, timed to reach Reactive in the same block, cleared together. Each batch has one price, recorded on both chains. The app splits the batch into the volume that crossed inside it (netted, no curve trade) and the residual the x·y=k curve took. When the two chains' blocks reach Reactive one block apart, the burst clears as two consecutive batches, each still at one price for both chains.
 
-The plain-pool control isn't deployed; the replay stands in. See "Cost to traders and LPs" in the [README](README.md#cost-to-traders-and-lps-replayed-on-real-swaps).
+Same trades on two plain pools: open [PROOF.md](PROOF.md#plain-pools-side-by-side) (recorded live slice; there is no live button for it). Read it with the replay in the [README](README.md#cost-to-traders-and-lps-replayed-on-real-swaps): the slice is the best case, the replay the typical one.
 
 If you have a minute more, **Empty Base's gETH** sends a Base buy sized to take Base under its inventory watermark. After the fill, the clearing contract moves gETH from Unichain to Base on its own.
 
@@ -54,7 +54,8 @@ What you should see: complete loops for each path, each with four links: the ord
 - every contract address;
 - the gETH teleport and the USDC move over CCTP that the clearing contract made on its own;
 - an LP round trip (deposit on Base, withdraw on Unichain);
-- the negative controls (reverts and refunds).
+- the negative controls (reverts and refunds);
+- the plain-pool side-by-side (a recorded slice).
 
 `pnpm proof:check` re-reads every one of those receipts and addresses.
 

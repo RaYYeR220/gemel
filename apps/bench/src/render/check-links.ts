@@ -26,6 +26,7 @@ export interface AddrRef {
 
 const HOSTS: Record<string, Net> = { 'sepolia.basescan.org': 'base', 'sepolia.uniscan.xyz': 'unichain', 'lasna.reactscan.net': 'lasna' };
 const LINK = /https:\/\/(sepolia\.basescan\.org|sepolia\.uniscan\.xyz|lasna\.reactscan\.net)\/(tx|address)\/(0x[0-9a-fA-F]+)(\)?\s*<!-- status 0 -->)?/g;
+const POOL_ID_MARK = '<!-- pool id -->';
 const BARE_HASH = /0x[0-9a-fA-F]{64}\b/g;
 
 /** Reads every explorer link in a Markdown file. A hash with no explorer link on its line is an error: its chain is unknown. */
@@ -47,6 +48,8 @@ export function extractProof(text: string, file = 'PROOF.md'): { txs: TxRef[]; a
       else addrs.push({ net, addr: value as Hex, where });
       linked.add(value.toLowerCase());
     }
+    // A Uniswap v4 pool id is a bytes32 that is not a transaction; the line says so with `<!-- pool id -->`.
+    if (line.includes(POOL_ID_MARK)) return;
     for (const h of line.match(BARE_HASH) ?? []) if (!linked.has(h.toLowerCase())) problems.push(`${where}: hash ${h} has no explorer link, so its chain is unknown`);
   });
   return { txs, addrs, problems };
