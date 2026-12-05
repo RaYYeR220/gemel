@@ -39,5 +39,33 @@ export const deployments: { main?: unknown; ab7?: unknown; control?: unknown } =
         "deployBlock": 69432699
       }
     }
+  },
+  "control": {
+    "chains": {
+      "base": {
+        "poolKey": {
+          "currency0": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "currency1": "0xD31d8a6775359359B06d1E17cA3a603F671Ae11F",
+          "fee": 3000,
+          "tickSpacing": 60,
+          "hooks": "0x0000000000000000000000000000000000000000"
+        },
+        "poolId": "0x7c7b49e4cd4f372fa2ede1545f99698fe4791936df42d76c37fb9df6edd9dc83",
+        "liquidity": "251149528241",
+        "deployBlock": 67592966
+      },
+      "unichain": {
+        "poolKey": {
+          "currency0": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+          "currency1": "0xcD4f979D02f22B1e207d0da8C25D377E85Bbb47b",
+          "fee": 3000,
+          "tickSpacing": 60,
+          "hooks": "0x0000000000000000000000000000000000000000"
+        },
+        "poolId": "0xf43bd42bce10c8c2acb466a2b0c26e0df376049d4cffdcb26f5c5ea7c6beb6ce",
+        "liquidity": "251149528241",
+        "deployBlock": 69588062
+      }
+    }
   }
 };

@@ -987,3 +987,95 @@ export const GasResult = z.object({
   notes: z.array(z.string()),
 }).strict();
 export type GasResult = z.infer<typeof GasResult>;
+
+// ------------------------------------------------------------------ control slice (results/control-slice.json)
+
+/** An order reduced to what a side-by-side needs: where it was placed, where it was paid, how long it took. */
+export const OrderTraceLite = z
+  .object({
+    orderId: z.string().regex(/^\d+$/),
+    originTx: Hex,
+    settleTx: Hex.nullable(),
+    latencyMs: z.number().nullable(),
+  })
+  .strict();
+export type OrderTraceLite = z.infer<typeof OrderTraceLite>;
+
+const CostBpsPair = z.tuple([z.number(), z.number()]);
+const RawAmount = z.string().regex(/^-?\d+$/);
+
+/** The sizes a pair traded, raw units: USDC bought on Base, gETH sold on Unichain, and the reference price used to size them. */
+const SlicePairSizes = z
+  .object({
+    buyQuoteIn: RawAmount,
+    sellBaseIn: RawAmount,
+    refPriceX96: RawAmount,
+    gemelBuyBaseOut: RawAmount,
+    gemelSellQuoteOut: RawAmount,
+    controlBuyBaseOut: RawAmount,
+    controlSellQuoteOut: RawAmount,
+  })
+  .strict();
+
+export const ControlSlicePair = z
+  .object({
+    index: z.number().int().nonnegative(),
+    sizes: SlicePairSizes,
+    gemel: z
+      .object({
+        base: OrderTraceLite,
+        uni: OrderTraceLite,
+        batchId: RawAmount,
+        priceX96: RawAmount,
+        /** [Base buy, Unichain sell], signed against the trader: positive is worse than the venue's mid before sending. */
+        costBps: CostBpsPair,
+      })
+      .strict(),
+    control: z
+      .object({
+        baseTx: Hex,
+        uniTx: Hex,
+        costBps: CostBpsPair,
+        /** The two control pools' price gap right after the pair, before the arbitrage step. */
+        gapBpsAfter: z.number(),
+        arb: z
+          .object({
+            txs: z.array(Hex),
+            /** Quote the arbitrageur kept: what it sold for minus what it paid, raw USDC; the LPs' net loss. */
+            profitQuote: RawAmount,
+            gapBpsAfter: z.number(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+export type ControlSlicePair = z.infer<typeof ControlSlicePair>;
+
+export const ControlSliceResult = z
+  .object({
+    schema: z.literal('gemel.controlslice/1'),
+    generatedAt: z.string(),
+    gitSha: z.string(),
+    inputs: z.record(z.unknown()),
+    /** Pairs that stand: Gemel's two hooks agreed on one batch and one price, and no one else touched the pools. */
+    pairs: z.array(ControlSlicePair),
+    /** Pairs that were run and then dropped, with the reason. */
+    discarded: z.array(z.object({ index: z.number().int().nonnegative(), reason: z.string() }).strict()),
+    summary: z
+      .object({
+        keptPairs: z.number().int().nonnegative(),
+        gemelCostBpsMean: z.number().nullable(),
+        controlCostBpsMean: z.number().nullable(),
+        controlGapBpsMean: z.number().nullable(),
+        /** Asserted from both hooks' last batch and price for every kept pair, not assumed. */
+        gemelGapBps: z.literal(0),
+        /** Sum of the arbitrageur's profit over the kept pairs, raw USDC: the control LPs' net loss to arbitrage. */
+        lpArbLossQuote: RawAmount,
+        discardedPairs: z.number().int().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict();
+export type ControlSliceResult = z.infer<typeof ControlSliceResult>;

@@ -11,14 +11,14 @@ const byName = (checks: Check[], name: string) => checks.find((c) => c.name === 
 describe('verify:onchain', () => {
   it('verify_priceRederived', async () => {
     const { gemel, transports } = verifySetup();
-    const checks = await runChecks(gemel, { transports });
+    const checks = await runChecks(gemel, { control: null, transports });
     expect(byName(checks, 'batch price').status).toBe('ok');
     expect(byName(checks, 'reserve change').status).toBe('ok');
     expect(byName(checks, 'fills').status).toBe('ok');
     expect(byName(checks, 'callback binding').status).toBe('ok');
     expect(byName(checks, 'one price').status).toBe('ok');
     expect(byName(checks, 'no debt').status).toBe('ok');
-    // Control pools are not deployed: an honest skip, never a pass.
+    // The recorded fixture predates the control pools: an honest skip, never a pass.
     expect(byName(checks, 'bytecode (control pools)').status).toBe('skipped');
     expect(exitCodeOf(checks)).toBe(0);
     for (const c of checks) expect(c.links.every((l) => l.startsWith('https://'))).toBe(true);
@@ -37,7 +37,7 @@ describe('verify:onchain', () => {
         });
       }),
     );
-    const checks = await runChecks(gemel, { transports });
+    const checks = await runChecks(gemel, { control: null, transports });
     const price = byName(checks, 'batch price');
     expect(price.status).toBe('fail');
     expect(price.detail).toMatch(/re-derived/);
@@ -52,7 +52,7 @@ describe('verify:onchain', () => {
         return call();
       }),
     );
-    const checks = await runChecks(gemel, { transports, read: { sleep: async () => {} } });
+    const checks = await runChecks(gemel, { control: null, transports, read: { sleep: async () => {} } });
     for (const name of ['batch price', 'reserve change', 'fills']) {
       const c = byName(checks, name);
       expect(c.status).toBe('skipped');
@@ -73,7 +73,7 @@ describe('verify:onchain', () => {
         return call();
       }),
     );
-    const checks = await runChecks(gemel, { transports, read: { sleep: async () => {} } });
+    const checks = await runChecks(gemel, { control: null, transports, read: { sleep: async () => {} } });
     expect(calls).toBeGreaterThan(2);
     for (const name of ['batch price', 'reserve change', 'fills']) expect(byName(checks, name).status).toBe('ok');
   });
@@ -121,14 +121,14 @@ describe('verify:onchain negatives', () => {
         });
       }),
     );
-    const checks = await runChecks(gemel, { transports, maxWalkBack: 1 });
+    const checks = await runChecks(gemel, { control: null, transports, maxWalkBack: 1 });
     expect(byName(checks, 'reserve change').status).toBe('fail');
     expect(exitCodeOf(checks)).toBe(1);
   });
 
   it('verify_tamperedFillAmount_fails', async () => {
     const { gemel, transports } = verifySetup(bumpCall(gemelClearingAbi, 'settledOut'));
-    const checks = await runChecks(gemel, { transports });
+    const checks = await runChecks(gemel, { control: null, transports });
     const fills = byName(checks, 'fills');
     expect(fills.status).toBe('fail');
     expect(exitCodeOf(checks)).toBe(1);
@@ -138,7 +138,7 @@ describe('verify:onchain negatives', () => {
     const setup = verifySetup();
     const bump = bumpCall(gemelHookAbi, 'lastPriceX96');
     const transports = { ...setup.transports, unichain: bump(setup.transports.unichain) };
-    const checks = await runChecks(setup.gemel, { transports });
+    const checks = await runChecks(setup.gemel, { control: null, transports });
     expect(byName(checks, 'one price').status).toBe('fail');
     expect(exitCodeOf(checks)).toBe(1);
   });
@@ -146,7 +146,7 @@ describe('verify:onchain negatives', () => {
   it('verify_deadline_skipsTheRest', async () => {
     const { gemel, transports } = verifySetup((lasna) => wrap(lasna, () => new Promise(() => {})));
     const t0 = Date.now();
-    const checks = await runChecks(gemel, { transports, timeoutMs: 200 });
+    const checks = await runChecks(gemel, { control: null, transports, timeoutMs: 200 });
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(checks.some((c) => c.status === 'skipped' && c.detail === 'deadline reached')).toBe(true);
     expect(checks.filter((c) => c.status === 'fail')).toHaveLength(0);

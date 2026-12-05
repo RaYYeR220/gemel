@@ -13,6 +13,7 @@ fs_permissions = [
     { access = "read-write", path = "../packages/sdk/test/fixtures" },
     { access = "read-write", path = "../results" },
     { access = "read", path = "../data" },
+    { access = "read-write", path = "./deployments/control" },
 ]
 ignored_warnings_from = ["lib"]
 

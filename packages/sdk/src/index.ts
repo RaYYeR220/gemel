@@ -11,3 +11,4 @@ export * from './quote.ts';
 export * from './write/index.ts';
 export * from './read/index.ts';
 export * from './client.ts';
+export * from './control.ts';

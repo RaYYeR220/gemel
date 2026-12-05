@@ -1,0 +1,18 @@
+{
+  "chainId": 84532,
+  "gEth": "0xD31d8a6775359359B06d1E17cA3a603F671Ae11F",
+  "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "modifyLiquidityRouter": "0x37429cD17Cb1454C34E7F50b09725202Fd533039",
+  "poolKey": {
+    "currency0": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "currency1": "0xD31d8a6775359359B06d1E17cA3a603F671Ae11F",
+    "fee": 3000,
+    "tickSpacing": 60,
+    "hooks": "0x0000000000000000000000000000000000000000"
+  },
+  "poolId": "0x7c7b49e4cd4f372fa2ede1545f99698fe4791936df42d76c37fb9df6edd9dc83",
+  "liquidity": "251149528241",
+  "sqrtPriceX96": "1900751655021958441020492255928351",
+  "deployBlock": 67592966,
+  "initializeTx": "0x61a88a6ba37b8121212ebe05cfe9f5371a843a02a706d1ae4a156af4bf4b3644"
+}
