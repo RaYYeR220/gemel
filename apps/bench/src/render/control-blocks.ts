@@ -7,7 +7,7 @@ import type { Block } from './blocks.ts';
 
 const NAME: Record<ChainKey, string> = { base: 'Base', unichain: 'Unichain' };
 const short = (h: string) => `${h.slice(0, 10)}…`;
-const tx = (c: ChainKey, h: Hex): string => `[${short(h)}](${explorerTx(c, h)})`;
+const tx = (c: ChainKey, h: Hex | null): string => (h ? `[${short(h)}](${explorerTx(c, h)})` : '–');
 const usdc = (raw: bigint | number, places = 6): string => (Number(raw) / 10 ** places).toString();
 const bps1 = (v: number): string => v.toFixed(1);
 const rounded = (v: number, step: number): string => (Math.round(v / step) * step).toLocaleString('en-US');
