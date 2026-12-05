@@ -55,7 +55,21 @@ a {
   white-space: nowrap;
 }
 
+/* Sections that fade in as they scroll into view; hidden only while scripts run (see lib/client/revealFailsafe.ts). */
+.js [data-reveal] {
+  opacity: 0;
+  transition: opacity 0.7s var(--ease-out);
+}
+
+.js [data-reveal].in {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .js [data-reveal] {
+    opacity: 1;
+  }
+
   *,
   *::before,
   *::after {

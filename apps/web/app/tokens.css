@@ -1,42 +1,61 @@
 /*
  * The token layer. Every colour, face, size and rule reads from here, so a restyle is a swap of this file.
- * Neutral system: a tinted stone ground, hairlines instead of shadows, one accent kept for the clearing price.
- * Chains are told apart by position (Base left, Unichain right) and by label, with two tones of the neutral for marks.
+ * A tinted near-black ground, hairlines instead of shadows, a wide radius scale, and one accent (ice) kept for the
+ * clearing price. Chains are told apart by position (Base left, Unichain right) and by label, with two tones of the
+ * neutral for marks, never brand colours.
  */
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  /* Ground and ink */
-  --bg: #eceee7;
-  --surface: #f5f6f1;
-  --surface-sunk: #e4e7de;
-  --fg: #161a13;
-  --fg-muted: #545c4f;
-  --fg-subtle: #5f675a;
-  --hairline: rgb(22 26 19 / 0.1);
-  --hairline-strong: rgb(22 26 19 / 0.18);
-  --focus: #161a13;
+  /* Ground: a tinted near-black scale */
+  --g-950: #0b0c0e;
+  --g-900: #111215;
+  --g-850: #16181b;
+  --g-800: #1a1c20;
+  --g-700: #26292e;
+
+  /* Ink */
+  --ink-100: #eceef1;
+  --ink-300: #b5bac2;
+  --ink-500: #8a9099;
+  --ink-600: #5d636b;
 
   /* The one accent: the price every order in a batch is paid at */
-  --accent: #9c5600;
-  --accent-wash: rgb(156 86 0 / 0.1);
+  --ice-400: #8fd0ff;
+  --ice-200: #cfeaff;
+
+  /* Semantic roles (what the components use) */
+  --bg: var(--g-950);
+  --surface: var(--g-900);
+  --surface-raised: var(--g-850);
+  --surface-sunk: #08090b;
+  --fg: var(--ink-100);
+  --fg-muted: var(--ink-300);
+  --fg-subtle: var(--ink-500);
+  --fg-faint: var(--ink-600);
+  --hairline: rgb(236 238 241 / 0.09);
+  --hairline-strong: rgb(236 238 241 / 0.16);
+  --focus: var(--ink-100);
+  --accent: var(--ice-400);
+  --accent-soft: var(--ice-200);
+  --accent-wash: rgb(143 208 255 / 0.1);
 
   /* Enforcement: something stopped, is owed, or is out of line. Always paired with words. */
-  --alert: #b3261e;
-  --alert-wash: rgb(179 38 30 / 0.08);
+  --alert: #ff8b7b;
+  --alert-wash: rgb(255 139 123 / 0.1);
 
   /* Chain marks: two tones of the neutral, never brand colours */
-  --chain-base: #2a3026;
-  --chain-unichain: #7e8679;
+  --chain-base: #e4e7eb;
+  --chain-unichain: #7a818b;
 
-  /* Faces (loaded by next/font in the root layout) */
-  --font-sans: var(--font-archivo), system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-display: var(--font-archivo), system-ui, sans-serif;
-  --font-mono: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-  --display-wdth: 118;
-  --display-tracking: -0.02em;
+  /* Faces: Clash Display for display, Switzer for text, JetBrains Mono for hashes, ids and figures in tables */
+  --font-sans: 'Switzer', 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --font-display: 'Clash Display', 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --display-wdth: 100;
+  --display-tracking: -0.03em;
 
-  /* Type scale (classic steps: 12 14 16 18 21 24 36 48, price up to 72) */
+  /* Type scale (12 14 16 18 21 24 36 48; display and price above) */
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
@@ -47,7 +66,7 @@
   --text-4xl: 3rem;
   --text-price: clamp(2.25rem, 6.4vw, 4.5rem);
   --leading-tight: 1.1;
-  --leading-body: 1.5;
+  --leading-body: 1.55;
 
   /* Space */
   --space-1: 4px;
@@ -56,58 +75,24 @@
   --space-4: 32px;
   --space-5: 64px;
   --space-6: 96px;
-  --gutter: clamp(16px, 4vw, 48px);
+  --space-7: 144px;
+  --gutter: clamp(16px, 3vw, 32px);
 
-  /* Shape and layout */
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Shape: a wide radius scale, one identity from chips to the hero band */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-hero: 40px;
+  --radius-pill: 999px;
   --rule: 1px solid var(--hairline);
   --rule-strong: 1px solid var(--hairline-strong);
   --measure: 68ch;
-  --page-max: 1240px;
+  --page-max: 1320px;
 
   /* Motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-enter: 0.6s;
-  --dur-quick: 0.18s;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    color-scheme: dark;
-    --bg: #121410;
-    --surface: #1a1d17;
-    --surface-sunk: #0d0f0b;
-    --fg: #e8ebe2;
-    --fg-muted: #a7af9f;
-    --fg-subtle: #868e80;
-    --hairline: rgb(232 235 226 / 0.1);
-    --hairline-strong: rgb(232 235 226 / 0.18);
-    --focus: #e8ebe2;
-    --accent: #f0b03a;
-    --accent-wash: rgb(240 176 58 / 0.12);
-    --alert: #ff8b7b;
-    --alert-wash: rgb(255 139 123 / 0.1);
-    --chain-base: #dce1d4;
-    --chain-unichain: #737b6d;
-  }
-}
-
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --bg: #121410;
-  --surface: #1a1d17;
-  --surface-sunk: #0d0f0b;
-  --fg: #e8ebe2;
-  --fg-muted: #a7af9f;
-  --fg-subtle: #868e80;
-  --hairline: rgb(232 235 226 / 0.1);
-  --hairline-strong: rgb(232 235 226 / 0.18);
-  --focus: #e8ebe2;
-  --accent: #f0b03a;
-  --accent-wash: rgb(240 176 58 / 0.12);
-  --alert: #ff8b7b;
-  --alert-wash: rgb(255 139 123 / 0.1);
-  --chain-base: #dce1d4;
-  --chain-unichain: #737b6d;
+  --dur-enter: 0.8s;
+  --dur-quick: 0.2s;
 }

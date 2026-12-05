@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The committed result files the app can serve, by the name in `/api/results/[name]`. */
-export const RESULT_NAMES = ['latency', 'replay', 'real-gap', 'control-slice', 'omni-ab', 'safety'] as const;
+export const RESULT_NAMES = ['latency', 'replay', 'real-gap', 'control-slice', 'omni-ab', 'safety', 'moves'] as const;
 export type ResultName = (typeof RESULT_NAMES)[number];
 
 export const isResultName = (s: string): s is ResultName => (RESULT_NAMES as readonly string[]).includes(s);
