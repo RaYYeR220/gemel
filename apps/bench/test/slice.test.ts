@@ -46,7 +46,7 @@ describe('control slice', () => {
   });
 
   it('result schema: strict, validates a kept pair, refuses stray fields', () => {
-    const base = { schema: 'gemel.controlslice/1', generatedAt: 'now', gitSha: 'x', inputs: {}, pairs: [pair(0)], discarded: [], summary: summarize([pair(0)], []) };
+    const base = { schema: 'gemel.controlslice/1', generatedAt: 'now', gitSha: 'x', inputs: {}, notes: [], targetKept: 8, keptMet: false, stoppedBecause: 'budget', pilots: [], analysis: {}, gitDirty: true, pairs: [pair(0)], discarded: [], summary: summarize([pair(0)], []) };
     expect(() => ControlSliceResult.parse(base)).not.toThrow();
     expect(() => ControlSliceResult.parse({ ...base, extra: 1 })).toThrow();
   });
