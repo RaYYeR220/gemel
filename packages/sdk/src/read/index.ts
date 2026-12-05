@@ -17,4 +17,19 @@ export {
 } from './batches.ts';
 export { inventoryMoves } from './moves.ts';
 export { status as readStatus } from './status.ts';
-export { RESCAN_SEC, newScoreCache, scoreboard as readScoreboard, tallyHook, tallyRc, type ScoreCache } from './scoreboard.ts';
+export {
+  RESCAN_SEC,
+  exportScoreCache,
+  importScoreCache,
+  newScoreCache,
+  scoreCacheCovers,
+  scoreCursor,
+  scoreTotals,
+  scoreboard as readScoreboard,
+  tallyHook,
+  tallyRc,
+  type ScoreCache,
+  type ScoreSnapshot,
+  type ScoreboardOptions,
+} from './scoreboard.ts';
+export * from './transport.ts';

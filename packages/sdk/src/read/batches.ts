@@ -173,6 +173,8 @@ export async function recentBatches(ctx: ReadContext, limit: number): Promise<Ba
 /** What a batch feed reads; `batchFeed(ctx)` wires it to Lasna. Log lists are oldest first, `BatchCleared` only. */
 export interface BatchSource {
   deployBlock: bigint;
+  /** When set, a search for older batches never reaches further back than this many blocks behind the head. */
+  lookback?: bigint;
   head(): Promise<bigint>;
   /** Logs in `[from, to]`, read from `to` downwards until `enough` holds or `from` is reached. */
   backward(from: bigint, to: bigint, enough: (logs: Log[]) => boolean): Promise<Log[]>;
@@ -185,6 +187,11 @@ export interface BatchSource {
 export interface BatchFeed {
   /** The `limit` most recent batches, newest first: the same answer as `recentBatches`, read incrementally. */
   recent(limit: number): Promise<BatchView[]>;
+  /**
+   * Views read elsewhere (another process's answer): the final ones are kept, so their batches are not traced again
+   * when their logs come up. A view that can still change is ignored.
+   */
+  adopt(views: readonly BatchView[]): void;
 }
 
 const SETTLED_OUTCOMES = new Set(['filled', 'refunded', 'reclaimed']);
@@ -237,18 +244,19 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
     }
   };
 
-  /** Reads older logs until `need` are held or the deployment block is reached. */
-  const fillBack = async (to: bigint, need: number): Promise<void> => {
+  /** Reads older logs until `need` are held or `oldest` is reached. */
+  const fillBack = async (oldest: bigint, to: bigint, need: number): Promise<void> => {
     const have = logs.length;
-    const found = await src.backward(src.deployBlock, to, (l) => l.length + have >= need);
+    const found = to >= oldest ? await src.backward(oldest, to, (l) => l.length + have >= need) : [];
     add(found);
-    low = found.length + have >= need && found.length ? found[0].blockNumber! : src.deployBlock;
+    low = found.length + have >= need && found.length ? found[0].blockNumber! : oldest;
   };
 
   async function run(limit: number): Promise<BatchView[]> {
     const head = await src.head();
+    const oldest = src.lookback !== undefined && head - src.lookback > src.deployBlock ? head - src.lookback : src.deployBlock;
     if (high === undefined) {
-      await fillBack(head, limit);
+      await fillBack(oldest, head, limit);
       high = head;
     } else {
       // Overlap the last scan: logs a lagging endpoint had not served then are picked up now (ids dedupe the rest).
@@ -256,7 +264,7 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
       const from = high - RESCAN_BLOCKS > floor ? high - RESCAN_BLOCKS : floor;
       if (head >= from) add(await src.forward(from, head));
       if (head > high) high = head;
-      if (logs.length < limit && low! > src.deployBlock) await fillBack(low! - 1n, limit);
+      if (logs.length < limit && low! > oldest) await fillBack(oldest, low! - 1n, limit);
     }
 
     const newest = logs.slice(-limit).reverse();
@@ -292,17 +300,28 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
       queue = p.catch(() => undefined);
       return p;
     },
+    adopt(given) {
+      for (const view of given) {
+        const id = view.batchId.toString();
+        if (views.size >= KEEP * 2 || views.get(id)?.final || !batchIsFinal(view)) continue;
+        views.set(id, { view, final: true, readAtMs: src.now(), reads: 1 });
+      }
+    },
   };
 }
 
-/** A `BatchFeed` on the clearing contract's `BatchCleared` logs on Lasna. */
-export function batchFeed(ctx: ReadContext, now: () => number = Date.now): BatchFeed {
+/**
+ * A `BatchFeed` on the clearing contract's `BatchCleared` logs on Lasna. With `lookbackBlocks`, older batches are
+ * looked for only that many Lasna blocks behind the head, never back to the deployment.
+ */
+export function batchFeed(ctx: ReadContext, now: () => number = Date.now, opts: { lookbackBlocks?: bigint } = {}): BatchFeed {
   const lasna = ctx.clients.lasna;
   const rc = ctx.deployment.lasna.rc;
   const query = (fromBlock: bigint, toBlock: bigint) => ({ address: rc, topics: [rcEvent('BatchCleared')], fromBlock, toBlock });
   const isCleared = (l: Log) => decode(gemelClearingAbi, l)?.eventName === 'BatchCleared';
   return batchFeedFrom({
     deployBlock: ctx.deployment.lasna.deployBlock,
+    ...(opts.lookbackBlocks !== undefined ? { lookback: opts.lookbackBlocks } : {}),
     head: () => latestBlock(lasna),
     backward: async (from, to, enough) =>
       (

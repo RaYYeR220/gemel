@@ -1,8 +1,9 @@
 import 'server-only';
 import { QuoteUnusable, type ChainKey, type MoveTrace } from '@gemel/sdk';
 import { DEMO_ACTIONS, moveDTO, type DemoAction, type DemoButtonDTO, type DemoResultDTO, type DemoStatusDTO, type DrainRefusalDTO } from '@/lib/dto';
-import { cached, forget } from '@/lib/server/cache';
-import { getGemel } from '@/lib/server/gemel';
+import { forget } from '@/lib/server/cache';
+import { redact } from '@/lib/server/log';
+import { readMoves } from '@/lib/server/reads';
 import {
   BroadcastRefused,
   BroadcastUnknown,
@@ -59,11 +60,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return Response.json(body, { status, headers: { ...NO_STORE, ...headers } });
 }
 
-/** An error's name and first line, with anything key-shaped masked: enough for a server log, never for a response. */
-export function redact(err: unknown): string {
-  const line = err instanceof Error ? `${err.name}: ${err.message.split('\n')[0]}` : 'unknown error';
-  return line.replace(/0x[0-9a-fA-F]{64}(?![0-9a-fA-F])/g, (m) => `${m.slice(0, 6)}…`).slice(0, 200);
-}
+export { redact };
 
 const realTimeout = (ms: number) =>
   new Promise<void>((r) => {
@@ -85,7 +82,7 @@ export function defaultDeps(): DemoDeps {
     inFlight: (inFlight ??= new InFlight()),
     guardInput,
     lastMove: async () => {
-      const r = await cached('moves:10', 2000, () => getGemel().inventoryMoves(10));
+      const r = await readMoves(10);
       return r.value.find((m) => m.asset === 'gETH') ?? r.value[0];
     },
     control: () => controlAvailability(),

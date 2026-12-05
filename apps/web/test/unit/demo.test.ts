@@ -775,8 +775,9 @@ describe('control', () => {
     expect(fake.signed).toHaveLength(0);
     expect(d.limiter.ordersToday(d.now())).toBe(0);
     expect((await demoButtons(d)).buttons.control).toEqual({ ok: false, reason: 'not-deployed', note: 'plain pools not deployed yet' });
-    // The real deployment record has no control pools yet either.
-    expect(controlAvailability()).toEqual({ ok: false, note: CONTROL_NOT_DEPLOYED });
+    // With no control record the note says so; the real record now has the plain pools, and the button stays off.
+    expect(controlAvailability(() => { throw new Error('no control record'); })).toEqual({ ok: false, note: CONTROL_NOT_DEPLOYED });
+    expect(controlAvailability()).toEqual({ ok: false, note: 'plain pools are deployed; the demo does not drive them yet' });
   });
 });
 
