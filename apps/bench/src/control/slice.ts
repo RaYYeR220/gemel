@@ -308,6 +308,7 @@ export async function runSlice(opts: RunOptions): Promise<ControlSliceResult> {
       const batch = tb.batch!;
       const pair: ControlSlicePair = {
         index: i,
+        controlSellBaseIn: clegs.sell.amountIn.toString(),
         sizes: {
           buyQuoteIn: legs.buy.amountIn.toString(),
           sellBaseIn: legs.sell.amountIn.toString(),
