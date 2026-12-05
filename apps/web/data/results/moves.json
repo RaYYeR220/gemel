@@ -1,0 +1,334 @@
+{
+  "schema": "gemel.moves/1",
+  "generatedAt": "2026-12-03T11:42:59.018Z",
+  "gitSha": "c5f5128e265ac205f9926bb8d2ab57da5569b3b1",
+  "inputs": {
+    "gitShaMeaning": "code version that wrote this file",
+    "script": "apps/bench/src/moves.ts",
+    "orders": "results/raw/moves-orders.jsonl",
+    "sellers": "0xEE96Bb6E05271a68701801516C63b5f3Be93c71B",
+    "buyers": "0x09fd6106446515C17d0DE61622506a63838A56D0",
+    "maxChunkUsdc": "1",
+    "marginPct": 10,
+    "pairGapMs": 3000,
+    "feePips": 3000,
+    "deployment": {
+      "rc": "0xe0009D871A554a3B170250BD05209E4dA2aB1089",
+      "base": "0xf99E6D4348E0029550Ad48De4A625A33cAf06888",
+      "unichain": "0xB2679f9C9E63043024e69B3CE914ba0CDf772888"
+    },
+    "rpc": {
+      "base": "https://base-sepolia-rpc.publicnode.com",
+      "baseSend": "https://sepolia.base.org",
+      "unichain": "https://sepolia.unichain.org",
+      "unichainSend": "https://sepolia.unichain.org",
+      "lasna": "https://lasna-rpc.rnk.dev"
+    },
+    "regeneratedFrom": "rewritten from the recorded run; no transactions sent"
+  },
+  "instance": "main",
+  "policy": {
+    "watermarkPct": 25,
+    "before": {
+      "reserves": {
+        "base": "12137740251276988",
+        "quote": "20985312"
+      },
+      "custody": {
+        "base": {
+          "base": "5422168088539737",
+          "quote": "11655834"
+        },
+        "unichain": {
+          "base": "6715572162737251",
+          "quote": "9329478"
+        }
+      },
+      "deficit": {
+        "base": {
+          "base": "0",
+          "quote": "0"
+        },
+        "unichain": {
+          "base": "0",
+          "quote": "0"
+        }
+      },
+      "midPriceX96": "136980004113502079053",
+      "rcBalance": "10671894300000000000"
+    },
+    "plan": {
+      "chunks": 8,
+      "buyUsdc": "890000",
+      "sellGeth": "514769035773045",
+      "totalUsdc": "7120000",
+      "totalGeth": "4118152286184360",
+      "gEth": {
+        "total": "12137740251276988",
+        "watermark": "3034435062819247",
+        "unichainBefore": "6715572162737251",
+        "unichainAfter": "2609774333411442",
+        "needed": "3681137099918005"
+      },
+      "usdc": {
+        "total": "20985312",
+        "watermark": "5246328",
+        "baseBefore": "11655834",
+        "baseAfter": "4557194",
+        "needed": "6409507"
+      },
+      "rule": "a chain is below the watermark while its custody x 4 < the asset across both chains; a watermark move sends the receiving chain toward its demand share clamped to 37.5% to 62.5%, and with one-sided flow that is the top of the band (62.5%); at least 0.001 gETH or 1 USDC"
+    }
+  },
+  "triggerDefinition": "triggerBatchId is the latest batch with an order on the receiving chain cleared before the move was planned; triggerToLandMs counts from that batch's settlement on the receiving chain, so it is an upper bound on trigger to landing (the crossing may have come in an earlier batch). burnToLandMs is the directly observed figure.",
+  "units": {
+    "gETH": "wei (18 dp)",
+    "USDC": "raw units (6 dp); 1000000 = 1 USDC",
+    "lREACT": "wei (18 dp)",
+    "ms": "milliseconds of origin-chain block time",
+    "amount": "smallest units of the moved asset",
+    "feeUsdc": "raw USDC units (6 dp)"
+  },
+  "orders": [
+    {
+      "key": "drain-0-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "146",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x52b3e46e8276d1807e935560ffa63a50e4b43bed049ae3913a4bcd3076313405",
+      "settleTx": "0x3b5d451cd71eee2b9824afb5be62ac23ae9194bd4de7cbe6bc5c0c5e3eb80788",
+      "batchId": "189"
+    },
+    {
+      "key": "drain-0-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "139",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0xc1bd4aa93f489fd68194649850b831f8a92e294ea21d620a360c0a37f3ee1732",
+      "settleTx": "0x83ac089ecc3a5cf7fcd67bb27426f7016ed2526cbf606e3d3e799b2a479fce9c",
+      "batchId": "189"
+    },
+    {
+      "key": "drain-1-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "147",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0xb4e9daa6d7b84e6118968ac1ea0617997d21854aca95321b0792fdf2938983d4",
+      "settleTx": "0x30a8bd3f0349e032f750f9974c83d062c52d56ec6b74bf006f199e872b5d77dc",
+      "batchId": "190"
+    },
+    {
+      "key": "drain-1-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "140",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x70f24d9d7219011dbea1dcc45fd3253980a8604b8361864dab8dafd24ad06a7d",
+      "settleTx": "0x97474ca0d0a1545f668abf7e2e2f54fd0b75a77ab06c43acd329e59e122360cf",
+      "batchId": "190"
+    },
+    {
+      "key": "drain-2-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "148",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x9dd87b414f4269d9dad4ca0a53dc8a1b2818d4ee93d18c624e5c2fce61646f17",
+      "settleTx": "0x0e9f5c8eac05a9aa69985e3fe2b97707602929e230d0ca3fab0475cf04980c05",
+      "batchId": "191"
+    },
+    {
+      "key": "drain-2-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "141",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x81ab68c5c58a952551233a484eda7fd8f5d815f978ca70ef9505a689eec81055",
+      "settleTx": "0xf62a07de4014e229afda957862a1fbf7c477a9e6e2f7063319de9766fec7114c",
+      "batchId": "191"
+    },
+    {
+      "key": "drain-3-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "149",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x27d6b87052adbebdaaa600bf60f167f9da2d1e1dc1503e61198f9184b2a91fd5",
+      "settleTx": "0x7f3902d8d9fe4226febb7339805ac1d98c8f08c27e1c8b0f4a307058225daa61",
+      "batchId": "192"
+    },
+    {
+      "key": "drain-3-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "142",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x9b80f618b9368a6fa02af1a75fff43289281dc291befc48dcf61d29eb2d592a1",
+      "settleTx": "0x972314cf686990dfe0011d37ed32390999338410632395d693e3af2ce5cd4abf",
+      "batchId": "192"
+    },
+    {
+      "key": "drain-4-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "150",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x2825b4cdaee52b79394902938aa08f7829d3ea1929f8117ebab90295b421b290",
+      "settleTx": "0x483e2585ddd4ba3d374768b83408496dbd21bc707a5ee5592b8599484dea9983",
+      "batchId": "193"
+    },
+    {
+      "key": "drain-4-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "143",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0xda7df3b677e63691a5057ed9a624055fdee90f78e6bc15ae47dcd1f334a959e8",
+      "settleTx": "0xcf67793773d52d3120400167973800e6f22f5ca1a6fce6d785f54a5fb3a8e413",
+      "batchId": "193"
+    },
+    {
+      "key": "drain-5-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "151",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x98526da7f586bd3d4815e521f61b50c20c79779352983c62d75024a818c0d604",
+      "settleTx": "0x9acaba43005b24368e801e87012ddb03e730bf2f78993044c0802c1b3fc844b8",
+      "batchId": "194"
+    },
+    {
+      "key": "drain-5-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "144",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x68b351615acb65d6f9f802da57a330cf5feee50bf55f748e59971c431da7b3a8",
+      "settleTx": "0x5ee42075f47bff6001375896f343576c4966a85d71e13e35d2c58c6d85096c26",
+      "batchId": "194"
+    },
+    {
+      "key": "drain-6-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "152",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0x7d866f0c6b940073b4ca6b7357a312bc350409a26da1c34656bcf5b112f73ebd",
+      "settleTx": "0xa6a97fe00d020417452596f77593f81d6f5c181ad45e5df89a4b774bc8262282",
+      "batchId": "195"
+    },
+    {
+      "key": "drain-7-b",
+      "chain": "base",
+      "side": "sell",
+      "orderId": "153",
+      "amountIn": "514769035773045",
+      "outcome": "filled",
+      "originTx": "0xd3fc608e4690294c4f8ba35cfff8c2cde4ccd26f76c8d00609109f252cef1dfd",
+      "settleTx": "0xb08e1cb15a6bb8a3ae67a01be7c3c79da0282379c3a5fb770af144a8eba1a663",
+      "batchId": "196"
+    },
+    {
+      "key": "drain-6-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "145",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x798f6c2e0afd1a653a271365b0b8e94f54360710fc6c64b1ba92e532555be7e9",
+      "settleTx": "0x641d9c886e5d94c65d4257bf9b016a679d5ed18609474f7af5da8ade62b0c18f",
+      "batchId": "195"
+    },
+    {
+      "key": "drain-7-u",
+      "chain": "unichain",
+      "side": "buy",
+      "orderId": "146",
+      "amountIn": "890000",
+      "outcome": "filled",
+      "originTx": "0x29fe43f8b229a7998c9e7a2b1adbccf8241b526644b15e8c49a1895b94d5eb74",
+      "settleTx": "0x5fae943b026b1eb8a940793de4fc745e4d1ae1939b9844e2bf469006c96aa31f",
+      "batchId": "196"
+    }
+  ],
+  "moves": [
+    {
+      "kind": "gETH",
+      "mechanism": "teleport",
+      "from": "base",
+      "to": "unichain",
+      "id": "1",
+      "amount": "4988667780495227",
+      "status": "in",
+      "outTx": "0x9a3bff53bfeb54b4699eae43091f5237d6ffc0d049bacd39166ca7e699f36d2d",
+      "inTx": "0xef2c58220151f5efe6155d1b5ffdc36f659b83b7198ac1151c003a1c4e13642a",
+      "lasnaPlanTx": "0xb4f72c44b45ff724f80381934fdb5690b68bebb256ce25279d4c18cc35e71be8",
+      "lasnaPlanBlock": "9851531",
+      "triggerBatchId": "196",
+      "triggerBatchBlock": "9851530",
+      "triggerTsMs": 1796298160000,
+      "outTsMs": 1796298160400,
+      "inTsMs": 1796298167000,
+      "burnToLandMs": 6600,
+      "triggerToLandMs": 7000,
+      "planLasnaBlocksAfterBatch": 1,
+      "resolutionMs": {
+        "out": 200,
+        "in": 1000
+      }
+    },
+    {
+      "kind": "USDC",
+      "mechanism": "cctp-v2-fast-forwarding",
+      "from": "unichain",
+      "to": "base",
+      "id": "2",
+      "amount": "8579986",
+      "status": "in",
+      "outTx": "0x722fdfef70781758f82339b211d78d61739e5707288cb615a2ce7329e6b4aa81",
+      "inTx": "0x9f9de8c347b39dd4c44a2d5c5078a087ff086a48125a4aa3a5b3483b86056451",
+      "lasnaPlanTx": "0x35211739af4aa7ee8d6cf9fb53c02cf1d88de0d4bf40153c43f9567b2bdcfb3d",
+      "lasnaPlanBlock": "9851532",
+      "triggerBatchId": "196",
+      "triggerBatchBlock": "9851530",
+      "triggerTsMs": 1796298159200,
+      "outTsMs": 1796298162000,
+      "inTsMs": 1796298170000,
+      "burnToLandMs": 8000,
+      "triggerToLandMs": 10800,
+      "planLasnaBlocksAfterBatch": 2,
+      "feeUsdc": "71715",
+      "absorbedUsdc": "8508271",
+      "resolutionMs": {
+        "out": 1000,
+        "in": 200
+      }
+    }
+  ],
+  "notes": [
+    "The Lasna acknowledgement reactions (the clearing contract hearing TeleportedOut/TeleportedIn/UsdcBridgedOut/UsdcAbsorbed) are not recorded; only the Lasna plan transaction of each move is.",
+    "burnToLandMs spans two chains' block clocks (Base blocks carry 200 ms time, Unichain 1 s), so it carries each side's resolution (resolutionMs) and any clock offset between the chains.",
+    "triggerToLandMs uses the receiving chain's clock only (burn and trigger are both read against the landing chain's block times)."
+  ],
+  "spent": {
+    "lreactWei": "1328837600000000000",
+    "usdcDeployerUnichain": "7120000",
+    "gEthBenchBase": "4118152286184360"
+  }
+}
