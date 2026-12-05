@@ -22,6 +22,12 @@ interface Fresh {
 /** A request that has not answered after this long is abandoned and counts as a failure. */
 export const POLL_TIMEOUT_MS = 20_000;
 
+/**
+ * Failed requests mark the data shown stale only once its last good read is older than this (the server's own grace):
+ * a request or two lost to a public endpoint's hiccup leaves the page live.
+ */
+export const STALE_GRACE_MS = 45_000;
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
@@ -47,13 +53,11 @@ export function usePoll<T>(
     let lastGoodMs: number | undefined;
 
     const fail = (error: string) =>
-      setState((s) => ({
-        ...s,
-        url,
-        error,
-        stale: s.data !== undefined,
-        staleSinceMs: s.data ? (s.staleSinceMs ?? lastGoodMs) : undefined,
-      }));
+      setState((s) => {
+        const since = s.staleSinceMs ?? lastGoodMs;
+        const stale = s.data !== undefined && (s.stale || since === undefined || Date.now() - since > STALE_GRACE_MS);
+        return { ...s, url, error, stale, staleSinceMs: stale ? since : undefined };
+      });
 
     const schedule = () => {
       clearTimeout(timer);

@@ -19,6 +19,9 @@ interface Reason {
   text: React.ReactNode;
 }
 
+/** Past this, data that has not been refreshed is called what it is: the chains stopped answering. */
+export const STOPPED_AFTER_MS = 5 * 60_000;
+
 /** What is wrong with the service right now, each named; nothing renders while everything is in order. */
 export function serviceReasons({ state, stale, staleSinceMs, error, rcFloorWei, nowMs }: Props): Reason[] {
   const out: Reason[] = [];
@@ -40,14 +43,17 @@ export function serviceReasons({ state, stale, staleSinceMs, error, rcFloorWei, 
   }
   if (stale) {
     const since = staleSinceMs ?? state.asOfMs;
+    // A delay of a minute or two is a public endpoint throttling or catching up, not an outage: said as such.
+    const stopped = nowMs > 0 && nowMs - since > STOPPED_AFTER_MS;
     out.push({
       key: 'stale',
-      text: (
+      text: stopped ? (
         <>
-          Stale since {formatClock(since)}
-          {nowMs ? ` (${formatAgo(since, nowMs)})` : ''}: the chains stopped answering, so the figures below are the last
-          ones read.
+          Stale since {formatClock(since)} ({formatAgo(since, nowMs)}): the chains stopped answering, so the figures below
+          are the last ones read.
         </>
+      ) : (
+        <>Live reads delayed — showing data from {nowMs ? formatAgo(since, nowMs) : formatClock(since)}.</>
       ),
     });
   }

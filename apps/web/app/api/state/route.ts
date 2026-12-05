@@ -18,15 +18,17 @@ export async function GET(): Promise<Response> {
       // LP shares are a side figure: without them the state is still whole.
       cached('lp-shares', 15_000, () => getGemel().lpShares(NOBODY)).catch(() => undefined),
     ]);
-    const stale = status.stale || board.stale;
-    const since = [status.staleSinceMs, board.staleSinceMs].filter((x): x is number => x !== undefined);
+    // Freshness is the status read's alone; the scoreboard (a slower count) carries its own time and never makes the
+    // state stale.
     const body: StateDTO = {
       ...toDTO(status.value),
       scoreboard: board.value,
+      scoreboardAsOfMs: board.asOfMs,
+      ...(board.stale ? { scoreboardStale: true as const } : {}),
       ...(lp ? { totalShares: lp.value.totalShares.toString() } : {}),
-      asOfMs: Math.min(status.asOfMs, board.asOfMs),
-      stale,
-      ...(since.length ? { staleSinceMs: Math.min(...since) } : {}),
+      asOfMs: status.asOfMs,
+      stale: status.stale,
+      ...(status.staleSinceMs !== undefined ? { staleSinceMs: status.staleSinceMs } : {}),
     };
     return ok(body);
   } catch (err) {

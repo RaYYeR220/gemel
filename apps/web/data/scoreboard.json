@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05T04:05:54.457Z",
+  "generatedAt": "2026-12-05T04:47:01.067Z",
   "counts": {
     "orders": 373,
     "filled": 367,
@@ -12,9 +12,9 @@
     "batches": 226
   },
   "scannedTo": {
-    "base": "67608430",
-    "unichain": "69591126",
-    "lasna": "9985050"
+    "base": "67620761",
+    "unichain": "69593592",
+    "lasna": "9987320"
   },
   "snapshot": {
     "schema": "gemel.score-snapshot/1",
@@ -25,7 +25,7 @@
     },
     "hooks": {
       "base": {
-        "to": "67608430",
+        "to": "67620761",
         "orders": 191,
         "filled": 188,
         "refunded": 3,
@@ -171,7 +171,7 @@
         "tail": []
       },
       "unichain": {
-        "to": "69591126",
+        "to": "69593592",
         "orders": 182,
         "filled": 179,
         "refunded": 3,
@@ -319,7 +319,7 @@
       }
     },
     "rc": {
-      "to": "9985050",
+      "to": "9987320",
       "stuckOrders": 0,
       "stuckCallbacks": 0,
       "clearFailed": 0,

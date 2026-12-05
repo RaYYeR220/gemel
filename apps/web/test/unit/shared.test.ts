@@ -112,8 +112,14 @@ describe('shared cache', () => {
     const down = vi.fn(async (): Promise<string> => Promise.reject(new Error('HTTP request failed. URL: https://rpc.example/v2/SECRETKEY')));
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    // Inside window + grace: still the good value, not yet stale.
-    now += 5000 + GRACE_MS - 1000;
+    // Regenerations failing again and again inside the grace, in this instance and others: a hiccup, never stale.
+    for (const step of [6000, 10_000, 20_000]) {
+      now = 1_000_000 + step;
+      expect(await sharedCached('k', opts, down)).toMatchObject({ value: 'good', stale: false });
+      await dc.settle();
+      expect(await sharedCached('k', opts, down)).toMatchObject({ value: 'good', stale: false });
+    }
+    now = 1_000_000 + GRACE_MS - 1000;
     newInstance();
     expect(await sharedCached('k', opts, down)).toMatchObject({ value: 'good', stale: false });
     await dc.settle();

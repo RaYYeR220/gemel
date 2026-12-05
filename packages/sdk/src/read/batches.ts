@@ -188,6 +188,11 @@ export interface BatchFeed {
   /** The `limit` most recent batches, newest first: the same answer as `recentBatches`, read incrementally. */
   recent(limit: number): Promise<BatchView[]>;
   /**
+   * `recent`, but answered within about `budgetMs` of tracing: the batches traced by then (newest first, every one
+   * whole), `partial` when some were not. Traces still running carry on and are kept, so a later call has them.
+   */
+  recentWithin(limit: number, budgetMs: number): Promise<{ batches: BatchView[]; partial: boolean }>;
+  /**
    * Views read elsewhere (another process's answer): the final ones are kept, so their batches are not traced again
    * when their logs come up. A view that can still change is ignored.
    */
@@ -226,6 +231,8 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
   let low: bigint | undefined;
   let high: bigint | undefined;
   const views = new Map<string, { view: BatchView; final: boolean; readAtMs: number; reads: number }>();
+  /** Traces running, by batch id: a call that finds one running waits for it instead of tracing again. */
+  const tracing = new Map<string, Promise<BatchView>>();
   let queue: Promise<unknown> = Promise.resolve();
 
   const add = (found: Log[]): void => {
@@ -252,7 +259,8 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
     low = found.length + have >= need && found.length ? found[0].blockNumber! : oldest;
   };
 
-  async function run(limit: number): Promise<BatchView[]> {
+  async function run(limit: number, budgetMs?: number): Promise<{ batches: BatchView[]; partial: boolean }> {
+    const startedMs = Date.now();
     const head = await src.head();
     const oldest = src.lookback !== undefined && head - src.lookback > src.deployBlock ? head - src.lookback : src.deployBlock;
     if (high === undefined) {
@@ -270,8 +278,23 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
     const newest = logs.slice(-limit).reverse();
     const out: BatchView[] = new Array(newest.length);
     let next = 0;
+    let timeUp = false;
+    const trace = (l: Log, id: string, reads: number): Promise<BatchView> => {
+      let p = tracing.get(id);
+      if (!p) {
+        p = src
+          .view(l)
+          .then((view) => {
+            views.set(id, { view, final: batchIsFinal(view), readAtMs: src.now(), reads });
+            return view;
+          })
+          .finally(() => tracing.delete(id));
+        tracing.set(id, p);
+      }
+      return p;
+    };
     const worker = async (): Promise<void> => {
-      while (next < newest.length) {
+      while (next < newest.length && !timeUp) {
         const i = next++;
         const l = newest[i];
         const id = batchIdOf(l);
@@ -284,19 +307,38 @@ export function batchFeedFrom(src: BatchSource): BatchFeed {
           out[i] = known.view;
           continue;
         }
-        const view = await src.view(l);
-        views.set(id, { view, final: batchIsFinal(view), readAtMs: src.now(), reads: (known?.reads ?? 0) + 1 });
-        out[i] = view;
+        out[i] = await trace(l, id, (known?.reads ?? 0) + 1);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(VIEW_CONCURRENCY, newest.length) }, worker));
-    return out;
+    const all = Promise.all(Array.from({ length: Math.min(VIEW_CONCURRENCY, newest.length) }, worker));
+    if (budgetMs === undefined) {
+      await all;
+      return { batches: out, partial: false };
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((r) => {
+      timer = setTimeout(() => r('late'), Math.max(0, budgetMs - (Date.now() - startedMs)));
+    });
+    const how = await Promise.race([all.then(() => 'done' as const), late]).finally(() => clearTimeout(timer));
+    if (how === 'late') {
+      // Stop starting traces; the ones running finish on their own and are kept for the next call.
+      timeUp = true;
+      all.catch(() => undefined);
+    }
+    const batches = out.filter((v) => v !== undefined);
+    return { batches, partial: batches.length < newest.length };
   }
 
   return {
     recent(limit) {
       if (limit <= 0) return Promise.resolve([]);
       const p = queue.then(() => run(limit));
+      queue = p.catch(() => undefined);
+      return p.then((r) => r.batches);
+    },
+    recentWithin(limit, budgetMs) {
+      if (limit <= 0) return Promise.resolve({ batches: [], partial: false });
+      const p = queue.then(() => run(limit, budgetMs));
       queue = p.catch(() => undefined);
       return p;
     },

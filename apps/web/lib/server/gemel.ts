@@ -28,6 +28,8 @@ export interface WebReads {
   adoptScore(snapshot: unknown): void;
   /** Batch views another instance traced; the final ones are not traced again here. */
   adoptBatches(views: readonly BatchView[]): void;
+  /** The newest batches traced within about `budgetMs`; `partial` when some were still being traced. */
+  recentBatchesWithin(limit: number, budgetMs: number): Promise<{ batches: BatchView[]; partial: boolean }>;
 }
 
 export type WebGemel = Gemel & Partial<WebReads>;
@@ -68,9 +70,22 @@ export const MOVE_LOOKBACK_BLOCKS = 300_000n;
  * as wide as the widest endpoint takes; batches and moves from recent Lasna blocks only; the scoreboard resumed from
  * the committed snapshot.
  */
+const readEndpoints = (): Record<Net, ReadEndpoint[]> =>
+  Object.fromEntries(NETS.map((n) => [n, publicReadEndpoints(n, OWN_RPC[n])])) as Record<Net, ReadEndpoint[]>;
+
+let processTransports: Record<Net, Transport> | undefined;
+/**
+ * The process's read transports over the public endpoints, one per chain: every read in this process (the page's
+ * reads and the demo signer's balance checks) shares their fallbacks and rate-limit cooldowns.
+ */
+export function readTransports(): Record<Net, Transport> {
+  const endpoints = readEndpoints();
+  return (processTransports ??= Object.fromEntries(NETS.map((n) => [n, readTransport(endpoints[n])])) as Record<Net, Transport>);
+}
+
 export function readContext(deployment: Gemel['deployment']): { ctx: ReadContext; transports: Record<Net, Transport> } {
-  const endpoints = Object.fromEntries(NETS.map((n) => [n, publicReadEndpoints(n, OWN_RPC[n])])) as Record<Net, ReadEndpoint[]>;
-  const transports = Object.fromEntries(NETS.map((n) => [n, readTransport(endpoints[n])])) as Record<Net, Transport>;
+  const endpoints = readEndpoints();
+  const transports = readTransports();
   const clientOf = (n: Net) => createPublicClient({ chain: CHAINS[n], transport: transports[n] }) as PublicClient;
   const ctx: ReadContext = {
     deployment,
@@ -99,6 +114,10 @@ function liveGemel(instance: Instance): WebGemel {
       return feed.recent(limit);
     },
     adoptBatches: (views) => feed.adopt(views),
+    async recentBatchesWithin(limit, budgetMs) {
+      await new Promise((r) => setTimeout(r, 0));
+      return feed.recentWithin(limit, budgetMs);
+    },
     inventoryMoves: (limit) => inventoryMoves(ctx, limit, { lookbackBlocks: MOVE_LOOKBACK_BLOCKS }),
   };
 }

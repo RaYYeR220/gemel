@@ -39,7 +39,7 @@ const REASON: Record<GuardReason | 'not-configured' | 'not-deployed', string> = 
   'proxy-debt': 'a hook owes its callback proxy, so its fills would wait',
   'signer-funds': 'the demo signer is short of funds on this chain',
   paused: 'the pool is paused',
-  stale: 'the chains are not answering, so the checks cannot run',
+  stale: 'live reads are delayed, so the checks cannot run yet',
   'not-configured': 'this server has no demo signer',
   'not-deployed': 'plain pools not deployed yet',
 };
@@ -383,7 +383,7 @@ export function DemoPanel() {
 
       <p className={styles.small}>
         {s?.checksUnavailable ? (
-          <span data-testid="demo-unavailable">Checks unavailable: the chains did not answer, so every button is off. Asking again.</span>
+          <span data-testid="demo-unavailable">Checks unavailable: the chain reads have not come back yet, so every button is off. Asking again.</span>
         ) : !s ? (
           status.error ? (
             'The demo checks did not answer; asking again.'

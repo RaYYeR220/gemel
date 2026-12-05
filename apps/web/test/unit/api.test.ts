@@ -66,8 +66,14 @@ describe('state', () => {
     expect(first.stale).toBe(false);
     now += 5000;
     hoisted.current = fixtureGemel({ status: async () => Promise.reject(new Error('rpc down')) });
-    // The expired value is answered at once while the refresh runs; once that refresh has failed, it is stale.
+    // The expired value is answered at once while the refresh runs; a failed refresh inside the grace window is a
+    // hiccup, not stale data.
     expect((await (await getState()).json()).stale).toBe(false);
+    await settleRefreshes();
+    expect((await (await getState()).json()).stale).toBe(false);
+    // Still failing once the last good read is older than the grace: stale, with the last good figures.
+    now = first.asOfMs + GRACE_MS + 1;
+    await getState();
     await settleRefreshes();
     const res = await getState();
     expect(res.status).toBe(200);
@@ -237,8 +243,14 @@ describe('cache more', () => {
     now += 2000;
     await getState();
     await settleRefreshes();
+    // Two failures inside the grace window: not stale.
+    expect((await (await getState()).json()).stale).toBe(false);
+    now = first.asOfMs + GRACE_MS + 1_000;
+    await getState();
+    await settleRefreshes();
     const a = await (await getState()).json();
     now += 2000;
+    await getState();
     await settleRefreshes();
     const b = await (await getState()).json();
     expect(a.stale && b.stale).toBe(true);
@@ -404,11 +416,18 @@ describe('background refresh', () => {
     expect(await cached('k', 1000, () => hang.promise)).toMatchObject({ value: 'v2', stale: false });
   });
 
-  it('cache_failedRefresh_staleUntilARefreshSucceeds', async () => {
+  it('cache_failedRefresh_staleOnlyPastGrace_untilARefreshSucceeds', async () => {
     const first = await cached('k', 1000, async () => 'v1');
     now += 1500;
     await cached('k', 1000, async () => Promise.reject(new Error('rpc down')));
     await settleRefreshes();
+    // One failed refresh inside the grace window: the last good value, not stale, and the next call tries again.
+    const down = vi.fn(async (): Promise<string> => Promise.reject(new Error('rpc down')));
+    expect(await cached('k', 1000, down)).toMatchObject({ value: 'v1', stale: false });
+    await settleRefreshes();
+    expect(down).toHaveBeenCalledTimes(1);
+    // Past the grace with every refresh failing: stale since the last good read.
+    now = first.asOfMs + GRACE_MS + 1;
     const failing = await cached('k', 1000, async () => 'v2');
     expect(failing).toMatchObject({ value: 'v1', stale: true, staleSinceMs: first.asOfMs });
     await settleRefreshes();
@@ -449,6 +468,7 @@ describe('refresh timeout', () => {
       const hang = vi.fn(() => new Promise<string>(() => undefined));
       await cached('k', 1000, hang);
       await settleRefreshes();
+      now = first.asOfMs + GRACE_MS + 1;
       const after = await cached('k', 1000, async () => 'v2');
       expect(after).toMatchObject({ value: 'v1', stale: true, staleSinceMs: first.asOfMs });
       await settleRefreshes();

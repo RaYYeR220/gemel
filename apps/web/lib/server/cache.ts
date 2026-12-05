@@ -27,8 +27,11 @@ interface Entry {
 }
 
 const MAX_ENTRIES = 500;
-/** Past its TTL a value is still served at once while a refresh runs; past this age it is marked stale. */
-export const GRACE_MS = 30_000;
+/**
+ * Past its TTL a value is still served at once while a refresh runs; only once the last good value is older than this
+ * is it marked stale. A failed refresh or two inside the window (a public endpoint's 429) is not "stale".
+ */
+export const GRACE_MS = 45_000;
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 
@@ -136,8 +139,9 @@ function refresh<T>(
 
 /**
  * `fn`'s value, reused for `ttlMs` (a function of the value lets terminal results live longer). Once the TTL has
- * passed, the last value is answered at once and one refresh runs in the background; the answer is flagged `stale`
- * when that value is older than `graceMs` or the latest refresh failed. With no value yet the caller waits for the read
+ * passed, the last value is answered at once and one refresh runs in the background (a failed one is tried again on
+ * the next call); the answer is flagged `stale` only once that value is older than `graceMs`, however many refreshes
+ * failed before then. With no value yet the caller waits for the read
  * (concurrent callers share it); if it fails, `NoData` is thrown. A failed background refresh is logged (redacted).
  * `timeoutMs` overrides `cacheConfig.refreshTimeoutMs` for a read known to be slow.
  */
@@ -155,7 +159,7 @@ export async function cached<T>(
     const p = refresh(key, ttlMs, fn, timeoutMs);
     p.catch((err) => logReadFailure(`refresh ${key}`, err, clock.now()));
     keepAlive(p);
-    const stale = hit.failed === true || now - hit.asOfMs > graceMs;
+    const stale = now - hit.asOfMs > graceMs;
     return { value: hit.value as T, asOfMs: hit.asOfMs, stale, ...(stale ? { staleSinceMs: hit.asOfMs } : {}) };
   }
   try {

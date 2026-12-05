@@ -146,3 +146,49 @@ describe('batch feed on a lagging endpoint', () => {
     expect(ids(await feed.recent(1))).toEqual([1]);
   });
 });
+
+describe('batch feed budget', () => {
+  it('batchFeed_recentWithin_answersWhatIsTracedInTime_andKeepsTheRest', async () => {
+    const c = chain([log(1, 150), log(2, 400), log(3, 990)], () => true);
+    // Batch 1 traces slowly; the others at once.
+    let release!: () => void;
+    const slow = new Promise<void>((r) => (release = r));
+    const plain = c.src.view;
+    c.src.view = vi.fn(async (l: Log) => {
+      if (Number(BigInt(l.topics[1]!)) === 1) await slow;
+      return plain(l);
+    });
+    const feed = batchFeedFrom(c.src);
+    const t0 = Date.now();
+    const first = await feed.recentWithin(3, 50);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(ids(first.batches)).toEqual([3, 2]);
+    expect(first.partial).toBe(true);
+
+    // The slow trace finishes on its own; the next call has it without tracing anything again.
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+    const second = await feed.recentWithin(3, 50);
+    expect(ids(second.batches)).toEqual([3, 2, 1]);
+    expect(second.partial).toBe(false);
+    expect(c.src.view).toHaveBeenCalledTimes(3);
+  });
+
+  it('batchFeed_recentWithin_runningTraceIsJoinedNotRepeated', async () => {
+    const c = chain([log(1, 150)], () => true);
+    let release!: () => void;
+    const slow = new Promise<void>((r) => (release = r));
+    const plain = c.src.view;
+    c.src.view = vi.fn(async (l: Log) => {
+      await slow;
+      return plain(l);
+    });
+    const feed = batchFeedFrom(c.src);
+    expect((await feed.recentWithin(1, 10)).batches).toEqual([]);
+    // Still running: the next call waits on the same trace rather than starting a second one.
+    const again = feed.recentWithin(1, 1_000);
+    release();
+    expect(ids((await again).batches)).toEqual([1]);
+    expect(c.src.view).toHaveBeenCalledTimes(1);
+  });
+});

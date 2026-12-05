@@ -82,15 +82,12 @@ const held = new Map<string, Held>();
 const asking = new Map<string, Promise<void>>();
 /** Regenerations running in this process, one per key. */
 const regenerating = new Map<string, Promise<SharedValue>>();
-/** When this process's latest regeneration of a key failed; cleared by a good one. */
-const failedAt = new Map<string, number>();
 
 /** Test hook (also run by `resetCache`): a new instance. */
 export function resetShared(): void {
   held.clear();
   asking.clear();
   regenerating.clear();
-  failedAt.clear();
 }
 onReset(resetShared);
 
@@ -107,6 +104,11 @@ export interface SharedOptions<S, T> {
   windowSec: number;
   /** For a slow read: how long a caller with nothing cached waits for it (default `cacheConfig.refreshTimeoutMs`). */
   timeoutMs?: number;
+  /**
+   * The answer is `stale` only once the last good value is older than this (default `GRACE_MS`, never less than the
+   * window): a failed regeneration or two inside it is a public endpoint's hiccup, not stale data.
+   */
+  staleAfterMs?: number;
   /** What the caller gets out of the stored value. */
   pick?: (stored: S) => T;
   /** Called with every value this instance takes from the shared store, before any regeneration it set off reads on. */
@@ -118,9 +120,9 @@ export interface SharedOptions<S, T> {
  * instances, and this instance asks the store at most once per `ttlMs`. The store is asked inside the request (a
  * stale entry comes back at once, its regeneration registered with the request so the function stays alive for it);
  * only a key no instance has read yet waits for the chain. `asOfMs` is when the value was read from the chain,
- * wherever that happened. The answer is `stale` (with `staleSinceMs`, that same time) when the value is older than its
- * window plus `GRACE_MS`, or when this instance's latest attempt to replace it failed: the last good value, never a
- * made-up one. With no value anywhere and a failing read, `NoData` is thrown.
+ * wherever that happened. The answer is `stale` (with `staleSinceMs`, that same time) only once that value is older
+ * than `staleAfterMs`, however many attempts to replace it failed meanwhile: the last good value, never a made-up one.
+ * With no value anywhere and a failing read, `NoData` is thrown.
  */
 export async function sharedCached<S, T = S>(key: string, o: SharedOptions<S, T>, read: () => Promise<S>): Promise<Cached<T>> {
   const regenerate = (): Promise<SharedValue> => {
@@ -130,11 +132,9 @@ export async function sharedCached<S, T = S>(key: string, o: SharedOptions<S, T>
         try {
           const value = await read();
           const asOfMs = clock.now();
-          failedAt.delete(key);
           keep(key, value, asOfMs);
           return { asOfMs, body: encode(value) };
         } catch (err) {
-          failedAt.set(key, clock.now());
           const line = describeError(err);
           console.error(`[gemel] shared ${key}: ${line}`);
           throw new SharedReadFailed(key, line);
@@ -161,15 +161,11 @@ export async function sharedCached<S, T = S>(key: string, o: SharedOptions<S, T>
   };
 
   const h = held.get(key);
-  // A regeneration this request sets off and that fails shows on the next answer, as with any background refresh.
-  let failedSince = failedAt.get(key) ?? -Infinity;
   if (!h || clock.now() - h.fetchedMs >= o.ttlMs) {
     try {
       await ask();
     } catch (err) {
       if (!h) throw new NoData(key, err);
-      failedSince = clock.now();
-      failedAt.set(key, failedSince);
       logReadFailure(`shared ${key}`, err, clock.now());
     } finally {
       // A regeneration this request set off (or timed out waiting for) runs on after the response.
@@ -177,8 +173,8 @@ export async function sharedCached<S, T = S>(key: string, o: SharedOptions<S, T>
     }
   }
   const cur = held.get(key)!;
-  const failed = failedSince >= cur.asOfMs;
-  const stale = failed || clock.now() - cur.asOfMs > o.windowSec * 1000 + GRACE_MS;
+  const staleAfterMs = Math.max(o.staleAfterMs ?? GRACE_MS, o.windowSec * 1000);
+  const stale = clock.now() - cur.asOfMs > staleAfterMs;
   return {
     value: o.pick ? o.pick(cur.value as S) : (cur.value as T),
     asOfMs: cur.asOfMs,

@@ -8,7 +8,6 @@ import {
   createGemel,
   createWriter,
   loadDeployment,
-  readRpcUrl,
   sendRpcUrl,
   swapCall,
   validateSwap,
@@ -18,11 +17,12 @@ import {
   type Hex,
   type ResolvedSwap,
 } from '@gemel/sdk';
+import { readTransports } from '@/lib/server/gemel';
 
 /** The env variable that holds the demo signer's key. Read here and nowhere else; never echoed. */
 const KEY_VAR = 'GEMEL_DEMO_KEY';
 
-/** Every request the demo signer makes gives up after 4 s; reads are tried once more. */
+/** Every request the demo signer sends gives up after 4 s; nonce reads are tried once more. */
 export const RPC_TIMEOUT_MS = 4_000;
 const RPC_OPTS = { timeout: RPC_TIMEOUT_MS, retryCount: 1 } as const;
 /**
@@ -100,7 +100,9 @@ export function getDemoSigner(): DemoSigner {
     // Whatever the library says about a bad key stays here.
     throw new SignerMissing('malformed');
   }
-  const read = (net: ChainKey | 'lasna'): Transport => http(readRpcUrl(net), RPC_OPTS);
+  // Reads (balances, allowances, quotes) go over every public endpoint with fallback and backoff, shared with the
+  // page's reads: one throttled endpoint (Unichain's own RPC answers 429 to busy shared IPs) never turns the demo off.
+  const read = (net: ChainKey | 'lasna'): Transport => readTransports()[net];
   const send = (chain: ChainKey): Transport => http(sendRpcUrl(chain), RPC_OPTS);
   const writer = createWriter({
     account,

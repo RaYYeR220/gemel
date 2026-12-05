@@ -23,8 +23,17 @@ export interface Freshness {
   staleSinceMs?: number;
 }
 
-/** `totalShares` (raw LP shares outstanding) rides along when its own read succeeded; it never makes the state stale. */
-export type StateDTO = Serialized<GemelStatus> & { scoreboard: Scoreboard; totalShares?: string } & Freshness;
+/**
+ * The state's freshness is the status read's. The scoreboard carries its own read time (`scoreboardAsOfMs`, and
+ * `scoreboardStale` past its grace) and never makes the state stale; nor does `totalShares` (raw LP shares
+ * outstanding), which rides along when its own read succeeded.
+ */
+export type StateDTO = Serialized<GemelStatus> & {
+  scoreboard: Scoreboard;
+  scoreboardAsOfMs?: number;
+  scoreboardStale?: true;
+  totalShares?: string;
+} & Freshness;
 
 /** `latencyMs` appears only for a complete fill (`latencySample`); `incomplete` rides along. */
 export type OrderTraceDTO = Omit<Serialized<OrderTrace>, 'latencyMs'> & { latencyMs?: number };
