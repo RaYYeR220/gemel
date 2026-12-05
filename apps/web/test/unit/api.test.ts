@@ -189,7 +189,7 @@ describe('results', () => {
   });
 
   it('results_knownButMissing_notMeasured', async () => {
-    const res = await getResult(req('/x'), params({ name: 'safety' }));
+    const res = await getResult(req('/x'), params({ name: 'control-slice' }));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: 'not-measured' });
   });
